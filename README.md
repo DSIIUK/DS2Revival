@@ -24,6 +24,19 @@ Requirements: Windows, Visual Studio 2022 or Build Tools with "Desktop developme
 2. Put Ultimate ASI Loader's x86 `dinput8.dll` at `build/asiloader/dinput8.dll`.
 3. `python tools/package.py` writes `dist/DS2Revival/` and `dist/DS2Revival.zip`.
 
+On Linux (x86_64), `python3 tools/ci_build.py` does all three with clang-cl and lld-link (clang/lld 19 or
+newer; Ubuntu 24.04: `apt install clang-20 lld-20`): it downloads the x86 MSVC CRT and Windows SDK with
+[xwin](https://github.com/Jake-Shadle/xwin) (pinned versions; this accepts Microsoft's license for them) and
+the pinned Ultimate ASI Loader release (SHA-256 checked), builds the four plugins with the same flags
+(`mods/build.py --release --clang`), checks them (x86 DLL, no CRT DLL imports) and writes
+`dist/DS2Revival.zip` and `dist/DS2Revival.zip.sha256`.
+
+## CI and releases
+
+`.forgejo/workflows/build.yml` runs `tools/ci_build.py` on Codeberg's hosted runners: every push to `main`
+uploads the zip as a workflow artifact, and every `v*` tag publishes a release with `DS2Revival.zip` and
+`DS2Revival.zip.sha256` attached (`tools/ci_release.py`).
+
 ## Release contents
 
 | File | Source |

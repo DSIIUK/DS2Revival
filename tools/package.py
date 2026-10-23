@@ -108,6 +108,14 @@ Optional settings (only if you need them): create scripts\\<plugin>.ini with any
 """
 
 
+def copy_crlf(src, folder):
+    """Copy a text file for players with Windows line endings, whatever the checkout's (a Linux CI checkout
+    has LF)."""
+    data = open(src, 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+    with open(os.path.join(folder, os.path.basename(src)), 'wb') as f:
+        f.write(data)
+
+
 def build(server='127.0.0.1'):
     if os.path.isdir(DIST):
         shutil.rmtree(DIST)
@@ -120,8 +128,8 @@ def build(server='127.0.0.1'):
     set_ini_value(ini, 'Network', 'Server', server)
     with open(os.path.join(DIST, 'README.txt'), 'w', newline='\r\n') as f:
         f.write(README)
-    shutil.copy(os.path.join(ROOT, 'tools', 'firewall-setup.ps1'), DIST)
-    shutil.copy(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
+    copy_crlf(os.path.join(ROOT, 'tools', 'firewall-setup.ps1'), DIST)
+    copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
     with open(os.path.join(DIST, 'Firewall setup.cmd'), 'w', newline='\r\n') as f:
         f.write('@echo off\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0firewall-setup.ps1" -GameDir "%~dp0."\n')
     z = DIST + '.zip'
