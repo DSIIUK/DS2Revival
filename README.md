@@ -1,0 +1,46 @@
+# DS2 Revival
+
+Plugins that bring Dungeon Siege II (Steam v2.3) and its expansion Broken World back to life on modern Windows:
+online and LAN multiplayer through a GameSpy-replacement server, borderless widescreen, and fixes. Player
+download and install guide: <https://dsii.uk>.
+
+| Folder | Plugin | What it does |
+|---|---|---|
+| `mods/multiplayer/` | DS2Multiplayer.asi | online/LAN play through the replacement server, relay for hosts behind routers, 8-player modes |
+| `mods/widescreen/` | DS2Widescreen.asi | borderless window at native resolution, menus at the correct aspect ratio, frame cap at the refresh rate |
+| `mods/fixes/` | DS2Fixes.asi | system-wide keyboard lag, cursor stutter, camera drag at high frame rates |
+| `mods/brokenworld/` | DS2BrokenWorld.asi | runs Broken World from a subfolder, imports Steam heroes, CPUID frame-rate fix |
+| `mods/common/` | | shared helpers: signature search, import hooks, logging, ini |
+
+The plugins are plain C++ DLLs (renamed `.asi`) loaded by
+[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) (`version.dll`, MIT licence). They
+patch the running game in memory only: no game file is modified and nothing runs outside the game process.
+
+## Build
+
+Requirements: Windows, Visual Studio 2022 or Build Tools with "Desktop development with C++", Python 3.10+.
+
+1. `python mods/build.py` builds `build/mods/*.asi` (x86, `/O2 /MT`, static CRT, Windows system libraries only).
+2. Put Ultimate ASI Loader's x86 `dinput8.dll` at `build/asiloader/dinput8.dll`.
+3. `python tools/package.py` writes `dist/DS2Revival/` and `dist/DS2Revival.zip`.
+
+## Release contents
+
+| File | Source |
+|---|---|
+| `version.dll` | Ultimate ASI Loader x86, unmodified upstream release (renamed `dinput8.dll`) |
+| `scripts/*.asi` | `mods/`, built by `mods/build.py` |
+| `scripts/DS2Multiplayer.ini` | `mods/multiplayer/DS2Multiplayer.ini` |
+| `firewall-setup.ps1`, `Firewall setup.cmd` | `tools/firewall-setup.ps1` and a one-line launcher (optional: Windows Firewall rules for the game) |
+| `README.txt`, `THIRD-PARTY-NOTICES.txt` | written by `tools/package.py`; `tools/third_party/` |
+
+## Tools
+
+- `tools/tank.py`: read, extract and write the game's Tank archives (`.ds2res`, `.ds2map`, `.ds2party`).
+- `tools/siegelet.py`: build a small playable map (siegelet) from regions of an existing map.
+- `tools/bw_cpuid_sites.py`: regenerates `mods/brokenworld/cpuid_sites.h` from a Broken World exe (needs `capstone`).
+
+## Network
+
+DS2Multiplayer resolves the game's old GameSpy host names to the server in `[Network] Server` (default
+`use1.dsii.uk`) and connects only there; everything else is the game's own DirectPlay traffic.
