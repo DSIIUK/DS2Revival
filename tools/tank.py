@@ -1,4 +1,5 @@
-"""Read Dungeon Siege 2 Tank files (.ds2party, .ds2res, .ds2map: magic 'DSg2Tank').
+"""Read Dungeon Siege 2 Tank files (.ds2party, .ds2res, .ds2map: magic 'DSg2Tank') and Dungeon Siege 1 tanks
+(.dsres, .dsmap: magic 'DSigTank'; read only - docs/formats/ds1-vs-ds2.md).
 
 usage: python -I tools/tank.py list FILE
        python -I tools/tank.py extract FILE OUTDIR
@@ -8,8 +9,11 @@ usage: python -I tools/tank.py list FILE
 
 Layout as observed in party files (all little-endian):
   0x00 'DSg2Tank', 0x08 header version, 0x0c dir set offset, 0x10 file set offset, 0x14 index size,
-  0x18 data offset, 0x38 creator '!GPG', 0x3c GUID, 0x58 build time (SYSTEMTIME), 0x68 copyright (UTF-16),
-  0x314 product version and 0x31c minimum version (4 x u16 each: major, minor, sub, build).
+  0x18 data offset, 0x34 priority, 0x3c creator '!GPG', 0x40 GUID, 0x58 build time (SYSTEMTIME), 0x68 copyright
+  (UTF-16), 0x314 product version and 0x31c minimum version (4 x u16 each: major, minor, sub, build).
+  DS1 ('DSigTank', header version 0x00010002, data at 0x324): the same fields up to 0x68 except that 0x1c and 0x28
+  hold the product and minimum versions (6 x u16 each, meaning not established); 0x1f8 title (UTF-16, e.g.
+  "Dungeon Siege Map: The World of Ehb"), 0x2c0 author. Index, CRCs and chunk format are the same.
   File set: u32 count, u32 offsets[count] (relative to the set); each entry: parent, size, offset, crc32,
   FILETIME, u16 format (0 raw, 1 zlib), u16 flags, u16 name length + NUL-terminated name padded to 4; zlib entries then have
   u32 compressed size, u32 chunk size and one (size, compressed size, extra, offset) record per chunk.
@@ -24,13 +28,23 @@ import os, struct, sys, zlib
 class Tank:
     def __init__(self, path):
         self.d = d = open(path, 'rb').read()
-        if d[:8] != b'DSg2Tank':
-            raise ValueError('%s: not a DSg2Tank file' % path)
+        # 'DSg2Tank' = Dungeon Siege II; 'DSigTank' = Dungeon Siege 1 (.dsres/.dsmap, docs/formats/ds1-vs-ds2.md):
+        # the same index layout and storage formats; the product/minimum versions sit at 0x1c/0x28 (6 x u16)
+        # instead of 0x314/0x31c (4 x u16), and the header's title text (0x1f8) is filled in.
+        self.kind = {b'DSg2Tank': 'ds2', b'DSigTank': 'ds1'}.get(d[:8])
+        if not self.kind:
+            raise ValueError('%s: not a DSg2Tank/DSigTank file' % path)
         (self.version, self.dirset, self.fileset, self.index_size,
          self.data_offset) = struct.unpack_from('<5I', d, 8)
-        self.product = struct.unpack_from('<4H', d, 0x314)
-        self.minimum = struct.unpack_from('<4H', d, 0x31c)
+        if self.kind == 'ds2':
+            self.product = struct.unpack_from('<4H', d, 0x314)
+            self.minimum = struct.unpack_from('<4H', d, 0x31c)
+        else:
+            self.product = struct.unpack_from('<6H', d, 0x1c)
+            self.minimum = struct.unpack_from('<6H', d, 0x28)
+        self.priority = struct.unpack_from('<I', d, 0x34)[0]
         self.built = struct.unpack_from('<8H', d, 0x58)
+        self.title = d[0x1f8:0x2c0].decode('utf-16-le', 'replace').split('\0')[0] if self.kind == 'ds1' else ''
         # Directories: entry offsets are relative to the dir set; a parent of 0 means the root.
         self.dirs = {}
         ndirs = struct.unpack_from('<I', d, self.dirset)[0]
@@ -79,6 +93,9 @@ class Tank:
             raw = self.d[base + off:base + off + csize + extra]
             if usize == csize:
                 out += raw[:usize]
+            elif f['format'] != 1:
+                # DS1's TankStructure.h also defines LZO chunks (format 2); no retail DS1 or DS2 tank uses them
+                raise NotImplementedError('%s: storage format %d' % (f['path'], f['format']))
             else:
                 # the last 'extra' bytes of a chunk are stored uncompressed after its zlib stream
                 out += (zlib.decompressobj().decompress(raw[:csize]) + raw[csize:])[:usize]
@@ -205,9 +222,9 @@ def main():
         print('wrote', sys.argv[3], [f[0] for f in files])
         return
     if cmd == 'header':
-        print('version %08X  data %X  product %s  minimum %s  built %04d-%02d-%02d' % (
-            t.version, t.data_offset, '.'.join(map(str, t.product)), '.'.join(map(str, t.minimum)),
-            t.built[0], t.built[1], t.built[3]))
+        print('%s version %08X  data %X  priority %X  product %s  minimum %s  built %04d-%02d-%02d%s' % (
+            t.kind, t.version, t.data_offset, t.priority, '.'.join(map(str, t.product)), '.'.join(map(str, t.minimum)),
+            t.built[0], t.built[1], t.built[3], ('  "%s"' % t.title) if t.title else ''))
     for f in t.files:
         if cmd in ('list', 'header'):
             print('%-40s %8d fmt=%d crc=%08X' % (f['path'], f['size'], f['format'], f['crc']))

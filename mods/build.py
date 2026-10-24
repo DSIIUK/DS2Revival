@@ -1,8 +1,9 @@
 """Build the ASI plugins with the modern MSVC x86 toolset (static CRT, no redistributable needed).
 
-usage: python -I mods/build.py [--release] [--clang WINSYSROOT] [--deploy DIR]
+usage: python -I mods/build.py [--release | --only NAME[,NAME...]] [--clang WINSYSROOT] [--deploy DIR]
 Outputs build/mods/<name>.asi (+ .ini copied alongside). --deploy copies them into DIR/scripts/.
---release builds only the plugins that ship (not the ds2dev test harness).
+--release builds only the plugins that ship (not the ds2dev test harness). --only builds the named plugins
+(e.g. --only DS2Toolkit,BWCompat: what tools/package_toolkit.py ships).
 --clang builds with clang-cl + lld-link instead of cl/link (any host, e.g. Linux CI), with the same flags,
 against the MSVC CRT and Windows SDK in WINSYSROOT (the /winsysroot layout: VC/Tools/MSVC/<ver>/ and
 Windows Kits/10/; tools/ci_build.py fetches it with xwin). CLANG_CL / LLD_LINK override the tool paths.
@@ -15,8 +16,8 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
-RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld']   # what tools/package.py ships
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # what tools/package.py ships
 # Compiler flags and libraries shared by both toolchains (cl and clang-cl take the same syntax).
 CFLAGS = '/nologo /std:c++17 /O2 /Oy- /MT /EHsc /W4 /permissive- /DWIN32_LEAN_AND_MEAN /DNOMINMAX'.split()
 LIBS = 'user32.lib kernel32.lib advapi32.lib ws2_32.lib gdi32.lib'.split()
@@ -107,9 +108,10 @@ def build_clang(folder, name, sysroot):
             sys.exit('compile of %s failed' % src)
         objs.append(obj)
     out = os.path.join(OUT, name + '.asi')
+    defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # as build(): exports from the module-definition file
     if run([ld, '/nologo', '/dll', '/machine:x86', '/winsysroot:' + sysroot, '/out:' + out,
             '/pdb:' + os.path.join(OUT, name + '.pdb'), '/debug', '/pdbaltpath:%_PDB%',
-            '/ignore:4099', '/Brepro'] + objs + LIBS):
+            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + LIBS):
         # 4099: the CRT libs name PDBs xwin does not ship (no debug info for CRT code). /Brepro: the PE timestamp
         # and PDB id are a content hash instead of the time, so the same sources, toolchain and build paths
         # (e.g. two CI runs) give byte-identical plugins.
@@ -120,9 +122,12 @@ def build_clang(folder, name, sysroot):
 def main():
     a = sys.argv[1:]
     sysroot = os.path.abspath(a[a.index('--clang') + 1]) if '--clang' in a else None
+    only = a[a.index('--only') + 1].split(',') if '--only' in a else None
+    if only and set(only) - set(PLUGINS.values()):
+        sys.exit('unknown plugin(s): %s' % ', '.join(sorted(set(only) - set(PLUGINS.values()))))
     built = []
     for folder, name in PLUGINS.items():
-        if '--release' in a and name not in RELEASE:
+        if ('--release' in a and name not in RELEASE) or (only and name not in only):
             continue
         if os.path.isdir(os.path.join(ROOT, 'mods', folder)):   # the source release has no ds2dev (test harness)
             if sysroot:

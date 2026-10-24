@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, 'dist', 'DS2Revival')
 LOADER = os.path.join(ROOT, 'build', 'asiloader', 'dinput8.dll')   # Ultimate ASI Loader (x86)
 MODS = os.path.join(ROOT, 'build', 'mods')
-PLUGINS = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld']
+PLUGINS = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']
 SHIPPED_INI = 'DS2Multiplayer.ini'
 
 DEFAULT_SERVER = 'use1.dsii.uk'   # the public revival server
@@ -76,11 +76,40 @@ delete a plugin's .asi file to turn it off.
                                  is rendered natively, the 800x600 menus are scaled to fit with black bars.
                                  Works with every Steam launch option and with the Steam overlay; a failed
                                  graphics reset (alt-tab, overlay) is retried instead of crashing the game.
-  scripts\\DS2Fixes.asi           stops the game from making typing lag in every other program while it runs,
+                                 Wide screens show more to the sides (the original cut the top and bottom
+                                 off); optional camera settings: zoom out further, flatter or top-down view.
+  scripts\\DS2Fixes.asi          stops the game from making typing lag in every other program while it runs,
                                  and the stutter while moving or clicking the mouse
   scripts\\DS2BrokenWorld.asi     starts Broken World when it is installed (see below), lets it import
                                  heroes made in the Steam game, and fixes its low frame rate on PCs where
                                  Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...)
+  scripts\\DS2ModLoader.asi       mods without touching the game's files (see "Mods" below)
+
+Mods: make a "Mods" folder next to DungeonSiege2.exe and give every mod its own folder in it:
+  Mods\\<mod name>\\*.ds2res, *.ds2map    archives (tanks), loaded on top of the game's own
+  Mods\\<mod name>\\art\\..., world\\..., ui\\...   loose files: they replace the file with the same path inside
+                                       the game's archives (e.g. Mods\\MyShader\\world\\global\\effects\\
+                                       shaders\\glow.fx) - no packing needed
+  Mods\\*.ds2res, *.ds2map               archives dropped straight into Mods are loaded too (before the folders)
+  Mods\\<mod name>\\art\\...\\NAME.glb      a glTF model (.glb or .gltf, e.g. exported from Blender) replaces the
+                                       mesh NAME.asp at the same path - nothing to convert: the game uses it,
+                                       with its textures. A glTF outside art\\ (also straight in Mods) goes
+                                       where the game keeps the asset of that name. Skinned models work too;
+                                       their animations named after a .prs (a_...) replace that animation, and
+                                       a glTF named a_....glb is one animation. Name a material after a
+                                       texture (b_...) to replace that texture (e.g. one an object's
+                                       template sets). Converted copies are kept in Mods\\.cache and rebuilt
+                                       when the glTF changes; a glTF that cannot be read is skipped (logged)
+                                       and the game's own asset stays.
+Mods override the game, Broken World's content and its patches. When two mods change the same file, the one
+loaded later wins: mods load in folder-name order, or in the order of an optional Mods\\load_order.txt (one
+folder name per line, later lines win; "-Name" turns a mod off; folders not listed load after the listed
+ones). Inside one mod, its loose files win over its archives. Folders starting with "_" or "." are ignored.
+Maps in Mods appear in the map list like the game's own. Broken World loads the main Mods folder first,
+then its own "Broken World\\Mods". scripts\\DS2ModLoader.log lists every mod, its files, which mod
+overrides which, and what the game mounted; broken archives are skipped (and logged), never fatal.
+Note: a plain copy of one of the game's own archives in Mods is ignored by the game (it is already loaded);
+put only the changed files in a mod, as loose files or in a new archive.
 
 Broken World (optional): put the expansion's files in a "Broken World" folder inside your Dungeon Siege 2
 folder, then run this installer again (or copy version.dll and the scripts folder's .asi files into it).
@@ -89,6 +118,11 @@ patch is needed. From the expansion's folder only these are used:
   DungeonSiege2.exe, system_detail.gas, system\\EBUEula.dll, Resources\\x*.ds2res, Maps\\x*.ds2map
 (the other files duplicate the base game's or belong to the old installer). Plugins deleted from the main
 scripts folder are off for Broken World too, and it uses the main folder's settings.
+
+Difficulty unlock: tools\\ds2_unlock.py unlocks Veteran and Elite for a party, as if it had finished the
+earlier difficulties (the game's own journal flags; the old save is kept as .unlockbak). Needs Python 3 from
+python.org. Close the game, then drag the party's .ds2party file (Documents\\My Games\\Dungeon Siege 2\\Save\\...)
+onto ds2_unlock.py. Run it with --help for the options (e.g. --to veteran, or --world ds2x_world for Broken World).
 
 Firewall: double-click "Firewall setup.cmd" once (asks for administrator rights) so other players can
 connect to games you host. Port forwarding is optional: with UDP 2302 forwarded to the hosting PC
@@ -101,10 +135,33 @@ Optional settings (only if you need them): create scripts\\<plugin>.ini with any
   DS2Widescreen.ini   [Display]     Mode=borderless (or window, or off = the game's own video modes)
                                     Resolution=desktop (or e.g. 2560x1440) RetryDeviceReset=1
                                     MaxFps=refresh (or 0 = no cap, or a number)
-  DS2Fixes.ini        [Fixes]       NoGlobalKeyboardHook=1 QuietCursor=1
+                                    MenuScale=sharp (or integer = whole multiples only,
+                                    or smooth = the old blurry stretch)
+                                    HudScale=auto (in-game interface x2 from 1440p, x3 from
+                                    2160p; or 1 = off, or a number)
+                                    Anisotropy=16 (sharper ground textures; 0 = the game's own)
+                                    Sharpen=0.4 (crisper 3D world after anti-aliasing; 0 = off, up to 1)
+                                    AntiAliasing=smaa (smooth 3D edges, text and HUD stay sharp;
+                                    off = none)
+                                    SSAO=off (experimental: on = ambient occlusion in crevices)
+                                    Shaders=fix (the game forgot its own Shaders option at every
+                                    start, so glow/water/shine stayed off; game = leave it)
+                      [Camera]      FOV=auto (wide screens see more to the sides instead of less
+                                    above and below; game = the original view; or a vertical
+                                    angle in degrees, e.g. 55)
+                                    MaxZoom=1.5 (zoom out further: 1.5 or 2 x the game's limit; fog
+                                    and view distance move out with the camera; off when not set)
+                                    MinPitch=20 (flatter camera; the game stops at 32 degrees)
+                                    MaxPitch=89 (straight down; the game stops at 85 degrees)
+                                    ZoomStep=0.1 (smaller steps per mouse-wheel notch; game 0.25)
+  DS2Fixes.ini       [Fixes]       NoGlobalKeyboardHook=1 QuietCursor=1
   DS2BrokenWorld.ini  [BrokenWorld] Launch=auto (off = never start Broken World) AcceptSteamParties=1
                                     FastCpuid=1 (the frame-rate fix)
                                     BaseGame= (the Dungeon Siege 2 folder, if Broken World is elsewhere)
+  DS2ModLoader.ini    [ModLoader]   Enabled=1 Folder=Mods (or another folder, relative to the game's)
+                                    LooseFiles=1 (0 = archives only)
+                                    BaseGameMods=1 (Broken World: also load the main game's Mods folder)
+                                    GLTF=1 (0 = ignore .glb/.gltf files in mods)
 """
 
 
@@ -129,6 +186,8 @@ def build(server='127.0.0.1'):
     with open(os.path.join(DIST, 'README.txt'), 'w', newline='\r\n') as f:
         f.write(README)
     copy_crlf(os.path.join(ROOT, 'tools', 'firewall-setup.ps1'), DIST)
+    os.makedirs(os.path.join(DIST, 'tools'))
+    shutil.copy(os.path.join(ROOT, 'tools', 'ds2_unlock.py'), os.path.join(DIST, 'tools'))
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
     with open(os.path.join(DIST, 'Firewall setup.cmd'), 'w', newline='\r\n') as f:
         f.write('@echo off\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0firewall-setup.ps1" -GameDir "%~dp0."\n')

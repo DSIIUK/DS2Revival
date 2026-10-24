@@ -1,15 +1,19 @@
-"""Build the player package (dist/DS2Revival.zip + .sha256) from source with clang-cl on Linux (CI).
+"""Build a release package (dist/<name>.zip + .sha256) from source with clang-cl on Linux (CI).
 
-usage: python3 tools/ci_build.py [--toolchain DIR] [--winsysroot DIR] | --cache-key
-The same package as mods/build.py + tools/package.py on Windows with MSVC, cross-compiled:
+usage: python3 tools/ci_build.py [--project ds2|se2] [--version TAG] [--toolchain DIR] [--winsysroot DIR]
+       python3 tools/ci_build.py --cache-key
+--project (default ds2): ds2 = DS2Revival.zip (the game plugins, tools/package.py); se2 = SE2-Revival.zip
+(DS2Toolkit + BWCompat for Siege Editor 2, tools/package_toolkit.py). --version TAG (se2) names the release in the
+package's README.txt. The same package as mods/build.py + the packaging script on Windows with MSVC, cross-compiled:
  1. xwin (pinned release, SHA-256 checked) downloads the x86 MSVC CRT and Windows SDK at pinned versions
     (xwin checks every payload against the SHA-256 in Microsoft's manifest) into DIR/winsysroot-<crt>-<sdk>
     (DIR defaults to build/ci-toolchain; reused when present). Running it accepts Microsoft's license for
     those build tools. --winsysroot uses an existing /winsysroot-style directory instead.
  2. Ultimate ASI Loader (pinned release, zip and dinput8.dll SHA-256 checked) -> build/asiloader/dinput8.dll.
- 3. mods/build.py --release --clang: the four shipped plugins (not ds2dev), same flags as the MSVC build.
+ 3. mods/build.py --clang: the project's plugins (ds2: the shipped game plugins, not ds2dev; se2: DS2Toolkit and
+    BWCompat), same flags as the MSVC build.
  4. Checks every plugin: PE32 x86 DLL, static CRT (no MSVCP/VCRUNTIME/UCRT/api-ms-win-crt imports).
- 5. tools/package.py -> dist/DS2Revival/ and dist/DS2Revival.zip; dist/DS2Revival.zip.sha256.
+ 5. The packaging script -> dist/<name>/ and dist/<name>.zip; dist/<name>.zip.sha256.
 Needs python3, clang and lld 19 or newer (the MSVC STL rejects older Clang): clang-cl or clang, and lld-link,
 on PATH or in /usr/lib/llvm-<n>/bin.
 """
@@ -26,7 +30,13 @@ LOADER_URL = 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/downloa
 LOADER_ZIP_SHA256 = '952cebfc30d525afc2bdbaca954329d405ded3aa688a83027354dae14dfd5c5f'
 LOADER_DLL_SHA256 = 'd5a059aa467a7a7127c8f6169f79fa63ff0f55986ee9eb2fd9a281bebf2aa2e6'   # x86 dinput8.dll
 MIN_CLANG = 19
-PLUGINS = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld']
+# project -> plugins (build/mods/<name>.asi), mods/build.py selection, packaging script (tools/), zip in dist/
+PROJECTS = {
+    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader'],
+                select=['--release'], package='package.py', zip='DS2Revival.zip', versioned=False),
+    'se2': dict(plugins=['DS2Toolkit', 'BWCompat'], select=['--only', 'DS2Toolkit,BWCompat'],
+                package='package_toolkit.py', zip='SE2-Revival.zip', versioned=True),
+}
 CRT_DLLS = ('msvcp', 'msvcr', 'vcruntime', 'ucrtbase', 'api-ms-win-crt', 'concrt', 'libc++', 'libstdc++',
             'libgcc', 'libwinpthread')
 
@@ -148,13 +158,14 @@ def pe_info(path):
     return machine, bool(chars & 0x2000), imports, exports
 
 
-def check_plugins():
-    for name in PLUGINS:
+def check_plugins(plugins):
+    for name in plugins:
         path = os.path.join(ROOT, 'build', 'mods', name + '.asi')
         machine, dll, imports, exports = pe_info(path)
         bad = [i for i in imports if i.lower().startswith(CRT_DLLS)]
+        shown = ' '.join(exports) if len(exports) <= 8 else '%d (%s ... %s)' % (len(exports), exports[0], exports[-1])
         print('%s.asi: %d bytes, imports %s, exports %s' % (name, os.path.getsize(path), ' '.join(imports),
-                                                           ' '.join(exports) or '-'))
+                                                           shown or '-'))
         if machine != 0x14C or not dll:
             sys.exit('%s: not an x86 DLL (machine %#x)' % (path, machine))
         if bad:
@@ -167,22 +178,24 @@ def main():
     if '--cache-key' in a:   # for the CI cache of the toolchain directory: changes with every pinned version
         print('winsysroot-%s-%s-xwin%s' % (CRT_VERSION, SDK_VERSION, XWIN_VERSION))
         return
+    project = PROJECTS[a[a.index('--project') + 1] if '--project' in a else 'ds2']
     toolchain = os.path.abspath(a[a.index('--toolchain') + 1]) if '--toolchain' in a else \
         os.path.join(ROOT, 'build', 'ci-toolchain')
     find_clang()
     sysroot = os.path.abspath(a[a.index('--winsysroot') + 1]) if '--winsysroot' in a else winsysroot(toolchain)
     asi_loader()
-    for name in PLUGINS:   # never package a stale plugin
+    for name in project['plugins']:   # never package a stale plugin
         if os.path.exists(os.path.join(ROOT, 'build', 'mods', name + '.asi')):
             os.remove(os.path.join(ROOT, 'build', 'mods', name + '.asi'))
-    subprocess.run([sys.executable, os.path.join(ROOT, 'mods', 'build.py'), '--release', '--clang', sysroot],
-                   check=True)
-    check_plugins()
-    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'package.py')], check=True)
-    z = os.path.join(ROOT, 'dist', 'DS2Revival.zip')
+    subprocess.run([sys.executable, os.path.join(ROOT, 'mods', 'build.py')] + project['select'] +
+                   ['--clang', sysroot], check=True)
+    check_plugins(project['plugins'])
+    version = ['--version', a[a.index('--version') + 1]] if '--version' in a and project['versioned'] else []
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', project['package'])] + version, check=True)
+    z = os.path.join(ROOT, 'dist', project['zip'])
     digest = hashlib.sha256(open(z, 'rb').read()).hexdigest()
     with open(z + '.sha256', 'w', newline='\n') as f:
-        f.write('%s  DS2Revival.zip\n' % digest)
+        f.write('%s  %s\n' % (digest, project['zip']))
     print('%s (%d bytes) sha256 %s' % (z, os.path.getsize(z), digest))
 
 

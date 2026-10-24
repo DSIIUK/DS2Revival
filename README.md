@@ -7,9 +7,10 @@ download and install guide: <https://dsii.uk>.
 | Folder | Plugin | What it does |
 |---|---|---|
 | `mods/multiplayer/` | DS2Multiplayer.asi | online/LAN play through the replacement server, relay for hosts behind routers, 8-player modes |
-| `mods/widescreen/` | DS2Widescreen.asi | borderless window at native resolution, menus at the correct aspect ratio, frame cap at the refresh rate |
+| `mods/widescreen/` | DS2Widescreen.asi | borderless window at native resolution, menus at the correct aspect ratio, frame cap at the refresh rate, Hor+ field of view and camera options (zoom, pitch) |
 | `mods/fixes/` | DS2Fixes.asi | system-wide keyboard lag, cursor stutter, camera drag at high frame rates |
 | `mods/brokenworld/` | DS2BrokenWorld.asi | runs Broken World from a subfolder, imports Steam heroes, CPUID frame-rate fix |
+| `mods/modloader/` | DS2ModLoader.asi | drop-in mods: `Mods\<name>\` tanks (.ds2res/.ds2map) and loose files, with a load order; glTF models (.glb/.gltf) used directly (converted in process into `Mods\.cache`; stb_image for PNG/JPEG) |
 | `mods/common/` | | shared helpers: signature search, import hooks, logging, ini |
 
 The plugins are plain C++ DLLs (renamed `.asi`) loaded by
@@ -27,7 +28,7 @@ Requirements: Windows, Visual Studio 2022 or Build Tools with "Desktop developme
 On Linux (x86_64), `python3 tools/ci_build.py` does all three with clang-cl and lld-link (clang/lld 19 or
 newer; Ubuntu 24.04: `apt install clang-20 lld-20`): it downloads the x86 MSVC CRT and Windows SDK with
 [xwin](https://github.com/Jake-Shadle/xwin) (pinned versions; this accepts Microsoft's license for them) and
-the pinned Ultimate ASI Loader release (SHA-256 checked), builds the four plugins with the same flags
+the pinned Ultimate ASI Loader release (SHA-256 checked), builds the five plugins with the same flags
 (`mods/build.py --release --clang`), checks them (x86 DLL, no CRT DLL imports) and writes
 `dist/DS2Revival.zip` and `dist/DS2Revival.zip.sha256`.
 

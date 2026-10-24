@@ -3,6 +3,7 @@
 usage: python -I tools/siegelet.py SOURCE OUT.ds2map [--header TANK] [--region NAME] [--name MAPNAME] [--title TEXT]
                                    [--bare] [--clutter N] [--clutter-at X] [--template T]
                                    [--field WIDTH DEPTH SPACING [--field-side 1|-1] [--field-gap M]]
+                                   [--place x,y,z,0xNODE ...]
   SOURCE         a map tank, e.g. "...\\Dungeon Siege 2\\Maps\\World.ds2map", or Siege Editor 2's Bits folder
                  (Documents\\My Games\\Dungeon Siege 2 Mod\\Bits; --header TANK then supplies the tank header)
   --start        start position x,y,z,0xNODE (node-relative; default: the west end of the designers' path)
@@ -11,6 +12,8 @@ usage: python -I tools/siegelet.py SOURCE OUT.ds2map [--header TANK] [--region N
   --bare         remove the region's objects and monsters: bare terrain (lighting kept)
   --clutter N    add N small props (--template, default rubble_rrd_28) around the retail prop positions
                  8-15 m from the designers' path at x = --clutter-at (absolute metres, default 0)
+  --place        one --template object at a node-relative position (repeatable; turned 180 degrees about y), e.g.
+                 a position from OUT.route.txt
   --field        a regular grid of --template objects, WIDTH x DEPTH metres at SPACING, beside the path at
                  --clutter-at (side +1/-1, starting --field-gap metres from it), placed in absolute coordinates and
                  converted into the nearest terrain node's frame (node_frames)
@@ -279,6 +282,16 @@ def main():
         print('field: %d x %s, %.0f x %.0f m grid at %.2f m beside the path at x=%.0f (path z=%.1f, field z %.1f..%.1f, '
               'ground y %.2f; %d points with no node nearby skipped)' % (n, template, width, depth, spacing, cx, cz, z0, z1,
                                                                          ground, skipped))
+    # --place x,y,z,0xNODE (repeatable): one --template object at a node-relative position (e.g. from OUT.route.txt)
+    places = [a[i + 1] for i, v in enumerate(a) if v == '--place' and i + 1 < len(a)]
+    for i, pos in enumerate(places):
+        x, y, z, node = pos.split(',')
+        scid = (scid_range << 20) | (0xD0000 + i)
+        new_objects.append('[t:%s,n:0x%08x]\n{\n\t[placement]\n\t{\n\t  q orientation = 0,1,0,0;\n'
+                           '\t  p position = %s,%s,%s,%s;\n\t}\n}\n' % (template, scid, x, y, z, node))
+        content_index.append('  x %s = 0x%08X;\n' % (node.lower(), scid))
+    if places:
+        print('placed %d x %s' % (len(places), template))
 
     for f in t.files:
         p = f['path']
