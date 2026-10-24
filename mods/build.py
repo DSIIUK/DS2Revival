@@ -14,7 +14,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'fixes': 'DS2Fixes',
-           'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev'}
+           'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
+           'bwcompat': 'BWCompat'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld']   # what tools/package.py ships
 # Compiler flags and libraries shared by both toolchains (cl and clang-cl take the same syntax).
 CFLAGS = '/nologo /std:c++17 /O2 /Oy- /MT /EHsc /W4 /permissive- /DWIN32_LEAN_AND_MEAN /DNOMINMAX'.split()
@@ -38,13 +39,15 @@ def build(folder, name):
     obj = os.path.join(OUT, 'obj', name) + '/'  # not os.sep: a trailing \" escapes the quote for cl
     os.makedirs(obj, exist_ok=True)
     out = os.path.join(OUT, name + '.asi')
+    defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # module-definition file: exports with decorated C++ names
+    def_arg = ' /DEF:"%s"' % defs[0] if defs else ''
     # A .bat keeps cmd.exe from mangling the quoted paths (the repo path contains spaces).
     bat = os.path.join(OUT, 'obj', 'build_%s.bat' % name)
     with open(bat, 'w') as f:
         f.write('@echo off\n')
         f.write('call "%s" >nul\n' % vcvars32())
-        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%% %s\n'
-                % (' '.join(CFLAGS), obj, srcs, out, os.path.join(OUT, name + '.pdb'), ' '.join(LIBS)))
+        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s\n'
+                % (' '.join(CFLAGS), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg, ' '.join(LIBS)))
         f.write('exit /b %errorlevel%\n')
     env = dict(os.environ)
     # vcvars32.bat breaks on quoted PATH entries (the DirectX SDK installer adds one); unquote them here only.
