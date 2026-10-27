@@ -423,12 +423,20 @@ inline void CollectOld(const std::vector<std::string>& folders, const std::strin
         }
     }
     // 2. the per-plugin files, main game's scripts folder first
+    // A Broken World folder's own copy only counts when the main folder has no file of that name: the old plugins in Broken
+    // World read the main game's <name>.ini whenever it existed, so values in the Broken World copy were never in effect
+    // (moving them would quietly switch settings a player never had, e.g. a leftover Mode=off or HudScale=1).
     std::vector<Change> plugin;
-    for (const std::string& folder : folders) {
+    for (size_t fi = 0; fi < folders.size(); ++fi) {
+        const std::string& folder = folders[fi];
         for (const OldIni& o : kOldInis) {
             const std::string path = folder + "\\" + o.file + ".ini";
             if (!FileExists(path.c_str())) continue;
-            files.push_back(path);
+            files.push_back(path);   // retired to .old either way
+            if (fi > 0 && FileExists((folders[0] + "\\" + o.file + ".ini").c_str())) {
+                notes.push_back(path + ": not used (the main game's " + o.file + ".ini was the one in effect)");
+                continue;
+            }
             for (Setting s : ReadItems(path)) {
                 if (s.section == "display" && IsGpuKey(s.key)) s.section = "graphics";
                 const Setting* d = find(s.section, s.key);

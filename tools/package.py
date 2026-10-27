@@ -54,8 +54,31 @@ To turn one plugin off, delete its .asi file from the scripts folder.
 Use it with the unmodified game: it is not meant to be combined with mods that replace DungeonSiege2.exe or
 version.dll (e.g. Dungeon Siege II Remastered, OpenSpy's version.dll).
 
+What is in it (every setting is explained in scripts\\DS2Revival.ini, created at the first start):
+  Online     Multiplayer and LAN without GameSpy, on our free server; no port forwarding; no DirectPlay install
+             (our own replacement is used when Windows has none: also Linux and Steam Deck); the game's own
+             "new patch" banner shows our news; the website dsii.uk has the Armory, 23 achievements, leaderboards
+             and a save history of your online parties (restore an older version on the account page).
+  Picture    A borderless window at your desktop resolution, ultrawide included; the interface sized like a 720p
+             screen at every resolution (decimal scales too, with crisp text; item labels, the map and the loading
+             screen follow it); anti-aliasing, sharpening, anisotropic filtering, the Shaders fix, shadow size and
+             finer glow in any display mode, not only borderless; photo mode with a free camera; wider view and
+             zoom options; intro movies without a black flash; black multiplayer portraits above 1280 px fixed.
+  Stability  A crash in the engine's vertex upload; memory each newly visited region kept for good; graphics
+             options that silently switched off on AMD cards; Broken World multiplayer hosts running out of memory
+             on 1440p+ screens; save folders with Cyrillic or Chinese user names or a blocked Documents folder;
+             Cyrillic text with Windows' UTF-8 setting; plugin logs capped at 4 MB.
+  Broken World  One plugin set and one settings file for both games; old saves load; the 2018 repack's
+             Widescreen Fix is retired so nobody is split from the other players; missing binkw32.dll / mss32.dll
+             are found in the main game's folder; Steam heroes import; the frame-rate fix.
+  Handy      Plugins can be switched off in DS2Revival.ini ([Plugins]); updating = dragging the new files over the
+             old ones; the sign-up form and the minimum-spec warning are skipped; mods can say which game they are for.
+  Not in this version: MSAA anti-aliasing (SMAA is in), a mouse pointer in the game's own exclusive fullscreen mode
+  (the default borderless mode shows it), and a clear "different game version" message when a joiner's game file differs
+  from the host's. The roadmap (https://dsii.uk/roadmap) has the rest.
+
 Every fix is a separate plugin in the scripts folder and works on its own. All are on by default;
-delete a plugin's .asi file to turn it off.
+delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) to turn it off.
 
   version.dll                    Ultimate ASI Loader (loads the plugins)
   scripts\\DS2Multiplayer.asi     online and LAN play without GameSpy:
@@ -77,13 +100,14 @@ delete a plugin's .asi file to turn it off.
                                  included): the world is rendered natively, the 800x600 menus are scaled to fit
                                  with black bars. Works with every Steam launch option and with the Steam overlay;
                                  a failed graphics reset (alt-tab, overlay) is retried instead of crashing the
-                                 game. The in-game interface is enlarged on big screens (HudScale). Wide screens
-                                 show more to the sides (the original cut the top and bottom off); optional camera
+                                 game. The in-game interface is sized like a 720p screen at any resolution (HudScale,
+                                 decimals allowed; HudFilter=sharp keeps text crisp). Wide screens show more to the sides (the original cut the top and bottom off); optional camera
                                  settings: zoom out further, flatter or top-down view. Photo mode (Insert) and the
                                  NVIDIA RTX Remix profile are here too.
   scripts\\DS2Graphics.asi       the picture: anti-aliasing (SMAA) and sharpening of the 3D world (text and
                                  interface stay sharp), anisotropic texture filtering, the Video option "Shaders"
-                                 that the game forgot at every start, optional SSAO, shadow size, and the black
+                                 that the game forgot at every start, optional SSAO, shadow size, finer glow (built
+                                 in memory, no files), and the black
                                  multiplayer portraits above 1280 pixels wide. Works on its own too, in any
                                  window mode. Delete it for the game's own picture; DS2Widescreen then keeps
                                  the window, interface size and photo mode (photo mode pictures then have no
@@ -93,12 +117,19 @@ delete a plugin's .asi file to turn it off.
                                  vertex upload (shadows, particles, character meshes) stop reading up to
                                  168 bytes past the end of its source data, which could crash it when that
                                  data ends right at the end of the memory around it;
+                                 and keeps saves working: a Documents path with Cyrillic or Chinese letters is given
+                                 to the game as an ASCII path, and a blocked Documents folder is explained;
+                                 Cyrillic text works with Windows' UTF-8 setting (TextCodepage); skips the
+                                 Gas Powered Games sign-up form and the minimum-spec warning;
                                  and gives back the animation memory of far-away objects: every region you
                                  visit used to keep about 7 MB of it for the whole session, which filled the
-                                 game's 2 GB of address space after roughly 70 regions
+                                 game's 2 GB of address space after roughly 70 regions (on in Dungeon Siege II, off in
+                                 Broken World until it is proven there: DormantAnimations)
   scripts\\DS2BrokenWorld.asi     starts Broken World when it is installed (see below), lets it import
-                                 heroes made in the Steam game, and fixes its low frame rate on PCs where
-                                 Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...)
+                                 heroes made in the Steam game and old saves, retires the 2018 repack's
+                                 Widescreen Fix.ds2res, finds binkw32.dll / mss32.dll when its own are
+                                 missing, and fixes its low frame rate on PCs where Windows runs its
+                                 hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...)
   scripts\\DS2ModLoader.asi       mods without touching the game's files (see "Mods" below)
 
 Mods: make a "Mods" folder next to DungeonSiege2.exe and give every mod its own folder in it:
