@@ -1,4 +1,8 @@
-// The shared settings file scripts\DS2Revival.ini: created on the first start, completed on later starts.
+// The shared settings file DS2Revival.ini, in the game folder next to DungeonSiege2.exe: created on the first start,
+// completed on later starts. (Broken World started from the Steam game's "Broken World" folder uses the main game folder's
+// file: one file for both games; a Broken World folder on its own keeps its own.) Versions 1.2.0 and 1.2.1 kept it in the
+// scripts folder: the first start of a newer plugin moves it up (when the game folder has none; when both exist the game
+// folder's wins and the scripts one is renamed DS2Revival.ini.old).
 //
 // The release zip does not contain DS2Revival.ini (dragging a new zip over the game folder must never overwrite
 // the player's settings). Whichever plugin starts first writes it from the commented default text compiled into
@@ -26,7 +30,7 @@
 
 namespace ds2 {
 
-// The settings file all release plugins share (in the game's scripts folder).
+// The settings file all release plugins share (in the game folder, next to DungeonSiege2.exe).
 constexpr char kSharedIni[] = "DS2Revival.ini";
 
 inline bool FileExists(const char* path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
@@ -466,19 +470,36 @@ inline void Retire(const std::string& path) {
         log().Write("settings: could not rename %s (error %lu) - it is ignored anyway while %s exists", path.c_str(), GetLastError(), kSharedIni);
 }
 
-// Makes sure scripts\DS2Revival.ini exists and has every setting. `scriptsDir` = the folder the file lives in (the
-// game's scripts folder); `otherDirs` = more folders to look for old per-plugin files in (Broken World's scripts).
-// Never throws, never fails the start: problems are logged and the plugins use their built-in defaults.
-inline void Ensure(const std::string& scriptsDir, const std::vector<std::string>& otherDirs) {
+// Makes sure <gameDir>\DS2Revival.ini exists and has every setting. `gameDir` = the folder of DungeonSiege2.exe (for Broken World
+// run from the Steam game's subfolder: the main game folder); `scriptsDir` = the folder of the plugins (where versions 1.2.0 and
+// 1.2.1 kept the file, and where old per-plugin files are); `otherDirs` = more folders to look for old per-plugin files in
+// (Broken World's scripts). Never throws, never fails the start: problems are logged and the plugins use their built-in defaults.
+inline void Ensure(const std::string& gameDir, const std::string& scriptsDir, const std::vector<std::string>& otherDirs) {
     if (GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0) && !GetEnvironmentVariableA("DS2_SETTINGS_AUTOCREATE", nullptr, 0)) {
         log().Write("settings: test instance (DS2DEV_DOCS) - %s is not created or completed here", kSharedIni);
         return;
     }
-    const std::string path = scriptsDir + "\\" + kSharedIni;
+    const std::string path = gameDir + "\\" + kSharedIni;
+    const std::string oldPath = scriptsDir + "\\" + kSharedIni;   // where 1.2.0 / 1.2.1 kept it
+    const bool oldElsewhere = _stricmp(path.c_str(), oldPath.c_str()) != 0;
     Lock lock(path);
     if (!lock.held()) {
         log().Write("settings: another process holds the lock on %s - not touching it now", path.c_str());
         return;
+    }
+    if (oldElsewhere && FileExists(oldPath.c_str())) {
+        if (!FileExists(path.c_str())) {
+            if (MoveFileExA(oldPath.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+                log().Write("settings: moved %s to %s (the settings file now lives next to DungeonSiege2.exe)", oldPath.c_str(), path.c_str());
+            else {
+                log().Write("settings: could not move %s to %s (error %lu) - not touching it", oldPath.c_str(), path.c_str(), GetLastError());
+                return;
+            }
+        } else if (MoveFileExA(oldPath.c_str(), (oldPath + ".old").c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            log().Write("settings: %s exists, so the older %s is not used: renamed to %s.old", path.c_str(), oldPath.c_str(), oldPath.c_str());
+        } else {
+            log().Write("settings: could not rename the older %s (error %lu) - it is ignored anyway while %s exists", oldPath.c_str(), GetLastError(), path.c_str());
+        }
     }
     const Doc tmpl = DefaultDoc();
     std::string bytes;
@@ -487,8 +508,6 @@ inline void Ensure(const std::string& scriptsDir, const std::vector<std::string>
         Doc doc = tmpl;
         std::vector<std::string> folders{scriptsDir};
         folders.insert(folders.end(), otherDirs.begin(), otherDirs.end());
-        std::string gameDir = scriptsDir;
-        if (size_t s = gameDir.rfind('\\'); s != std::string::npos) gameDir.resize(s);
         std::vector<Change> changes;
         std::vector<std::string> oldFiles;
         Lines notes;

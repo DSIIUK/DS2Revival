@@ -12,7 +12,7 @@ The zip holds version.dll (Ultimate ASI Loader) and the plugins in scripts\\ (ea
 off), a "Broken World" folder with version.dll and only scripts\\DS2Revival.asi (mods/revival_loader: it loads the main
 scripts folder's plugins into the Broken World process - one set of plugins for both games; harmless without the expansion:
 DS2BrokenWorld starts Broken World only when Broken World\\DungeonSiege2.exe exists), a readme, "Firewall setup.cmd" and a tool. It does NOT hold DS2Revival.ini: a
-drag-and-drop update would overwrite the player's settings. The plugins create scripts\\DS2Revival.ini on their first start
+drag-and-drop update would overwrite the player's settings. The plugins create DS2Revival.ini next to DungeonSiege2.exe on their first start
 from the default text compiled into them (mods/common/DS2Revival.ini is the one source; mods/build.py generates a header
 from it), move the values of older per-plugin inis (DS2Multiplayer.ini, ...) into it and rename those to .old, and add the
 settings a later version brings (mods/common/settings_file.h; tools/test_settings_ini.py tests it).
@@ -54,7 +54,7 @@ To turn one plugin off, delete its .asi file from the scripts folder.
 Use it with the unmodified game: it is not meant to be combined with mods that replace DungeonSiege2.exe or
 version.dll (e.g. Dungeon Siege II Remastered, OpenSpy's version.dll).
 
-What is in it (every setting is explained in scripts\\DS2Revival.ini, created at the first start):
+What is in it (every setting is explained in DS2Revival.ini, next to DungeonSiege2.exe, created at the first start):
   Online     Multiplayer and LAN without GameSpy, on our free server; no port forwarding; no DirectPlay install
              (our own replacement is used when Windows has none: also Linux and Steam Deck); the game's own
              "new patch" banner shows our news; the website dsii.uk has the Armory, 23 achievements, leaderboards
@@ -95,7 +95,7 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                      characters) can be picked when hosting (only the host needs this)
                                    - relays games through the server when the host is behind a router, so no
                                      port forwarding is needed
-  scripts\\DS2Revival.ini         all settings of all plugins: created at the first start (see "Settings" below)
+  DS2Revival.ini                 all settings of all plugins, next to DungeonSiege2.exe: created at the first start (see "Settings" below)
   scripts\\DS2Widescreen.asi      the display: a borderless window at your desktop resolution (ultrawide
                                  included): the world is rendered natively, the 800x600 menus are scaled to fit
                                  with black bars. Works with every Steam launch option and with the Steam overlay;
@@ -152,7 +152,7 @@ Mods override the game, Broken World's content and its patches. When two mods ch
 loaded later wins: mods load in folder-name order, or in the order of an optional Mods\\load_order.txt (one
 folder name per line, later lines win; "-Name" turns a mod off; folders not listed load after the listed
 ones). Inside one mod, its loose files win over its archives. Folders starting with "_" or "." are ignored.
-Maps in Mods appear in the map list like the game's own. scripts\\DS2ModLoader.log lists every mod, its files,
+Maps in Mods appear in the map list like the game's own. scripts\\logs\\DS2ModLoader.log lists every mod, its files,
 which mod overrides which, and what the game mounted; broken archives are skipped (and logged), never fatal.
 Note: a plain copy of one of the game's own archives in Mods is ignored by the game (it is already loaded);
 put only the changed files in a mod, as loose files or in a new archive.
@@ -183,8 +183,8 @@ keeps one plugin out of Broken World (1 = both games, 0 = off, ds2 = Dungeon Sie
 If you do not own Broken World, the folder does nothing: the game is only started as Broken World when
 Broken World\\DungeonSiege2.exe exists. You can delete the folder.
 Updating from an older version: older archives put full copies of the plugins into Broken World\\scripts. Delete the .asi
-files there except DS2Revival.asi; while they exist they run instead of the main folder's plugins (Broken World\\scripts\\
-DS2Revival.log says so).
+files there except DS2Revival.asi; while they exist they run instead of the main folder's plugins (scripts\\logs\\DS2Revival.log
+in the main Dungeon Siege 2 folder says so).
 A Broken World folder on its own (not inside the Dungeon Siege 2 folder): drag version.dll and the scripts folder of this
 archive into the Broken World folder, the plugins work on their own there, and ignore the archive's "Broken World" folder.
 
@@ -192,7 +192,7 @@ Linux / Steam Deck (Proton): the plugins load through version.dll (the ASI loade
 own built-in version.dll, in which case nothing of this loads. In Steam, open the game's Properties, Launch Options and enter
   WINEDLLOVERRIDES="version=n,b" %command%
 (n,b = prefer the native version.dll in the game folder). The plugin logs appear in the game folder
-(steamapps/common/Dungeon Siege 2/scripts/<plugin>.<number>.log); if there are none, the override is not applied. Broken World is
+(steamapps/common/Dungeon Siege 2/scripts/logs/<plugin>.log); if there are none, the override is not applied. Broken World is
 started by the game folder's launcher as on Windows (hold Shift for the original game) and needs the same launch option.
 Multiplayer under Proton uses our DirectPlay replacement (DS2Revival.ini [Network] DirectPlay=auto picks it, because Proton's built-in
 DirectPlay cannot host).
@@ -206,14 +206,18 @@ Firewall: double-click "Firewall setup.cmd" once (asks for administrator rights)
 connect to games you host. Port forwarding is optional: with UDP 2302 forwarded to the hosting PC
 players connect directly instead of through the relay (Relay=off in DS2Revival.ini [Network] to force that).
 
-Settings: the first time the game starts, the plugins create scripts\\DS2Revival.ini, the one settings file of all plugins,
+Settings: the first time the game starts, the plugins create DS2Revival.ini next to DungeonSiege2.exe, the one settings file of all plugins,
 with every setting, its default value and a short comment (one section per plugin). Open it in Notepad, change a value,
 restart the game. Delete a plugin's .asi to turn that plugin off completely; a section without its plugin does nothing.
-Broken World uses the main game's file. The file is not in the archive, so updating never overwrites your values. When a new
+Broken World started from the Dungeon Siege 2 folder uses the same file (a Broken World folder on its own keeps its own, next to its exe).
+The file is not in the archive, so updating never overwrites your values. When a new
 version has new settings they are added to your file, with their comments, at the next start; your values and your own
 comments are never changed. If you had changed values in older per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini,
 ...), they are moved into DS2Revival.ini when it is first created and those files are renamed to .ini.old. To get the
 default file back, delete DS2Revival.ini: it is created again at the next start.
+Versions 1.2.0 and 1.2.1 kept the file in the scripts folder; the first start of this version moves it next to DungeonSiege2.exe.
+
+Logs: the plugins write their log files (DS2Widescreen.log, DS2Multiplayer.log, ...) to scripts\\logs. Please send them when you report a problem.
 """
 
 

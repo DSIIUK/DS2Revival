@@ -26,6 +26,10 @@ struct NewsTarget {                       // where NewsUrl points
 void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target);   // news_ui.cpp: banner text, button, dialog
 void ReadSeen(char* out, size_t cap);     // the news item the player last opened ("" = none)
 
+// A joiner whose game differs from the host's (exe file, version) gets a message and is returned to the game list instead of
+// hanging in the staging area (version_check.cpp, roadmap R8): [Multiplayer] JoinVersionMessage.
+void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe);
+
 // DirectPlay relay (relay.cpp): tunnels joiners to hosts they cannot reach directly.
 void InstallRelay(const ds2::Ini& ini);
 

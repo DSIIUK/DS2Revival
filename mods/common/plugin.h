@@ -1,15 +1,18 @@
 // Start-up shared by the DS2 plugins (DS2Multiplayer, DS2Widescreen, DS2Fixes, DS2BrokenWorld).
 //
 // Every plugin works on its own and is turned off by deleting its .asi. Settings are optional: the plugins share
-// one settings file, DS2Revival.ini, next to them (one [section] per plugin). The zip does not contain it: the first
-// plugin to start creates it from the default text compiled into the plugins (settings_file.h, which also moves the
-// values of old per-plugin files into it) and later starts add settings it lacks. Without it (folder not writable,
-// test instances) a plugin falls back to the old per-plugin file <its name>.ini; without either, built-in defaults.
+// one settings file, DS2Revival.ini, in the game folder next to DungeonSiege2.exe (one [section] per plugin; versions 1.2.0
+// and 1.2.1 kept it in scripts, it is moved up on the first start). The zip does not contain it: the first plugin to start
+// creates it from the default text compiled into the plugins (settings_file.h, which also moves the values of old per-plugin
+// files into it) and later starts add settings it lacks. Without it (folder not writable, test instances) a plugin falls
+// back to the old per-plugin file <its name>.ini in its scripts folder; without either, built-in defaults.
 // If both exist DS2Revival.ini wins and the plugin logs that the old file is ignored.
+// Logs go to scripts\logs (patch.h LogPath): <plugin>.log, <plugin>.bw.log for a plugin run by Broken World from the main
+// scripts folder, <plugin>.<pid>.log in a ds2dev test instance. The scripts folder itself holds only plugins.
 // Broken World (its own exe in a "Broken World" subfolder of the game) runs the same plugin files: "Broken World\scripts"
 // holds only DS2Revival.asi (mods/revival_loader), which loads the release plugins from the main game's scripts folder
-// into the Broken World process. Such a plugin reads the main game's settings file, and deleting it there turns it off
-// for both games. Older installs (and a Broken World folder on its own) hold full copies of the plugins in the Broken
+// into the Broken World process. Such a plugin reads the main game's settings file (the main game folder's, one file for both
+// games), and deleting it there turns it off for both games. A Broken World folder on its own keeps the file in its folder. Older installs (and a Broken World folder on its own) hold full copies of the plugins in the Broken
 // World folder; those copies follow the base game's scripts folder when it exists (they stay off when the same .asi was
 // deleted there), else they stand alone. A plugin never starts when a module of the same name is already loaded.
 #pragma once
@@ -72,34 +75,30 @@ struct Plugin {
     char baseDir[MAX_PATH] = {};   // Broken World: the folder above its own (normally the base game); else empty
 };
 
-// The settings file in one folder: DS2Revival.ini, else the old <name>.ini. False = neither exists. When both do,
-// DS2Revival.ini is used and `ignoredOld` gets the old file's path.
-inline bool PickSettings(const char* dir, const char* name, bool shared, char* out, char* ignoredOld) {
-    char revival[MAX_PATH], old[MAX_PATH];
-    sprintf_s(revival, "%s\\%s", dir, kSharedIni);
-    sprintf_s(old, "%s\\%s.ini", dir, name);
-    ignoredOld[0] = 0;
+// Chooses p.ini (see the top of this file) and logs which file is used. `gameDir` = the folder where DS2Revival.ini lives (next
+// to DungeonSiege2.exe, or for Broken World started by the Steam game: the main game folder); `oldDirs` = folders whose old
+// <name>.ini may stand in for it, best first (the plugins' scripts folders). Without any file p.ini is the place where the
+// shared file would be (the old file's place for a plugin that does not use it).
+inline void ChooseSettings(HMODULE self, const char* name, bool shared, const char* gameDir, const std::vector<std::string>& oldDirs, Plugin& p) {
+    char revival[MAX_PATH], ignored[MAX_PATH] = {};
+    sprintf_s(revival, "%s\\%s", gameDir, kSharedIni);
+    bool found = false;
+    auto oldFile = [&](const std::string& dir, char* out) {
+        sprintf_s(out, MAX_PATH, "%s\\%s.ini", dir.c_str(), name);
+        return FileExists(out);
+    };
     if (shared && FileExists(revival)) {
-        strcpy_s(out, MAX_PATH, revival);
-        if (FileExists(old)) strcpy_s(ignoredOld, MAX_PATH, old);
-        return true;
+        strcpy_s(p.ini, revival);
+        found = true;
+        for (const std::string& dir : oldDirs)
+            if (oldFile(dir, ignored)) break;
+            else ignored[0] = 0;
+    } else {
+        for (const std::string& dir : oldDirs)
+            if (oldFile(dir, p.ini)) { found = true; break; }
     }
-    if (!FileExists(old)) return false;
-    strcpy_s(out, MAX_PATH, old);
-    return true;
-}
-
-// Chooses p.ini (see the top of this file) and logs which file is used; `scripts` = the folder of the base
-// game's plugins when this is a Broken World copy that follows it, else null. Without any file p.ini is the
-// place where the shared file would be (its folder is where a plugin keeps related files).
-inline void ChooseSettings(HMODULE self, const char* name, bool shared, const char* scripts, Plugin& p) {
-    char own[MAX_PATH], ignored[MAX_PATH] = {};
-    GetModuleFileNameA(self, own, MAX_PATH);
-    if (char* s = std::strrchr(own, '\\')) *s = 0;
-    bool found = scripts && PickSettings(scripts, name, shared, p.ini, ignored);
-    if (!found) found = PickSettings(own, name, shared, p.ini, ignored);
     if (!found) {
-        if (shared) sprintf_s(p.ini, "%s\\%s", own, kSharedIni);
+        if (shared) strcpy_s(p.ini, revival);
         else SiblingPath(self, ".ini", p.ini, sizeof(p.ini));
         log().Write("settings: no %s found - built-in defaults", shared ? kSharedIni : "settings file");
         return;
@@ -145,7 +144,7 @@ inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared =
         sprintf_s(ext, ".%lu.log", GetCurrentProcessId());
     else if (ExeKind() == Exe::BrokenWorld && !InExeFolder(self))   // run from the main scripts folder by Broken World: keep the Steam game's log
         strcpy_s(ext, ".bw.log");
-    SiblingPath(self, ext, path, sizeof(path));
+    LogPath(self, ext, path, sizeof(path));   // <scripts>\logs\<name><ext>
     log().Open(path);
     p.exe = ExeKind();
     log().Write("%s loaded; exe timestamp %08X (%s)", name, ExeTimestamp(),
@@ -183,37 +182,35 @@ inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared =
     const char* file = std::strrchr(own, '\\');
     std::string ownFile = file ? file : "\\";   // "\DS2Fixes.asi"
     if (char* s = std::strrchr(own, '\\')) *s = 0;
+    char exeDir[MAX_PATH];
+    ExeDir(exeDir, sizeof(exeDir));   // the folder of DungeonSiege2.exe: where DS2Revival.ini lives, unless Broken World follows the main game
     if (p.exe != Exe::BrokenWorld) {
-        if (shared) {   // the file lives in the game's scripts folder; old files of a Broken World copy are retired with them
+        if (shared) {   // old files of a Broken World copy are retired with them
             std::vector<std::string> others;
-            char exeDir[MAX_PATH];
-            ExeDir(exeDir, sizeof(exeDir));
             std::string bw = std::string(exeDir) + "\\Broken World\\scripts";
             if (FileExists(bw.c_str())) others.push_back(bw);
-            settings::Ensure(own, others);
+            settings::Ensure(exeDir, own, others);
         }
-        ChooseSettings(self, name, shared, nullptr, p);
+        ChooseSettings(self, name, shared, exeDir, {own}, p);
         return SwitchedOn(name, p);
     }
-    ExeDir(p.baseDir, sizeof(p.baseDir));
+    strcpy_s(p.baseDir, exeDir);
     if (char* s = std::strrchr(p.baseDir, '\\')) *s = 0;
     if (!InExeFolder(self)) {   // loaded by DS2Revival.asi from the main game's scripts folder: this is the main set (no twin to check)
         if (shared) {
             std::vector<std::string> others;
-            char exeDir[MAX_PATH];
-            ExeDir(exeDir, sizeof(exeDir));
             std::string bwScripts = std::string(exeDir) + "\\scripts";
             if (FileExists(bwScripts.c_str())) others.push_back(bwScripts);
-            settings::Ensure(own, others);
+            settings::Ensure(p.baseDir, own, others);   // the main game's file
         }
-        ChooseSettings(self, name, shared, nullptr, p);
+        ChooseSettings(self, name, shared, p.baseDir, {own}, p);
         return SwitchedOn(name, p);
     }
     char scripts[MAX_PATH], twin[MAX_PATH];
     sprintf_s(scripts, "%s\\scripts", p.baseDir);
-    if (!FileExists(scripts)) {   // no plugins in the base game: this copy stands alone
-        if (shared) settings::Ensure(own, {});
-        ChooseSettings(self, name, shared, nullptr, p);
+    if (!FileExists(scripts)) {   // no plugins in the base game: this copy stands alone (its settings file is in its own folder)
+        if (shared) settings::Ensure(exeDir, own, {});
+        ChooseSettings(self, name, shared, exeDir, {own}, p);
         return SwitchedOn(name, p);
     }
     sprintf_s(twin, "%s%s", scripts, ownFile.c_str());
@@ -221,8 +218,8 @@ inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared =
         log().Write("%s is not in %s - off for Broken World too", ownFile.c_str() + 1, scripts);
         return false;
     }
-    if (shared) settings::Ensure(scripts, {own});   // the main game's file (never one in Broken World\scripts)
-    ChooseSettings(self, name, shared, scripts, p);   // the base game's file first, else this copy's own
+    if (shared) settings::Ensure(p.baseDir, scripts, {own});   // the main game's file (never one in Broken World)
+    ChooseSettings(self, name, shared, p.baseDir, {scripts, own}, p);   // the base game's file first, else an old file of this copy
     return SwitchedOn(name, p);
 }
 

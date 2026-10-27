@@ -271,4 +271,47 @@ inline void SiblingPath(HMODULE self, const char* ext, char* out, size_t cap) {
     strncat_s(out, cap, ext, _TRUNCATE);
 }
 
+// Our own old log files in `dir` (a scripts folder), from before the logs moved to scripts\logs: DS2*.log (also DS2*.bw.log and
+// DS2*.<pid>.log) and ds2dev*.log. Only these names; a file that is open is left (the delete fails harmlessly).
+inline void RetireOldLogs(const char* dir) {
+    static const char* const kPatterns[] = {"DS2*.log", "ds2dev*.log"};
+    for (const char* pattern : kPatterns) {
+        char mask[MAX_PATH];
+        sprintf_s(mask, "%s\\%s", dir, pattern);
+        WIN32_FIND_DATAA f;
+        HANDLE h = FindFirstFileA(mask, &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char file[MAX_PATH];
+            sprintf_s(file, "%s\\%s", dir, f.cFileName);
+            DeleteFileA(file);
+        } while (FindNextFileA(h, &f));
+        FindClose(h);
+    }
+}
+
+// Where a plugin's log goes: <scriptsDir>\logs\<name><ext> (ext = ".log", ".bw.log", ".<pid>.log"...). The logs folder is created
+// here; when it is new, the old logs that earlier versions kept in the scripts folder itself are deleted (RetireOldLogs), so
+// the scripts folder holds only plugins. If the folder cannot be created the log stays next to the plugin as before.
+inline void LogPathIn(const char* scriptsDir, const char* name, const char* ext, char* out, size_t cap) {
+    char logs[MAX_PATH];
+    sprintf_s(logs, "%s\\logs", scriptsDir);
+    if (CreateDirectoryA(logs, nullptr)) RetireOldLogs(scriptsDir);
+    if (GetFileAttributesA(logs) == INVALID_FILE_ATTRIBUTES) sprintf_s(out, cap, "%s\\%s%s", scriptsDir, name, ext);
+    else sprintf_s(out, cap, "%s\\%s%s", logs, name, ext);
+}
+
+// The log of the plugin at `self`, in the logs folder of the folder the .asi is in.
+inline void LogPath(HMODULE self, const char* ext, char* out, size_t cap) {
+    char own[MAX_PATH];
+    GetModuleFileNameA(self, own, MAX_PATH);
+    char* slash = std::strrchr(own, '\\');
+    if (!slash) { SiblingPath(self, ext, out, cap); return; }
+    std::string name = slash + 1;
+    *slash = 0;
+    if (size_t dot = name.rfind('.'); dot != std::string::npos) name.resize(dot);
+    LogPathIn(own, name.c_str(), ext, out, cap);
+}
+
 }  // namespace ds2

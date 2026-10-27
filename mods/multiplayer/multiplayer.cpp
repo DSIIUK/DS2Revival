@@ -458,6 +458,7 @@ void ApplyPortable(const ds2::Ini& ini, ds2::Exe exe) {
             "CoCreateInstance (skip the Windows Firewall exception prompt)"));
     mp::InstallRelay(ini);
     mp::InstallNews(ini, exe);
+    mp::InstallJoinVersionCheck(ini, exe);
 }
 
 }  // namespace
