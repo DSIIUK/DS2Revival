@@ -1,4 +1,4 @@
-// Graphics quality options the engine does not have ([Display] section, DS2Widescreen):
+// Graphics quality options the engine does not have ([Graphics] section, DS2Graphics; older files had them in [Display]):
 //   Anisotropy=16 (default; 0/1 = off, or 2..16): the engine only knows bilinear/trilinear filtering
 //     ("texture_filtering"), and DS2's tilted camera looks at the ground at a grazing angle, so ground textures
 //     blur a few metres from the hero. IDirect3DDevice9::SetSamplerState (vtable slot 69) is hooked: a linear
@@ -11,6 +11,19 @@
 //     although GPG's system_detail.gas wants them on for ATI/NVIDIA/Intel. The call to the bool reader is
 //     redirected to one that reads the string and sets the levels (UI config +0x25 standard, +0x26 advanced):
 //     advanced/true -> both, standard -> standard, none/false -> off, missing -> advanced.
+//   PortraitFix=1 (default; 0 = the game's own): black HUD portraits in multiplayer above 1280 pixels wide. The game makes
+//     a hero's HUD portrait in the world by drawing the head into the back buffer at the screen centre and grabbing 64x64
+//     pixels at (0.475 x width, 0.4617 x height) - exact at 800x600 - with hand-made corrections for 640x480, 1024x768
+//     and 1280x1024 only (Steam 0x4f2adc..0x4f2be6, GoActor portrait generator). Elsewhere the grab misses the head
+//     (at 1920x1080 it holds the face 28 px right and 18 px low of where it belongs; the HUD then shows only the black
+//     around it). The head stays at the centre plus a fixed offset, so for any other size the grab is moved to
+//     (width/2 - 20, height/2 - 23), which is what the 800x600 numbers mean. Single player is not affected (its portraits
+//     are made in the 800x600 character screen and stored).
+//   ShadowSize=game (default; or 512, 1024, 2048, 4096): the size of the shadow textures. The game takes it from
+//     system_detail.gas (shadow_tex_size of the video-memory class closest to the card's, 256 on modern cards: soft,
+//     blocky shadows). The device set-up (Steam 0x50e1b0 region, "best matching video mode record") copies the
+//     record's shadow size into the renderer (+0x784) that the shadow code later reads; our stub puts the chosen
+//     size in the register just before that store, so system_detail.gas stays untouched.
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -21,7 +34,7 @@ namespace {
 
 int g_anisotropy = 16;
 DWORD g_maxAnisotropy = 0;   // effective, from the device's caps
-float g_lodBias = 0.0f;      // [Display] TextureLodBias: negative = sharper (higher-resolution) mip levels
+float g_lodBias = 0.0f;      // [Graphics] TextureLodBias: negative = sharper (higher-resolution) mip levels
 bool g_logged = false;
 
 using SetSamplerState_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
@@ -31,6 +44,10 @@ ds2::VtableHook g_samplerHook(69, reinterpret_cast<void*>(HookSetSamplerState));
 bool g_bypass = false;   // our own passes (post.cpp) set exactly the filters they need
 
 HRESULT STDMETHODCALLTYPE HookSetSamplerState(IDirect3DDevice9* dev, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
+    static unsigned calls = 0;   // diagnostics: a driver that swaps the device's table after creation would silence this hook
+    ++calls;
+    if (calls == 1 || calls == 5000 || calls == 100000 || calls == 1000000 || calls == 10000000)
+        ds2::log().Write("graphics: SetSamplerState hook call #%u", calls);
     auto real = g_samplerHook.Original<SetSamplerState_t>(dev);
     if (g_lodBias != 0.0f && !g_bypass && type == D3DSAMP_MIPFILTER && value != D3DTEXF_NONE) {
         DWORD bias;   // the state takes the float's bits
@@ -163,21 +180,132 @@ bool InstallShadersFix() {
     return ds2::RedirectCall(call, reader, reinterpret_cast<DWORD>(&ReadShadersSetting), "graphics: shaders setting read as advanced/standard/none");
 }
 
+// ---- HUD portrait grab ----------------------------------------------------------------------------------
+// At 0x4f2be6 the grab rectangle (int left, top, right, bottom at [ebp-0x6c]) is final: "sub eax,[ebp-0x6c]; push eax;
+// call <size check>" follows. A stub calls FixPortraitRect(rect) first, then runs those three instructions itself.
+DWORD g_screenPtrAddr = 0;   // address of the pointer to the renderer's screen rectangle (+0xac/+0xb0 left/top, +0xb4/+0xb8 right/bottom)
+bool g_portraitLogged = false;
+
+void __cdecl FixPortraitRect(int* r) {
+    const BYTE* screen = *reinterpret_cast<const BYTE* const*>(g_screenPtrAddr);
+    if (!screen) return;
+    int w = *reinterpret_cast<const int*>(screen + 0xb4) - *reinterpret_cast<const int*>(screen + 0xac);
+    int h = *reinterpret_cast<const int*>(screen + 0xb8) - *reinterpret_cast<const int*>(screen + 0xb0);
+    // the sizes the game corrects by hand (and 800x600, where the proportional formula is exact): leave them alone
+    if ((w == 640 && h == 480) || (w == 800 && h == 600) || (w == 1024 && h == 768) || (w == 1280 && h == 1024)) return;
+    r[0] = w / 2 - 20;
+    r[1] = h / 2 - 23;
+    r[2] = r[0] + 64;
+    r[3] = r[1] + 64;
+    if (!g_portraitLogged) {
+        g_portraitLogged = true;
+        ds2::log().Write("graphics: HUD portrait grab for %dx%d moved to %d,%d", w, h, r[0], r[1]);
+    }
+}
+
+bool InstallPortraitFix() {
+    DWORD site = ds2::FindUnique("2B 45 94 50 E8 ?? ?? ?? ?? 85 C0 59 0F 84 ?? ?? ?? ?? 2B 7D 98 57 E8");
+    DWORD screen = ds2::FindUnique("8B 35 ?? ?? ?? ?? 8B 86 B4 00 00 00 2B 86 AC 00 00 00 89 45 8C DB 45 8C D8 0D");
+    if (!site || !screen) {
+        ds2::log().Write("SKIP graphics: HUD portrait fix - grab code not found");
+        return false;
+    }
+    g_screenPtrAddr = *reinterpret_cast<const DWORD*>(screen + 2);
+    const DWORD sizeCheck = site + 9 + *reinterpret_cast<const LONG*>(site + 5);   // target of the call at site+4
+    BYTE expect[9];
+    std::memcpy(expect, reinterpret_cast<void*>(site), sizeof(expect));
+    BYTE* stub = static_cast<BYTE*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!stub) return false;
+    BYTE* c = stub;
+    auto rel = [&](DWORD target, BYTE* at) { return static_cast<LONG>(target - (reinterpret_cast<DWORD>(at) + 4)); };
+    *c++ = 0x60;                                   // pushad
+    *c++ = 0x8D; *c++ = 0x45; *c++ = 0x94;         // lea eax,[ebp-0x6c]
+    *c++ = 0x50;                                   // push eax
+    *c++ = 0xE8; { LONG v = rel(reinterpret_cast<DWORD>(&FixPortraitRect), c); std::memcpy(c, &v, 4); c += 4; }
+    *c++ = 0x83; *c++ = 0xC4; *c++ = 0x04;         // add esp,4
+    *c++ = 0x61;                                   // popad
+    *c++ = 0x8B; *c++ = 0x45; *c++ = 0x9C;         // mov eax,[ebp-0x64]
+    *c++ = 0x8B; *c++ = 0x7D; *c++ = 0xA0;         // mov edi,[ebp-0x60]
+    *c++ = 0x2B; *c++ = 0x45; *c++ = 0x94;         // sub eax,[ebp-0x6c]
+    *c++ = 0x50;                                   // push eax
+    *c++ = 0xE8; { LONG v = rel(sizeCheck, c); std::memcpy(c, &v, 4); c += 4; }
+    *c++ = 0xE9; { LONG v = rel(site + 9, c); std::memcpy(c, &v, 4); c += 4; }
+    BYTE patch[9];
+    std::memset(patch, 0x90, sizeof(patch));
+    patch[0] = 0xE9;
+    LONG jmp = rel(reinterpret_cast<DWORD>(stub), patch + 1);
+    jmp = static_cast<LONG>(reinterpret_cast<DWORD>(stub) - (site + 5));
+    std::memcpy(patch + 1, &jmp, 4);
+    return ds2::PatchBytes(site, expect, patch, sizeof(patch), "graphics: HUD portrait grab at any resolution (PortraitFix)");
+}
+
+// ---- shadow texture size ------------------------------------------------------------------------------
+// "push eax; lea ecx,[edi+0x798]; mov [edi+0x784],edx; call ..." in the video-mode selection: edx = the chosen
+// record's shadow_tex_size. The stub replaces edx when a size is configured, then runs the original two instructions.
+DWORD g_shadowSize = 0;   // 0 = leave the game's value
+DWORD g_shadowTramp = 0;  // the original lea + mov, then back
+
+bool InstallShadowSize(const char* value) {
+    if (_stricmp(value, "game") == 0 || !value[0]) return false;
+    DWORD size = static_cast<DWORD>(std::atoi(value));
+    if (size < 64 || size > 4096 || (size & (size - 1))) {
+        ds2::log().Write("SKIP graphics: ShadowSize=%s is not a power of two from 64 to 4096", value);
+        return false;
+    }
+    DWORD site = ds2::FindUnique("50 8D 8F 98 07 00 00 89 97 84 07 00 00 E8 ?? ?? ?? ??");
+    if (!site) {
+        ds2::log().Write("SKIP graphics: shadow size - video mode selection not found");
+        return false;
+    }
+    g_shadowSize = size;
+    // cmp dword ptr [g_shadowSize], 0 / je +6 / mov edx, [g_shadowSize] / jmp dword ptr [g_shadowTramp]
+    BYTE code[24];
+    BYTE* c = code;
+    auto put32 = [&](DWORD v) { std::memcpy(c, &v, 4); c += 4; };
+    *c++ = 0x83; *c++ = 0x3D; put32(reinterpret_cast<DWORD>(&g_shadowSize)); *c++ = 0x00;
+    *c++ = 0x74; *c++ = 0x06;
+    *c++ = 0x8B; *c++ = 0x15; put32(reinterpret_cast<DWORD>(&g_shadowSize));
+    *c++ = 0xFF; *c++ = 0x25; put32(reinterpret_cast<DWORD>(&g_shadowTramp));
+    void* stub = VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!stub) return false;
+    std::memcpy(stub, code, c - code);
+    const BYTE expect[12] = {0x8D, 0x8F, 0x98, 0x07, 0x00, 0x00, 0x89, 0x97, 0x84, 0x07, 0x00, 0x00};
+    char what[96];
+    sprintf_s(what, "graphics: shadow textures %lux%lu (ShadowSize)", size, size);
+    void* tramp = ds2::Detour(site + 1, expect, sizeof(expect), stub, what);
+    if (!tramp) {
+        g_shadowSize = 0;
+        return false;
+    }
+    g_shadowTramp = reinterpret_cast<DWORD>(tramp);
+    return true;
+}
+
 }  // namespace
 
-namespace widescreen::graphics {
+namespace gfx::tweaks {
 
 void BypassFiltering(bool on) { g_bypass = on; }
 
+// Installs the code patches (Shaders, PortraitFix, ShadowSize: no Direct3D needed) and reads the sampler settings; true =
+// the sampler hook (Anisotropy, TextureLodBias) is wanted.
 bool Wanted(const ds2::Ini& ini) {
-    g_anisotropy = ini.Int("Display", "Anisotropy", 16);
+    g_anisotropy = ini.Int("Graphics", "Anisotropy", 16, "Display");
     char shaders[16];
-    ini.String("Display", "Shaders", "fix", shaders, sizeof(shaders));
+    ini.String("Graphics", "Shaders", "fix", shaders, sizeof(shaders), "Display");
     if (_stricmp(shaders, "game") != 0) InstallShadersFix();
+    if (ini.Bool("Graphics", "PortraitFix", true, "Display")) InstallPortraitFix();
+    char shadow[16];
+    ini.String("Graphics", "ShadowSize", "game", shadow, sizeof(shadow), "Display");
+    InstallShadowSize(shadow);
     char bias[16];
-    ini.String("Display", "TextureLodBias", "0", bias, sizeof(bias));
+    ini.String("Graphics", "TextureLodBias", "0", bias, sizeof(bias), "Display");
     g_lodBias = static_cast<float>(std::atof(bias));
     return g_anisotropy > 1 || g_lodBias != 0.0f;
+}
+
+void Revalidate(IDirect3DDevice9* dev) {
+    if (dev && (g_anisotropy > 1 || g_lodBias != 0.0f) && g_logged) g_samplerHook.Install(dev);
 }
 
 void DeviceCreated(IDirect3DDevice9* dev) {
@@ -198,4 +326,4 @@ void DeviceCreated(IDirect3DDevice9* dev) {
     g_samplerHook.Install(dev);
 }
 
-}  // namespace widescreen::graphics
+}  // namespace gfx::tweaks

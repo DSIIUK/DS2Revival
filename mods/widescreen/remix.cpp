@@ -264,11 +264,11 @@ namespace widescreen::remix {
 
 // Called with the Remix profile active; true if a device hook is needed.
 bool Wanted(const ds2::Ini& ini) {
-    g_sky = ini.Bool("Display", "RemixSky", true);
-    g_skipOffscreen = ini.Bool("Display", "RemixSkipOffscreen", true);
-    g_cursorFix = ini.Bool("Display", "RemixCursor", true);
+    g_sky = ini.Bool("Graphics", "RemixSky", true, "Display");
+    g_skipOffscreen = ini.Bool("Graphics", "RemixSkipOffscreen", true, "Display");
+    g_cursorFix = ini.Bool("Graphics", "RemixCursor", true, "Display");
     char ml[64];
-    ini.String("Display", "RemixMenuLight", "0.10,0.022,0.013", ml, sizeof(ml));
+    ini.String("Graphics", "RemixMenuLight", "0.10,0.022,0.013", ml, sizeof(ml), "Display");
     float r = 0, g = 0, b = 0;
     g_menuLight = _stricmp(ml, "off") != 0 && sscanf_s(ml, "%f,%f,%f", &r, &g, &b) == 3;
     if (g_menuLight) {

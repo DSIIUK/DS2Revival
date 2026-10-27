@@ -1,8 +1,8 @@
-// Post-processing of the 3D world ([Display] AntiAliasing=smaa (default) | off, Sharpen, SSAO), DS2Widescreen.
-// Runs once per frame at the start of the interface pass (hud.cpp's hook on the radar call, sub_4783cf+0x19 /
+// Post-processing of the 3D world ([Graphics] AntiAliasing=smaa (default) | off, Sharpen, SSAO), DS2Graphics.
+// Runs once per frame at the start of the interface pass (the shared hub's world-finished point, the radar call, sub_4783cf+0x19 /
 // BW sub_480348+0x19): the back buffer then holds the finished 3D world (terrain, objects, effects, selection
 // rings) and nothing of the interface yet - the names/health bars above heads, the HUD and all text come later,
-// so they stay sharp. SMAA 1x (mods/widescreen/smaa, MIT): the back buffer is copied to a texture, then edge
+// so they stay sharp. SMAA 1x (mods/graphics/smaa, MIT): the back buffer is copied to a texture, then edge
 // detection -> blending weights -> neighbourhood blending back into the back buffer, all with our own shaders and
 // a state block around them.
 #include "../common/patch.h"
@@ -15,7 +15,7 @@
 #include "cas/cas_shaders.h"
 #include <cstdlib>
 
-namespace widescreen::graphics {
+namespace gfx::tweaks {
 void BypassFiltering(bool on);
 }
 
@@ -31,12 +31,12 @@ IDirect3DVertexShader9 *g_edgeVS = nullptr, *g_blendVS = nullptr, *g_neighborVS 
 IDirect3DPixelShader9 *g_edgePS = nullptr, *g_blendPS = nullptr, *g_neighborPS = nullptr;
 IDirect3DStateBlock9* g_state = nullptr;
 
-// Sharpening ([Display] Sharpen=0..1, 0 = off): contrast-adaptive (cas/), after SMAA.
+// Sharpening ([Graphics] Sharpen=0..1, 0 = off): contrast-adaptive (cas/), after SMAA.
 float g_sharpen = 0.0f;
 IDirect3DVertexShader9* g_casVS = nullptr;
 IDirect3DPixelShader9* g_casPS = nullptr;
 
-// SSAO ([Display] SSAO=off|on|debug-depth|debug-ao, SSAORadius, SSAOIntensity): prototype, off by default.
+// SSAO ([Graphics] SSAO=off|on|debug-depth|debug-ao, SSAORadius, SSAOIntensity): prototype, off by default.
 enum class Ssao { Off, On, DebugDepth, DebugAo };
 Ssao g_ssao = Ssao::Off;
 float g_ssaoRadius = 1.5f, g_ssaoIntensity = 3.0f, g_ssaoFade = 150.0f;   // the camera sits 30-50 m away
@@ -204,21 +204,21 @@ void Pass(IDirect3DDevice9* dev, IDirect3DSurface9* target, bool clear, IDirect3
 
 }  // namespace
 
-namespace widescreen::post {
+namespace gfx::post {
 
 bool Wanted(const ds2::Ini& ini) {
     char v[16];
-    ini.String("Display", "AntiAliasing", "smaa", v, sizeof(v));
+    ini.String("Graphics", "AntiAliasing", "smaa", v, sizeof(v), "Display");
     g_enabled = _stricmp(v, "smaa") == 0;
-    ini.String("Display", "SSAO", "off", v, sizeof(v));
+    ini.String("Graphics", "SSAO", "off", v, sizeof(v), "Display");
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : Ssao::Off;
     char f[16];
-    ini.String("Display", "SSAORadius", "1.5", f, sizeof(f));
+    ini.String("Graphics", "SSAORadius", "1.5", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
-    ini.String("Display", "SSAOIntensity", "3.0", f, sizeof(f));
+    ini.String("Graphics", "SSAOIntensity", "3.0", f, sizeof(f), "Display");
     g_ssaoIntensity = static_cast<float>(std::atof(f));
-    ini.String("Display", "Sharpen", "0.4", f, sizeof(f));
+    ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));
     if (g_sharpen > 1.0f) g_sharpen = 1.0f;
     return g_enabled || g_sharpen > 0 || g_ssao != Ssao::Off;
@@ -265,7 +265,7 @@ void WorldDone(IDirect3DDevice9* dev) {
         return;
     }
     g_state->Capture();
-    widescreen::graphics::BypassFiltering(true);
+    gfx::tweaks::BypassFiltering(true);
     dev->StretchRect(bb, nullptr, g_colorS, nullptr, D3DTEXF_NONE);
     const float metrics[4] = {1.0f / desc.Width, 1.0f / desc.Height, static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
     dev->SetVertexShaderConstantF(0, metrics, 1);
@@ -305,14 +305,14 @@ void WorldDone(IDirect3DDevice9* dev) {
         Pass(dev, bb, false, g_casVS, g_casPS);
     }
     for (DWORD s = 0; s < 5; ++s) dev->SetTexture(s, nullptr);
-    widescreen::graphics::BypassFiltering(false);
+    gfx::tweaks::BypassFiltering(false);
     g_state->Apply();   // render target 0 is the back buffer again (last pass); the viewport is the game's
     bb->Release();
 }
 
-}  // namespace widescreen::post
+}  // namespace gfx::post
 
-namespace widescreen::post {
+namespace gfx::post {
 
 // SSAO on the finished world: occlusion from the INTZ depth, two depth-aware blur passes, then multiplied into
 // the back buffer (blend zero, source colour). The depth texture is unbound as depth while it is sampled.
@@ -320,7 +320,7 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     D3DMATRIX p{};
     if (FAILED(dev->GetTransform(D3DTS_PROJECTION, &p)) || p._34 == 0.0f) return;   // not a perspective view
     g_state->Capture();
-    widescreen::graphics::BypassFiltering(true);
+    gfx::tweaks::BypassFiltering(true);
     IDirect3DSurface9* depth = nullptr;
     dev->GetDepthStencilSurface(&depth);
     dev->SetDepthStencilSurface(nullptr);
@@ -368,8 +368,8 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     for (DWORD s = 0; s < 2; ++s) dev->SetTexture(s, nullptr);
     dev->SetDepthStencilSurface(depth);
     if (depth) depth->Release();
-    widescreen::graphics::BypassFiltering(false);
+    gfx::tweaks::BypassFiltering(false);
     g_state->Apply();
 }
 
-}  // namespace widescreen::post
+}  // namespace gfx::post

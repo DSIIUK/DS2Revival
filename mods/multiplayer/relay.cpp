@@ -525,6 +525,7 @@ HRESULT __stdcall HookCoCreateInstance(const GUID& clsid, void* outer, DWORD con
 namespace mp {
 
 void InstallRelay(const ds2::Ini& ini) {
+    if (TestLoopback()) { g_mode = Mode::Off; return; }
     char mode[16];
     ini.String("Network", "Relay", "auto", mode, sizeof(mode));
     g_mode = _stricmp(mode, "off") == 0 ? Mode::Off : _stricmp(mode, "always") == 0 ? Mode::Always : Mode::Auto;

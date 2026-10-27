@@ -44,9 +44,10 @@ uploads the zip as a workflow artifact, and every `v*` tag publishes a release w
 |---|---|
 | `version.dll` | Ultimate ASI Loader x86, unmodified upstream release (renamed `dinput8.dll`) |
 | `scripts/*.asi` | `mods/`, built by `mods/build.py` |
-| `scripts/DS2Multiplayer.ini` | `mods/multiplayer/DS2Multiplayer.ini` |
+| `Broken World/version.dll`, `Broken World/scripts/*.asi` | the loader and `DS2Revival.asi` (`mods/revival_loader/`), which loads the main `scripts` folder's plugins into the Broken World process (one set of plugins for both games; harmless without the expansion) |
+| (no ini) | `scripts/DS2Revival.ini` is not in the zip: the plugins create it on the first start from the default text compiled into them (`mods/common/DS2Revival.ini`, turned into a header by `mods/build.py`), so a drag-and-drop update never overwrites the settings |
 | `firewall-setup.ps1`, `Firewall setup.cmd` | `tools/firewall-setup.ps1` and a one-line launcher (optional: Windows Firewall rules for the game) |
-| `README.txt`, `THIRD-PARTY-NOTICES.txt` | written by `tools/package.py`; `tools/third_party/` |
+| `DS2Revival README.txt`, `THIRD-PARTY-NOTICES.txt` | written by `tools/package.py`; `tools/third_party/` |
 
 ## Tools
 

@@ -3,7 +3,7 @@
 //   EdgeVS/EdgePS:       luma edge detection        colorTex -> edgesTex
 //   BlendVS/BlendPS:     blending weights            edgesTex + areaTex + searchTex -> blendTex
 //   NeighborVS/NeighborPS: neighbourhood blending     colorTex + blendTex -> back buffer
-// Compiled offline by mods/widescreen/smaa/build_shaders.py (fxc) into smaa_shaders.h, so builds need no fxc.
+// Compiled offline by mods/graphics/smaa/build_shaders.py (fxc) into smaa_shaders.h, so builds need no fxc.
 // Vertex input: a full-screen quad in clip space (POSITION) with texture coordinates (TEXCOORD0); the half-pixel
 // offset of Direct3D 9 is applied here. Constant c0 = SMAA_RT_METRICS (1/w, 1/h, w, h), set for VS and PS.
 float4 rtMetrics : register(c0);

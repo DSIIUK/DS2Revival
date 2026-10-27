@@ -24,6 +24,8 @@
 // itself: sharp = nearest-neighbour up to the next whole multiple, then linear down to the fitted rectangle
 // (hard pixel edges, even pixel sizes); integer = the largest whole multiple that fits, nearest-neighbour only
 // (smaller, pixel-exact). MenuScale=smooth is the driver's stretch.
+#include "../common/d3dhub.h"
+#include "../common/gfxcfg.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -34,23 +36,21 @@
 
 namespace widescreen::hud {
 bool Wanted(const ds2::Ini& ini);
-void Install(bool hud, bool post);
+bool Install();
 void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void BeforePresent(IDirect3DDevice9* dev);
+void Revalidate(IDirect3DDevice9* dev);
+void AfterPresent(IDirect3DDevice9* dev);
+void WorldFinished(IDirect3DDevice9* dev);
+bool BindInterface(IDirect3DDevice9* dev);
+void UnbindInterface();
 }  // namespace widescreen::hud
 
-namespace widescreen::post {
-bool Wanted(const ds2::Ini& ini);
-void DeviceCreated(IDirect3DDevice9* dev);
-void BeforeReset();
-void AfterReset(IDirect3DDevice9* dev);
-}  // namespace widescreen::post
-
-namespace widescreen::graphics {
-bool Wanted(const ds2::Ini& ini);
-void DeviceCreated(IDirect3DDevice9* dev);
-}  // namespace widescreen::graphics
+namespace widescreen::photo {
+bool Wanted();   // photo.cpp: needs the hub's world-finished point (the picture point)
+void WorldDone(IDirect3DDevice9* dev);
+}  // namespace widescreen::photo
 
 namespace widescreen::remix {
 bool Wanted(const ds2::Ini& ini);
@@ -60,18 +60,6 @@ bool OnSetCursor();
 
 namespace {
 
-
-// "push 0 x4; push eax; call [ecx+0x44]" = device->Present(NULL, NULL, NULL, NULL) in the renderer
-// (end of frame and two loading-screen paths).
-// Located by signature (same code in Steam v2.3 at 0x50702e/0x509e1d/0x509e8a and Broken World at
-// 0x5152fe/0x5180ed/0x51815a); each pattern starts 16 bytes before the "push 0" sequence.
-const char* const kPresentPatterns[] = {
-    "84 C0 75 29 8B 86 C0 06 00 00 85 C0 74 1F 8B 08 6A 00 6A 00 6A 00 6A 00 50 FF 51 44 8A 86 F8 06 00 00",
-    "C3 07 00 00 84 C0 74 31 8B 86 C0 06 00 00 8B 08 6A 00 6A 00 6A 00 6A 00 50 FF 51 44 8A 86 F8 06 00 00",
-    "E8 ?? ?? ?? ?? 02 B3 01 8B 86 C0 06 00 00 8B 08 6A 00 6A 00 6A 00 6A 00 50 FF 51 44 84 DB 5B 74 14",
-};
-constexpr DWORD kPresentPatternOffset = 16;
-constexpr BYTE kPresentOrig[12] = {0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x50, 0xFF, 0x51, 0x44};
 
 enum class Mode { Off, Window, Borderless };
 Mode g_mode = Mode::Borderless;
@@ -197,10 +185,18 @@ UINT g_gameW = 0, g_gameH = 0;              // the back-buffer size that device'
 IDirect3DSurface9* g_upscaled = nullptr;    // nearest-neighbour upscale of the game's corner
 UINT g_upW = 0, g_upH = 0;
 bool g_scaleFailed = false;
+// The game's own picture, kept across our scaling: the scaled frame is written over the back buffer's corner, and the
+// game does not redraw every frame (the intro movies draw only when Bink has a new frame; the other Presents carry no
+// draw call at all and rely on the buffer still holding the last picture). RestoreCorner puts it back after Present.
+IDirect3DSurface9* g_corner = nullptr;
+bool g_cornerValid = false;
 
 void ReleaseUpscaled() {
     if (g_upscaled) g_upscaled->Release();
     g_upscaled = nullptr;
+    if (g_corner) g_corner->Release();
+    g_corner = nullptr;
+    g_cornerValid = false;
     g_upW = g_upH = 0;
 }
 
@@ -238,6 +234,10 @@ bool ScaleMenuFrame(IDirect3DDevice9* dev) {
         }
     }
     RECT src{0, 0, static_cast<LONG>(g_gameW), static_cast<LONG>(g_gameH)};
+    g_cornerValid = false;
+    if (SUCCEEDED(hr) && !g_corner) hr = dev->CreateRenderTarget(g_gameW, g_gameH, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_corner, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->StretchRect(bb, &src, g_corner, nullptr, D3DTEXF_POINT);
+    if (SUCCEEDED(hr)) g_cornerValid = true;
     if (SUCCEEDED(hr)) hr = dev->StretchRect(bb, &src, g_upscaled, nullptr, D3DTEXF_POINT);
     if (SUCCEEDED(hr)) hr = dev->StretchRect(g_upscaled, nullptr, bb, &d, (uw == dw && uh == dh) ? D3DTEXF_POINT : D3DTEXF_LINEAR);
     // Black around the fitted rectangle (the game's corner may reach outside it). After the copy: if that fails,
@@ -256,56 +256,47 @@ bool ScaleMenuFrame(IDirect3DDevice9* dev) {
     return true;
 }
 
-// Present into the destination rectangle (patched call sites; stdcall, one argument = the device).
-HRESULT __stdcall DisplayPresent(void* device) {
-    using Present_t = HRESULT(__stdcall*)(void*, const RECT*, const RECT*, HWND, const void*);
-    auto present = reinterpret_cast<Present_t>((*static_cast<void***>(device))[17]);
+// After Present: the game's picture goes back into the corner of the back buffer (see g_corner).
+void RestoreCorner(IDirect3DDevice9* dev) {
+    if (!g_cornerValid || !g_corner) return;
+    IDirect3DSurface9* bb = nullptr;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return;
+    RECT dst{0, 0, static_cast<LONG>(g_gameW), static_cast<LONG>(g_gameH)};
+    dev->StretchRect(g_corner, nullptr, bb, &dst, D3DTEXF_POINT);
+    bb->Release();
+}
+
+// Present into the destination rectangle (the hub's Present stage: it has patched the renderer's three Present calls).
+HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
+    void* device = dev;
     if (g_mode != Mode::Borderless || !g_wnd) return present(device, nullptr, nullptr, nullptr, nullptr);
     widescreen::hud::BeforePresent(static_cast<IDirect3DDevice9*>(device));
     RECT d = DestRect();
     if (device == g_bigDevice) {   // the game drew g_gameW x g_gameH in the corner of a monitor-sized back buffer
-        if (!g_scaleFailed && ScaleMenuFrame(static_cast<IDirect3DDevice9*>(device))) return present(device, nullptr, nullptr, nullptr, nullptr);
+        if (!g_scaleFailed && ScaleMenuFrame(static_cast<IDirect3DDevice9*>(device))) {
+            HRESULT hr = present(device, nullptr, nullptr, nullptr, nullptr);
+            RestoreCorner(static_cast<IDirect3DDevice9*>(device));
+            return hr;
+        }
         RECT src{0, 0, static_cast<LONG>(g_gameW), static_cast<LONG>(g_gameH)};
         return present(device, &src, &d, nullptr, nullptr);
     }
     bool full = d.left == 0 && d.top == 0 && d.right == MonW() && d.bottom == MonH();
-    return present(device, nullptr, full ? nullptr : &d, nullptr, nullptr);
+    HRESULT hr = present(device, nullptr, full ? nullptr : &d, nullptr, nullptr);
+    widescreen::hud::AfterPresent(static_cast<IDirect3DDevice9*>(device));
+    return hr;
 }
 
-using Direct3DCreate9_t = IDirect3D9*(WINAPI*)(UINT);
-using CreateDevice_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS*,
-                                                   IDirect3DDevice9**);
-using Reset_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
-Direct3DCreate9_t g_Direct3DCreate9;
-HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp);
-HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
-                                           D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out);
-// IDirect3D9::CreateDevice and IDirect3DDevice9::Reset (the ds2dev harness hooks the same slots; see vtable_hook.h)
-ds2::VtableHook g_createDeviceHook(16, reinterpret_cast<void*>(HookCreateDevice));
-ds2::VtableHook g_resetHook(16, reinterpret_cast<void*>(HookReset));
+// ---- the hub's device events (mods/common/d3dhub.h installs the Direct3D hooks once for all plugins) ------------------
+bool g_hudOn = false;   // the HUD scale hooks are installed (hud::DeviceCreated etc. only then)
 
-// Create/reset with a monitor-sized back buffer when wanted; the game's own parameter block keeps the size it
-// asked for (it reads it back). Falls back to the game's parameters if the bigger buffer is refused.
-template <class Call>
-HRESULT WithBackBuffer(D3DPRESENT_PARAMETERS* pp, Call call, bool* big) {
-    *big = WantBigBackBuffer(pp);
-    if (*big) {
-        D3DPRESENT_PARAMETERS mine = *pp;
-        mine.BackBufferWidth = MonW();
-        mine.BackBufferHeight = MonH();
-        HRESULT hr = call(&mine);
-        if (SUCCEEDED(hr)) {
-            UINT w = pp->BackBufferWidth, h = pp->BackBufferHeight;
-            *pp = mine;
-            pp->BackBufferWidth = w;
-            pp->BackBufferHeight = h;
-            return hr;
-        }
-        ds2::log().Write("display: monitor-sized back buffer refused (0x%08lX), menus use the driver's stretch",
-                         static_cast<unsigned long>(hr));
-        *big = false;
-    }
-    return call(pp);
+// A monitor-sized back buffer when wanted; the game's own parameter block keeps the size it asked for (it reads it back).
+// The hub falls back to the game's parameters if the bigger buffer is refused.
+bool OnAdjustParams(D3DPRESENT_PARAMETERS* mine, const D3DPRESENT_PARAMETERS* game) {
+    if (!WantBigBackBuffer(game)) return false;
+    mine->BackBufferWidth = MonW();
+    mine->BackBufferHeight = MonH();
+    return true;
 }
 
 void NoteBackBuffer(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
@@ -318,47 +309,30 @@ void NoteBackBuffer(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool
     }
 }
 
-HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
-    if (dev == g_bigDevice) ReleaseUpscaled();   // default-pool resources must go before a reset
-    if (!g_remix) {
-        widescreen::hud::BeforeReset();
-        widescreen::post::BeforeReset();
-    }
-    bool big = false;
-    HRESULT hr = WithBackBuffer(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &big);
-    if (SUCCEEDED(hr)) {
-        NoteBackBuffer(dev, pp, big);
-        if (!g_remix) widescreen::post::AfterReset(dev);
-    }
-    return hr;
-}
-
-HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
-                                           D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+void OnBeforeCreate() {
     ReleaseUpscaled();   // the game replaces its device (front end <-> world)
     g_bigDevice = nullptr;
-    bool big = false;
-    HRESULT hr = WithBackBuffer(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_createDeviceHook.Original<CreateDevice_t>(d3d)(d3d, adapter, type, focus, flags, p, out); },
-                                &big);
-    if (SUCCEEDED(hr) && out && *out) {
-        g_resetHook.Install(*out);
-        NoteBackBuffer(*out, pp, big);
-        if (g_remix) {   // Remix profile: only the remix.cpp hooks (sky, off-screen passes)
-            widescreen::remix::DeviceCreated(*out, pp->BackBufferWidth, pp->BackBufferHeight);
-        } else {
-            widescreen::hud::DeviceCreated(*out);
-            widescreen::graphics::DeviceCreated(*out);
-            widescreen::post::DeviceCreated(*out);
-        }
-    }
-    return hr;
 }
 
-IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
-    IDirect3D9* d3d = g_Direct3DCreate9(sdk);
-    if (d3d) g_createDeviceHook.Install(d3d);
-    return d3d;
+void OnBeforeReset(IDirect3DDevice9* dev) {
+    if (dev == g_bigDevice) ReleaseUpscaled();   // default-pool resources must go before a reset
+    if (g_hudOn) widescreen::hud::BeforeReset();
 }
+
+void OnCreated(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
+    NoteBackBuffer(dev, pp, big);
+    if (g_remix) {   // Remix profile: only the remix.cpp hooks (sky, off-screen passes)
+        widescreen::remix::DeviceCreated(dev, pp->BackBufferWidth, pp->BackBufferHeight);
+    } else if (g_hudOn) {
+        widescreen::hud::DeviceCreated(dev);
+    }
+}
+
+void OnAfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) { NoteBackBuffer(dev, pp, big); }
+
+void OnFrame(IDirect3DDevice9* dev) { widescreen::hud::Revalidate(dev); }
+
+bool g_revalidate = true;   // [Display] RevalidateHooks=0 turns the per-frame check off (diagnostics; all plugins)
 
 void LogWheel(UINT msg, WPARAM wp);
 
@@ -722,26 +696,20 @@ void MonitorSize(int* w, int* h) {
     *h = MonH();
 }
 
+// The size the game's world is (or will be) created at: [Display] Resolution=WxH, else the monitor. The HUD scale
+// recognises the world by this size (the front end runs at 800x600 / 1024x768).
+void WorldSize(int* w, int* h) {
+    *w = g_width > 0 && g_height > 0 ? g_width : MonW();
+    *h = g_width > 0 && g_height > 0 ? g_height : MonH();
+}
+
 bool Borderless() { return g_mode == Mode::Borderless && g_wnd; }
 
-// [Display] Renderer=auto (default) | remix | d3d9. NVIDIA RTX Remix replaces d3d9.dll and keeps its 64-bit
-// renderer in a ".trex" folder beside the game exe; auto = remix when ".trex\NvRemixBridge.exe" is there.
-// The remix profile leaves the Direct3D device alone except for remix.cpp (RemixSky, RemixSkipOffscreen): driver menu
-// stretch, no HUD layer, no SMAA/sharpening/SSAO/INTZ depth, no sampler changes, and the game's own Shaders handling
-// (fixed-function).
-bool RemixProfile(const ds2::Ini& ini) {
-    char r[16];
-    ini.String("Display", "Renderer", "auto", r, sizeof(r));
-    if (_stricmp(r, "remix") == 0) return true;
-    if (_stricmp(r, "auto") != 0) return false;
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
-    char* slash = n && n < MAX_PATH ? std::strrchr(path, '\\') : nullptr;
-    if (!slash) return false;
-    *slash = '\0';
-    strncat_s(path, "\\.trex\\NvRemixBridge.exe", _TRUNCATE);
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
+// [Graphics] Renderer=auto (default) | remix | d3d9 (ds2::RemixProfile, shared with DS2Graphics). NVIDIA RTX Remix replaces
+// d3d9.dll and keeps its 64-bit renderer in a ".trex" folder beside the game exe; auto = remix when ".trex\NvRemixBridge.exe"
+// is there. The remix profile leaves the Direct3D device alone except for remix.cpp (RemixSky, RemixSkipOffscreen): driver
+// menu stretch, no HUD layer, no INTZ depth, no sampler changes. DS2Graphics does nothing in it (no SMAA, sharpening, SSAO,
+// anisotropy; the game's own Shaders handling, fixed-function).
 
 void InstallDisplay(const ds2::Ini& ini) {
     char mode[32], res[32];
@@ -772,25 +740,69 @@ void InstallDisplay(const ds2::Ini& ini) {
     } else if (!bb) {
         ds2::log().Write("SKIP display: device-reset retry (signature not found)");
     }
-    // Device hooks: menu and HUD scaling (borderless only, checked when they act) and texture filtering (any mode).
+    // Direct3D: menu scaling, the HUD layer, the Present into the fitted rectangle and the Remix hooks (borderless only, checked
+    // when they act), photo mode's picture point (any mode). The hooks themselves are the shared hub's (d3dhub.h); picture
+    // quality is DS2Graphics'.
     char menuScale[16];
+    g_revalidate = ini.Bool("Display", "RevalidateHooks", true);
     ini.String("Display", "MenuScale", "sharp", menuScale, sizeof(menuScale));
     g_menuScale = _stricmp(menuScale, "smooth") == 0    ? MenuScale::Smooth
                   : _stricmp(menuScale, "integer") == 0 ? MenuScale::Integer
                                                         : MenuScale::Sharp;
-    bool remix = g_remix = RemixProfile(ini);
+    char renderer[16];
+    ini.String("Graphics", "Renderer", "auto", renderer, sizeof(renderer), "Display");
+    bool remix = g_remix = ds2::RemixProfile(renderer);
     if (remix) {
         g_menuScale = MenuScale::Smooth;
-        ds2::log().Write("display: RTX Remix profile (Renderer): MenuScale=smooth, HudScale=1, AntiAliasing=off, "
-                         "Sharpen=0, SSAO=off, Anisotropy=0, TextureLodBias=0, Shaders=game; Direct3D hooks only for RemixSky/RemixSkipOffscreen");
+        ds2::log().Write("display: RTX Remix profile (Renderer): MenuScale=smooth, HudScale=1; Direct3D hooks only for RemixSky/RemixSkipOffscreen");
     }
+    bool borderless = g_mode == Mode::Borderless;
+    bool menus = borderless && g_menuScale != MenuScale::Smooth;
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
-    bool hud = !remix && g_mode == Mode::Borderless && widescreen::hud::Wanted(ini);
-    bool graphics = !remix && widescreen::graphics::Wanted(ini);
-    bool post = !remix && widescreen::post::Wanted(ini);
-    if ((g_mode == Mode::Borderless && g_menuScale != MenuScale::Smooth) || hud || graphics || post || remixHooks)
-        g_Direct3DCreate9 = static_cast<Direct3DCreate9_t>(
-            ds2::HookImport("d3d9.dll", "Direct3DCreate9", reinterpret_cast<void*>(HookDirect3DCreate9), "Direct3DCreate9 (scaling, filtering)"));
+    bool hud = !remix && borderless && widescreen::hud::Wanted(ini);
+    bool photo = !remix && widescreen::photo::Wanted();
+    if (menus || hud || photo || remixHooks || borderless) {
+        const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
+        if (hub) {
+            if (!g_revalidate) hub->SetRevalidate(false);
+            ds2::d3dhub::Callbacks cb;
+            cb.name = "DS2Widescreen display";
+            cb.priority = ds2::d3dhub::kPrioHud;
+            if (menus) cb.AdjustParams = OnAdjustParams;
+            if (menus || hud || remixHooks) {
+                cb.BeforeCreate = OnBeforeCreate;
+                cb.BeforeReset = OnBeforeReset;
+                cb.Created = OnCreated;
+                cb.AfterReset = OnAfterReset;
+            }
+            if (hud) cb.Frame = OnFrame;
+            if (borderless) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
+            DWORD haveMain = (menus || hud || remixHooks || borderless) ? hub->Register(&cb) : 0;   // photo mode registers its own below
+            if (hud) {
+                ds2::d3dhub::Callbacks h;
+                h.name = "DS2Widescreen HUD scale";
+                h.priority = ds2::d3dhub::kPrioHud;
+                h.WorldFinished = widescreen::hud::WorldFinished;
+                h.BindInterface = widescreen::hud::BindInterface;
+                h.UnbindInterface = widescreen::hud::UnbindInterface;
+                DWORD have = hub->Register(&h) | (haveMain & ds2::d3dhub::kHavePresent);   // (the composite is the display callback's Present)
+                const DWORD need = ds2::d3dhub::kHaveDevice | ds2::d3dhub::kHavePresent | ds2::d3dhub::kHaveWorld;
+                if ((have & need) != need) {
+                    ds2::log().Write("SKIP hud: the Direct3D hooks it needs are not all available (0x%lX of 0x%lX), HUD not scaled", have, need);
+                } else {
+                    g_hudOn = widescreen::hud::Install();
+                }
+            }
+            if (photo) {
+                ds2::d3dhub::Callbacks ph;
+                ph.name = "DS2Widescreen photo mode";
+                ph.priority = ds2::d3dhub::kPrioPhoto;   // after the anti-aliasing (DS2Graphics, 100): the picture has it
+                ph.WorldFinished = widescreen::photo::WorldDone;
+                if (!(hub->Register(&ph) & ds2::d3dhub::kHaveWorld))
+                    ds2::log().Write("SKIP photo: the world-finished point is not available - photo mode takes no picture");
+            }
+        }
+    }
     if (g_mode == Mode::Off) return;
     if (sscanf_s(res, "%dx%d", &g_width, &g_height) != 2) g_width = g_height = 0;
     SetProcessDPIAware();   // real pixels: no DPI bitmap scaling of the game window
@@ -821,19 +833,6 @@ void InstallDisplay(const ds2::Ini& ini) {
         ds2::HookImport("USER32.dll", "SetCursorPos", reinterpret_cast<void*>(HookSetCursorPos), "SetCursorPos (display)"));
     g_ClientToScreen = static_cast<PointConv_t>(
         ds2::HookImport("USER32.dll", "ClientToScreen", reinterpret_cast<void*>(HookClientToScreen), "ClientToScreen (display)"));
-    if ((hud || post) && g_Direct3DCreate9) widescreen::hud::Install(hud, post);
-    for (const char* pattern : kPresentPatterns) {
-        DWORD found = ds2::FindUnique(pattern);
-        if (!found) {
-            ds2::log().Write("SKIP display: a Present call was not found (menus may not be scaled)");
-            continue;
-        }
-        DWORD site = found + kPresentPatternOffset;
-        BYTE patch[12] = {0x50, 0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
-        LONG rel = static_cast<LONG>(reinterpret_cast<DWORD>(&DisplayPresent) - (site + 1 + 5));
-        std::memcpy(patch + 2, &rel, 4);
-        ds2::PatchBytes(site, kPresentOrig, patch, sizeof(patch), "display: Present into the scaled rectangle");
-    }
 }
 
 }  // namespace widescreen

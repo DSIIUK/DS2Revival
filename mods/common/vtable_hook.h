@@ -13,10 +13,21 @@ class VtableHook {
 public:
     VtableHook(int index, void* fn) : index_(index), fn_(fn) {}
 
-    // Hooks obj's vtable unless this one is done already (A, B, then A again is still done once).
+    // Hooks obj's vtable unless this one is done already (A, B, then A again is still done once). A table we hooked whose
+    // slot has been rewritten since (the native Direct3D 9 on current AMD drivers rewrites a new device's table for its
+    // first frames) gets our function put back, keeping the predecessor recorded at the first install.
     void Install(void* obj) {
         void** vtbl = *static_cast<void***>(obj);
-        if (Find(vtbl)) return;
+        if (Find(vtbl)) {
+            if (vtbl[index_] != fn_) {
+                DWORD old;
+                if (VirtualProtect(&vtbl[index_], sizeof(void*), PAGE_READWRITE, &old)) {
+                    vtbl[index_] = fn_;
+                    VirtualProtect(&vtbl[index_], sizeof(void*), old, &old);
+                }
+            }
+            return;
+        }
         if (n_ == kMax) return;                                  // never happens with D3D9; leave it unhooked
         if (vtbl[index_] == fn_) {                               // a copy of a table we hooked: same predecessor
             if (n_ == 0) return;

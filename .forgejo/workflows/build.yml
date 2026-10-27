@@ -51,4 +51,4 @@ jobs:
           # workflow's own token is used instead (tools/ci_release.py says which one it used).
           RELEASE_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           RELEASE_TOKEN_FALLBACK: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/ci_release.py "${{ github.ref_name }}" dist/DS2Revival.zip dist/DS2Revival.zip.sha256
+        run: python3 tools/ci_release.py --notes .forgejo/release-notes.md "${{ github.ref_name }}" dist/DS2Revival.zip dist/DS2Revival.zip.sha256

@@ -36,6 +36,14 @@
 #include <cstdlib>
 #include <cstring>
 
+namespace widescreen::photo {   // photo.cpp: wider limits and its own field of view while photo mode is on
+bool Wanted();
+void NoZoom();
+bool Limits(void* cam, float* zoom, float* minPitch, float* maxPitch);   // only for the game's main camera
+void Fov(float gameFov, float aspect, float* out);
+void OnUpdate(void* cam, DWORD fovOff, DWORD limitsOff);
+}  // namespace widescreen::photo
+
 namespace {
 
 constexpr float kPi = 3.14159265f;
@@ -67,7 +75,33 @@ struct Shadow {
         return base;
     }
 };
-Shadow s_fov, s_maxAz, s_minAz, s_maxDist, s_zoomStep;
+Shadow s_zoomStep;
+
+// The update hook sees several cameras (the world's, the interface's 3D views): each has its own shadows and its own
+// "we wrote this last" flags, so a value written for one is never taken for another's, and photo mode's values
+// (main camera only) are always put back by the camera they were written to.
+struct CamLog {
+    float base = 0, now = 0;
+    int count = 0;
+};
+struct CamState {
+    void* cam = nullptr;
+    CamLog log[5];   // what LogChange last wrote for this camera, per field
+    Shadow fov, maxAz, minAz, maxDist;
+    bool zoomOn = false, minOn = false, maxOn = false, fovOn = false, logged = false;
+};
+CamState g_cams[8];
+int g_camNext = 0;
+
+CamState& StateOf(void* cam) {
+    for (CamState& c : g_cams)
+        if (c.cam == cam) return c;
+    CamState& c = g_cams[g_camNext];
+    g_camNext = (g_camNext + 1) % 8;
+    c = CamState();
+    c.cam = cam;
+    return c;
+}
 
 float& F(void* obj, DWORD off) { return *reinterpret_cast<float*>(static_cast<BYTE*>(obj) + off); }
 
@@ -135,22 +169,40 @@ float WantedFov(float gameFov, float aspect) {
 // ---- per frame: the camera's update ------------------------------------------------------------------
 using Update_t = DWORD(__fastcall*)(void* cam, void* edx);
 Update_t g_update;
-float g_logged[8][2];
 
-// Log a field once per new (game value, our value) pair.
-void LogChange(int i, const char* fmt, float base, float now) {
-    if (std::fabs(g_logged[i][0] - base) > 1e-3f || std::fabs(g_logged[i][1] - now) > 1e-3f)
-        ds2::log().Write(fmt, base, now), g_logged[i][0] = base, g_logged[i][1] = now;
+// Log a field once per new (game value, our value) pair, per camera (two cameras - or one camera whose value the game
+// sets differently for two passes - alternating every frame must not log every frame: a two-hour game wrote a 66 MB log),
+// and at most kMaxLogged lines per camera and field: after that one closing line says that the rest is not logged.
+constexpr int kMaxLogged = 12;
+void LogChange(CamState& st, int i, const char* fmt, float base, float now, unsigned w = 0, unsigned h = 0) {
+    CamLog& l = st.log[i];
+    if (l.count > kMaxLogged) return;
+    if (std::fabs(l.base - base) > 1e-3f || std::fabs(l.now - now) > 1e-3f) {
+        l.base = base, l.now = now;
+        if (l.count++ < kMaxLogged) ds2::log().Write(fmt, base, now, w, h);
+        else ds2::log().Write("camera: camera %p changes too often - further changes of this value are not logged", st.cam);
+    }
 }
 
 DWORD __fastcall HookUpdate(void* cam, void* edx) {
-    if (g_maxZoom > 1.0f) {
+    unsigned w = g_viewportW(cam, nullptr), h = g_viewportH(cam, nullptr);
+    bool full = w && h && g_viewportNW(cam, nullptr) > 0.99f && g_viewportNH(cam, nullptr) > 0.99f;   // the main view
+    widescreen::photo::OnUpdate(cam, o_fov, o_maxAz < o_minAz ? o_maxAz : o_minAz);
+    CamState& st = StateOf(cam);
+    if (!st.logged) {   // which cameras the game runs through this update (the world's and the interface's 3D views)
+        st.logged = true;
+        ds2::log().Write("camera: update hook sees camera %p, viewport %ux%u (%.2f x %.2f of the screen)", cam, w, h, g_viewportNW(cam, nullptr), g_viewportNH(cam, nullptr));
+    }
+    float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
+    bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
+    if (zoom > 1.0f || st.zoomOn) {
         float& f = F(cam, o_maxDist);
-        float base = s_maxDist.Base(f);
+        float base = st.maxDist.Base(f);
         if (base > 0.5f && base < 1000.0f) {
-            f = s_maxDist.written = base * g_maxZoom;
+            f = st.maxDist.written = base * zoom;
+            st.zoomOn = zoom > 1.0f;
             g_fogShift = f - base;
-            LogChange(0, "camera: max zoom distance %.1f -> %.1f m", base, f);
+            if (zoom > 1.0f) LogChange(st, 0, "camera: max zoom distance %.1f -> %.1f m", base, f);
             const float* c = &F(cam, o_camPos);
             const float* t = &F(cam, o_targetPos);
             float dx = c[0] - t[0], dy = c[1] - t[1], dz = c[2] - t[2];
@@ -159,26 +211,30 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
             ApplyExtra(extra < 0 ? 0 : extra > most ? most : extra);
         }
     }
-    if (g_minPitch > 0) {
+    if (minPitch > 0 || st.minOn) {
         float& f = F(cam, o_minAz);
-        float base = s_minAz.Base(f);
-        f = s_minAz.written = g_minPitch < base ? g_minPitch : base;
-        LogChange(1, "camera: flattest pitch %.0f -> %.0f deg", base, f);
+        float base = st.minAz.Base(f);
+        f = st.minAz.written = minPitch > 0 && minPitch < base ? minPitch : base;
+        st.minOn = minPitch > 0;
+        if (g_minPitch > 0) LogChange(st, 1, "camera: flattest pitch %.0f -> %.0f deg", base, f);
     }
-    if (g_maxPitch > 0) {
+    if (maxPitch > 0 || st.maxOn) {
         float& f = F(cam, o_maxAz);
-        float base = s_maxAz.Base(f);
-        f = s_maxAz.written = g_maxPitch > base ? g_maxPitch : base;
-        LogChange(2, "camera: steepest pitch %.0f -> %.0f deg", base, f);
+        float base = st.maxAz.Base(f);
+        f = st.maxAz.written = maxPitch > base ? maxPitch : base;
+        st.maxOn = maxPitch > 0;
+        if (g_maxPitch > 0) LogChange(st, 2, "camera: steepest pitch %.0f -> %.0f deg", base, f);
     }
-    if (g_fovMode) {
+    if (g_fovMode || photo || st.fovOn) {
         float& f = F(cam, o_fov);
-        float base = s_fov.Base(f);
-        unsigned w = g_viewportW(cam, nullptr), h = g_viewportH(cam, nullptr);
-        bool full = g_viewportNW(cam, nullptr) > 0.99f && g_viewportNH(cam, nullptr) > 0.99f;   // the main view
-        if (w && h && full) {
-            f = s_fov.written = WantedFov(base, static_cast<float>(w) / static_cast<float>(h));
-            LogChange(3, "camera: horizontal FOV %.1f -> %.1f deg", base / kDeg, f / kDeg);
+        float base = st.fov.Base(f);
+        if (full) {
+            float aspect = static_cast<float>(w) / static_cast<float>(h);
+            float want = g_fovMode ? WantedFov(base, aspect) : base;
+            if (photo) widescreen::photo::Fov(want, aspect, &want);
+            f = st.fov.written = want;
+            st.fovOn = g_fovMode || photo;
+            if (g_fovMode && !photo) LogChange(st, 3, "camera: horizontal FOV %.1f -> %.1f deg (viewport %ux%u)", base / kDeg, f / kDeg, w, h);
         }
     }
     if (g_zoomStep > 0 && g_uiCamera && o_zoomStep) {
@@ -187,7 +243,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
             float base = s_zoomStep.Base(f);
             if (base > 0.01f && base < 1.0f) {
                 f = s_zoomStep.written = g_zoomStep;
-                LogChange(4, "camera: zoom step %.2f -> %.2f", base, f);
+                LogChange(st, 4, "camera: zoom step %.2f -> %.2f", base, f);
             }
         }
     }
@@ -237,7 +293,8 @@ void InstallCamera(const ds2::Ini& ini) {
     else if (deg >= 20.0f) g_fovMode = 2, g_fovVertical = deg > 100.0f ? 100.0f : deg;
     g_zoomStep = Setting(ini, "ZoomStep");
     if (g_zoomStep > 0.9f) g_zoomStep = 0.9f;
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0)) return;
+    bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
+    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo) return;
 
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -267,7 +324,7 @@ void InstallCamera(const ds2::Ini& ini) {
     }
 
     // Further zoom needs the fog and far clip moved out with the camera.
-    if (g_maxZoom > 1.0f) {
+    if (g_maxZoom > 1.0f || photo) {
         bool fog = DetourAt("55 8B EC 51 D9 45 0C 56 D8 5D 08 8B F1 DF E0 F6 C4 41 7B 60 D9 05 ?? ?? ?? ?? C7 45 FC 00 00 00 00",
                             7, reinterpret_cast<void*>(HookFogNearFar), reinterpret_cast<void**>(&g_fogNearFar),
                             "camera: Rapi::SetFogNearFar (fog follows the zoom)");
@@ -278,6 +335,7 @@ void InstallCamera(const ds2::Ini& ini) {
         if (!fog || !clip) {
             ds2::log().Write("SKIP camera: MaxZoom needs both fog hooks - zoom limit left alone");
             g_maxZoom = 1.0f;
+            widescreen::photo::NoZoom();
         }
     }
     DetourAt("55 8B EC 83 EC 20 53 56 8B F1 57 8D 8E 38 01 00 00 E8 ?? ?? ?? ?? 84 C0 8D 8E 28 01 00 00 74 23", 6,

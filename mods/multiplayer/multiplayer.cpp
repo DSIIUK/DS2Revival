@@ -8,7 +8,9 @@
 #include <winsock2.h>
 #include "../common/plugin.h"
 #include "../common/vreg.h"
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include "multiplayer.h"
 #include <objbase.h>
 #include <shellapi.h>
@@ -17,7 +19,24 @@
 
 namespace mp {
 
+bool TestLoopback() {
+    char flag[32] = {};
+    return GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0) &&
+        GetEnvironmentVariableA("DS2DEV_LOOPBACK", flag, sizeof(flag)) && flag[0] == '1';
+}
+
+// 1 = 127.0.0.1; "127.x.y.z" gives each private instance its own loopback address (two-instance tests).
+unsigned long TestLoopbackNet() {
+    char flag[32] = {};
+    GetEnvironmentVariableA("DS2DEV_LOOPBACK", flag, sizeof(flag));
+    unsigned a, b, c, d;
+    if (!std::strncmp(flag, "127.", 4) && sscanf_s(flag, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && b < 256 && c < 256 && d < 256)
+        return htonl((a << 24) | (b << 16) | (c << 8) | d);
+    return htonl(INADDR_LOOPBACK);
+}
+
 bool PrimaryIPv4(in_addr* out) {
+    if (TestLoopback()) { out->s_addr = TestLoopbackNet(); return true; }
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return false;
     sockaddr_in probe{};
@@ -36,6 +55,17 @@ bool PrimaryIPv4(in_addr* out) {
 }  // namespace mp
 
 namespace {
+
+using Bind_t = int(WSAAPI*)(SOCKET, const sockaddr*, int);
+Bind_t g_bind;
+int WSAAPI TestBind(SOCKET s, const sockaddr* addr, int len) {
+    if (addr && len >= static_cast<int>(sizeof(sockaddr_in)) && addr->sa_family == AF_INET) {
+        sockaddr_in local = *reinterpret_cast<const sockaddr_in*>(addr);
+        local.sin_addr.s_addr = mp::TestLoopbackNet();
+        return g_bind(s, reinterpret_cast<const sockaddr*>(&local), sizeof(local));
+    }
+    return g_bind(s, addr, len);
+}
 
 // --- Multiplayer menu button -----------------------------------------------------------
 // UIFrontend::TransitionToMain (0x44c2d3) looks up "button_multiplayer" in "main_menu" and
@@ -185,6 +215,7 @@ constexpr char kClosePartySelectPattern[] =
 // Windows' own feature installer (fondue.exe /enable-feature:DirectPlay). Both calls go through the game's own
 // imports, so test harnesses that fake them see the same thing.
 bool g_checkDirectPlay = true;
+#define kDirectPlayHelpUrl "https://dsii.uk/faq#directplay-install"   // error codes and fixes when enabling fails
 
 void CheckDirectPlay() {
     static bool checked = false;
@@ -204,13 +235,15 @@ void CheckDirectPlay() {
         if (obj) obj->Release();
         return;
     }
-    ds2::log().Write("DirectPlay 8 is not available (0x%08lX) - offering the Windows feature installer", static_cast<unsigned long>(hr));
+    ds2::log().Write("DirectPlay 8 is not available (0x%08lX) - offering the Windows feature installer (help: %s)",
+                     static_cast<unsigned long>(hr), kDirectPlayHelpUrl);
     int answer = msgSlot ? (*reinterpret_cast<Msg_t*>(msgSlot))(
         GetActiveWindow(),
         "Dungeon Siege II plays online and on LAN through DirectPlay, a Windows feature that is not installed on this "
         "PC. Without it the game closes when you host or join a game.\n\n"
         "Install DirectPlay now? Windows will ask for permission. You can also install it later: Control Panel > "
-        "Programs > Turn Windows features on or off > Legacy Components > DirectPlay.",
+        "Programs > Turn Windows features on or off > Legacy Components > DirectPlay.\n\n"
+        "If DirectPlay cannot be installed or enabled on this PC, see " kDirectPlayHelpUrl,
         "Dungeon Siege II - DirectPlay is missing", MB_YESNO | MB_ICONWARNING | MB_TOPMOST) : IDNO;
     if (answer == IDYES) {
         HINSTANCE r = ShellExecuteA(nullptr, "open", "fondue.exe", "/enable-feature:DirectPlay", nullptr, SW_SHOWNORMAL);
@@ -291,6 +324,11 @@ bool IsOwnHostName(const char* name) {
 
 void* PrimaryAddressOnly(void* hostentPtr) {
     auto* he = static_cast<hostent*>(hostentPtr);
+    if (mp::TestLoopback() && he && he->h_addrtype == AF_INET && he->h_addr_list && he->h_addr_list[0]) {
+        in_addr local; local.s_addr = mp::TestLoopbackNet();
+        std::memcpy(he->h_addr_list[0], &local, 4); he->h_addr_list[1] = nullptr;
+        return hostentPtr;
+    }
     if (!he || he->h_addrtype != AF_INET || !he->h_addr_list || !he->h_addr_list[0] || !he->h_addr_list[1])
         return hostentPtr;
     in_addr primary;
@@ -377,7 +415,8 @@ void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe) {
     if (GetEnvironmentVariableA("DS2FIX_IDENTITY_SALT", salt, sizeof(salt)))
         for (const char* c = salt; *c; ++c) g_cdKeyHash = ((g_cdKeyHash * 1099511628211ull) ^ static_cast<BYTE>(*c)) & 0x7FFFFFFFFFFFFFFFull;
     ini.String("Network", "ProductId", "00000-000-0000000-00000", g_pid, sizeof(g_pid));
-    g_distroId = static_cast<DWORD>(ini.Int("Network", "DistroId", 0));
+    // DistroId only gates the in-game version check (the news banner, news.cpp): non-zero when news is on.
+    g_distroId = static_cast<DWORD>(ini.IntOrAuto("Network", "DistroId", mp::NewsEnabled(ini) ? 1 : 0));
     ds2::vreg::Install(ServeCdKey, true, exe == ds2::Exe::BrokenWorld, "virtual CD key");
     ds2::log().Write("virtual product key ready (CdKeyHash %llu)", g_cdKeyHash);
 }
@@ -396,6 +435,12 @@ void ApplySteamOnly(const ds2::Ini& ini) {
 
 // Patches that work in every build: import hooks and signature-located code.
 void ApplyPortable(const ds2::Ini& ini, ds2::Exe exe) {
+    if (mp::TestLoopback()) {
+        g_bind = reinterpret_cast<Bind_t>(ds2::HookImport("WSOCK32.dll", "#2",
+            reinterpret_cast<void*>(TestBind), "bind (private loopback harness)"));
+        ds2::log().Write("private loopback harness: game/shim sockets restricted to 127.0.0.1; relay disabled");
+    }
+    mp::InstallDirectPlayShim(ini);   // first: the firewall and relay CoCreateInstance hooks then see its objects
     if (ini.Bool("Network", "VirtualCdKey", true)) SetupVirtualProductKey(ini, exe);
     PatchDirectConnectTimeout(ini);
     ShowAllGameModes(ini);
@@ -412,6 +457,7 @@ void ApplyPortable(const ds2::Ini& ini, ds2::Exe exe) {
             "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(FirewallCoCreateInstance),
             "CoCreateInstance (skip the Windows Firewall exception prompt)"));
     mp::InstallRelay(ini);
+    mp::InstallNews(ini, exe);
 }
 
 }  // namespace

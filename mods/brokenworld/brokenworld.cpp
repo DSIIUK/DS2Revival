@@ -67,6 +67,61 @@ int g_extraCrcCount;
 
 bool __fastcall BwContentCheck(void* self, void* edx, DWORD crc);
 
+// --- Saves made with other game data: accepted in single player --------------------------------------------
+// The content check is a list-visibility gate: a party made on other game data (retail DS2 data instead of the
+// Steam v2.3 data, a data mod, another patch level) has another content CRC and silently disappears from the
+// hero list. [BrokenWorld] AcceptAnySaveSinglePlayer (default on) accepts any CRC while playing single player
+// (each unknown CRC is logged once); multiplayer keeps the known list, so the content check there is unchanged.
+// "Single player" is read from the engine at the moment of the check, in this order:
+//  - the Server object's first byte (IsMultiPlayer(): Server* at the pointer below) is set -> multiplayer;
+//  - the WorldState (pointer below; +0x1c current, +0x24 pending eWorldState) is one of the ws_mp_* states
+//    (33 mp_provider_select .. 44 mp_session_lost: provider/internet/LAN/match-maker pages, staging, MP hero
+//    and map select, MP in-game) -> multiplayer. Pending counts too: the hero's party.ds2 is read while the
+//    world loads the map, when current is a loading state and pending the target (tools/ds2state.py names).
+//  - anything else (main menu, ws_sp_*, loading toward them) -> single player.
+// The hero list is read before any Server exists, so the Server byte alone cannot tell the multiplayer hero page
+// from the single player one; the WorldState does (SP hero page = ws_sp_character_select 23, MP = 39).
+struct EngineState {
+    DWORD worldStatePtr;   // address of the WorldState* global
+    DWORD serverPtr;       // address of the Server* global
+};
+constexpr EngineState kBwEngine = {0xd015d8, 0xd01554};
+constexpr EngineState kSteamEngine = {0xbcb21c, 0xbcb290};
+constexpr int kFirstMpState = 33, kLastMpState = 44;
+bool g_acceptAnySave;
+EngineState g_engine;
+DWORD g_loggedCrcs[32];
+int g_loggedCrcCount;
+
+bool InSinglePlayer() {
+    bool single = true;
+    __try {
+        const BYTE* server = *reinterpret_cast<const BYTE* const*>(g_engine.serverPtr);
+        if (server && *server) single = false;
+        const BYTE* ws = *reinterpret_cast<const BYTE* const*>(g_engine.worldStatePtr);
+        if (ws) {
+            int cur = *reinterpret_cast<const int*>(ws + 0x1c), pend = *reinterpret_cast<const int*>(ws + 0x24);
+            if ((cur >= kFirstMpState && cur <= kLastMpState) || (pend >= kFirstMpState && pend <= kLastMpState))
+                single = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        single = false;   // cannot tell: keep the strict check
+    }
+    return single;
+}
+
+// True when an otherwise unknown content CRC is let through (single player and the setting on).
+bool AcceptUnknownCrc(DWORD crc) {
+    if (!g_acceptAnySave || !InSinglePlayer()) return false;
+    bool seen = false;
+    for (int i = 0; i < g_loggedCrcCount; ++i) seen |= g_loggedCrcs[i] == crc;
+    if (!seen) {
+        if (g_loggedCrcCount < 32) g_loggedCrcs[g_loggedCrcCount++] = crc;
+        ds2::log().Write("party content CRC %08lX accepted in single player (made with other game data)", crc);
+    }
+    return true;
+}
+
 void RehookContentCheck() {
     auto slot = reinterpret_cast<DWORD*>(kBwContentCheckSlot);
     DWORD mine = reinterpret_cast<DWORD>(BwContentCheck), now = *slot;
@@ -87,17 +142,20 @@ bool __fastcall BwContentCheck(void* self, void* edx, DWORD crc) {
             ds2::log().Write("Broken World: party content CRC %08lX accepted (base game data)", crc);
             return true;
         }
+    if (AcceptUnknownCrc(crc)) return true;
     ds2::log().Write("Broken World: party content CRC %08lX not accepted", crc);
     return false;
 }
 
 void AcceptSteamContentCrc(const ds2::Ini& ini) {
     char list[256];
-    ini.String("BrokenWorld", "AcceptContentCrcs", "D4EE6791", list, sizeof(list));
+    ini.String("BrokenWorld", "AcceptContentCrcs", "D4EE6791,75112728", list, sizeof(list));
     char* ctx = nullptr;
     for (char* tok = strtok_s(list, ", ", &ctx); tok && g_extraCrcCount < 8; tok = strtok_s(nullptr, ", ", &ctx))
         g_extraCrcs[g_extraCrcCount++] = std::strtoul(tok, nullptr, 16);
-    if (!g_extraCrcCount) return;
+    g_acceptAnySave = ini.Bool("BrokenWorld", "AcceptAnySaveSinglePlayer", true);
+    g_engine = kBwEngine;
+    if (!g_extraCrcCount && !g_acceptAnySave) return;
     if (std::memcmp(reinterpret_cast<const void*>(kBwContentCheckStub), kBwContentCheckStubBytes,
                     sizeof(kBwContentCheckStubBytes)) != 0) {
         ds2::log().Write("SKIP Broken World: content CRC check stub not found (different exe?)");
@@ -109,9 +167,79 @@ void AcceptSteamContentCrc(const ds2::Ini& ini) {
                       "Broken World: accept the Steam base game's content CRC for imported parties");
 }
 
+// The Steam exe hides foreign-data parties the same way: its content check (0x4139d0, __stdcall(crc) -> bool,
+// the content id or three constants at 0xbbeb58) gates the party_info.ds2 and party.ds2 readers (0x41c513,
+// 0x41ee0e). Only matters when the Steam game itself runs ([BrokenWorld] Launch=off, Shift, no Broken World
+// folder). Same setting, same single player test.
+constexpr DWORD kSteamContentCheck = 0x4139d0;
+constexpr BYTE kSteamContentCheckBytes[] = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0x4C, 0xB2, 0xBC, 0x00};
+using SteamContentCheck_t = bool(WINAPI*)(DWORD crc);   // the game returns a bool in AL only
+SteamContentCheck_t g_steamContentCheck;
+
+bool WINAPI SteamContentCheck(DWORD crc) {
+    if (g_steamContentCheck(crc)) return true;
+    return AcceptUnknownCrc(crc);
+}
+
+void AcceptAnySaveSteam(const ds2::Ini& ini) {
+    g_acceptAnySave = ini.Bool("BrokenWorld", "AcceptAnySaveSinglePlayer", true);
+    g_engine = kSteamEngine;
+    if (!g_acceptAnySave) return;
+    g_steamContentCheck = static_cast<SteamContentCheck_t>(
+        ds2::Detour(kSteamContentCheck, kSteamContentCheckBytes, sizeof(kSteamContentCheckBytes),
+                    reinterpret_cast<void*>(SteamContentCheck), "Steam: accept parties made with other game data in single player"));
+}
+
 using LaunchGetCommandLineA_t = LPSTR(WINAPI*)();
 LaunchGetCommandLineA_t g_launchGetCommandLineA;
 char g_bwExe[MAX_PATH];
+
+// One plugin set for both games: when Broken World\scripts holds DS2Revival.asi (it loads the main scripts folder's plugins into
+// Broken World), full copies of the plugins from an older install there would run instead of the main folder's (an older version
+// next to newer ones). The Steam game renames them to .asi.old just before it starts Broken World, when nothing of Broken World is
+// loaded yet (a direct start of the Broken World exe only logs them, see mods/revival_loader). The old .ini and .log files stay.
+void RetireOldBrokenWorldCopies(const char* bwDir) {
+    char loader[MAX_PATH], main[MAX_PATH];
+    sprintf_s(loader, "%s\\scripts\\DS2Revival.asi", bwDir);
+    if (!ds2::FileExists(loader)) return;
+    ds2::ExeDir(main, sizeof(main));
+    static const char* const kNames[] = {"DS2Multiplayer", "DS2Widescreen", "DS2Graphics", "DS2Fixes", "DS2BrokenWorld", "DS2ModLoader", "DS2Controller"};
+    static const char* const kFolders[] = {"", "\\scripts", "\\plugins", "\\update"};
+    for (const char* name : kNames) {
+        char twin[MAX_PATH];
+        sprintf_s(twin, "%s\\scripts\\%s.asi", main, name);
+        if (!std::strcmp(name, "DS2Controller") && !ds2::FileExists(twin)) continue;   // an opt-in plugin: only when the main game has it too
+        for (const char* sub : kFolders) {
+            char from[MAX_PATH], to[MAX_PATH];
+            sprintf_s(from, "%s%s\\%s.asi", bwDir, sub, name);
+            if (!ds2::FileExists(from)) continue;
+            sprintf_s(to, "%s.old", from);
+            if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING))
+                ds2::log().Write("Broken World: old plugin copy %s renamed to %s.asi.old (Broken World runs the main game's plugins)", from, name);
+            else
+                ds2::log().Write("Broken World: could not rename the old plugin copy %s (error %lu): delete it", from, GetLastError());
+        }
+    }
+}
+
+// The 2018 "Broken World Expansion" download ships Resources\Widescreen Fix.ds2res (a world/contentdb template override and a
+// field-of-view skrit). DS2Widescreen does the same job, and the archive changes Broken World's content id (0x790BFE9F plain,
+// 0x75112728 with it), so players with and without it cannot join each other. Switched off (renamed to .off) before Broken World
+// starts, the same moment as the old plugin copies; only that exact file (its size), and [BrokenWorld] RetireWidescreenFix=0 keeps it.
+bool g_retireWidescreenFix = true;
+
+void RetireRepackWidescreenFix(const char* bwDir) {
+    if (!g_retireWidescreenFix) return;
+    char from[MAX_PATH], to[MAX_PATH];
+    sprintf_s(from, "%s\\Resources\\Widescreen Fix.ds2res", bwDir);
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExA(from, GetFileExInfoStandard, &fa) || fa.nFileSizeHigh != 0 || fa.nFileSizeLow != 6252) return;
+    sprintf_s(to, "%s.off", from);
+    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING))
+        ds2::log().Write("Broken World: the repack's Widescreen Fix.ds2res renamed to .off (DS2Widescreen sets the field of view; the archive changes the content id, so other players could not join)");
+    else
+        ds2::log().Write("Broken World: could not rename %s (error %lu)", from, GetLastError());
+}
 
 // First GetCommandLineA call = CRT start-up of the Steam exe (loader lock released, no game code run yet).
 LPSTR WINAPI LaunchBrokenWorld() {
@@ -130,6 +258,8 @@ LPSTR WINAPI LaunchBrokenWorld() {
     sprintf_s(line, "%c%s%c%s", 34, g_bwExe, 34, args);
     strcpy_s(dir, g_bwExe);
     if (char* s = std::strrchr(dir, 92)) *s = 0;
+    RetireOldBrokenWorldCopies(dir);
+    RetireRepackWidescreenFix(dir);
     STARTUPINFOA si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (CreateProcessA(g_bwExe, line, nullptr, nullptr, FALSE, 0, nullptr, dir, &si, &pi)) {
@@ -145,6 +275,7 @@ LPSTR WINAPI LaunchBrokenWorld() {
 void SetupBrokenWorldLauncher(const ds2::Ini& ini) {
     char mode[16], dir[MAX_PATH];
     ini.String("BrokenWorld", "Launch", "auto", mode, sizeof(mode));
+    g_retireWidescreenFix = ini.Bool("BrokenWorld", "RetireWidescreenFix", true);
     if (_stricmp(mode, "off") == 0) return;
     ds2::ExeDir(dir, sizeof(dir));
     sprintf_s(g_bwExe, "%s%cBroken World%cDungeonSiege2.exe", dir, 92, 92);
@@ -288,7 +419,7 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
         // copies are identical to the base game's, so let the search find those instead of duplicating.
         char sys[MAX_PATH], own[MAX_PATH];
         sprintf_s(own, "%s\\system\\binkw32.dll", g_bwDir);
-        if (!ds2::FileExists(own)) {
+        if (ini.Bool("BrokenWorld", "SystemDllSearch", true) && !ds2::FileExists(own)) {
             sprintf_s(sys, "%s\\system", g_ds2Dir);
             SetDllDirectoryA(sys);
             ds2::log().Write("Broken World: DLL search includes %s", sys);
@@ -313,7 +444,9 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     ds2::Ini ini(plugin.ini);
     if (plugin.exe == ds2::Exe::BrokenWorld)
         SetupBrokenWorld(ini, plugin);
-    else
+    else {
+        if (plugin.exe == ds2::Exe::Steam23) AcceptAnySaveSteam(ini);
         SetupBrokenWorldLauncher(ini);
+    }
     return TRUE;
 }

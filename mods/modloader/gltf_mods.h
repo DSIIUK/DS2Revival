@@ -15,7 +15,9 @@ struct ModInfo {
 // Brings the cache of every mod up to date (converting only new or changed glTF files, removing what is stale) and
 // returns, per mod, the cache folder to mount (ANSI, as the engine's PathFileMgr takes it; "" = nothing to mount).
 // resourceDirs: the game's Resources folders, read for the naming key (art/namingkey*.nnk) that places textures and
-// animations. Never throws; problems are logged and the affected glTF file is skipped.
-std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::vector<std::wstring>& resourceDirs);
+// animations. keepCaches: names of mods left out of this start on purpose (their Games= is for the other game); their
+// caches in the same Mods folders are not touched. Never throws; problems are logged and the affected glTF file is skipped.
+std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::vector<std::wstring>& resourceDirs,
+                                 const std::vector<std::wstring>& keepCaches = {});
 
 }  // namespace gltfmods

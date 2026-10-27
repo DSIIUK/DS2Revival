@@ -583,7 +583,13 @@ std::wstring CacheRoot(const std::wstring& modsRoot) {
 
 }  // namespace
 
-std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::vector<std::wstring>& resourceDirs) {
+std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::vector<std::wstring>& resourceDirs,
+                                 const std::vector<std::wstring>& keepCaches) {
+    std::set<std::wstring> keepNames;   // lower-case cache names (folder and manifest) of mods left out on purpose
+    for (const auto& n : keepCaches) {
+        keepNames.insert(Lower(n));
+        keepNames.insert(Lower(n + L".txt"));
+    }
     std::vector<std::string> result(mods.size());
     // sources per mod: everything below a mod folder; for the Mods folder itself (tanks only) its top-level files
     std::vector<std::vector<Source>> sources(mods.size());
@@ -623,7 +629,9 @@ std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::ve
         for (size_t i : members) here = here || !sources[i].empty();
         std::wstring root = modsRoot + L"\\.cache\\gltf";
         if (!here) {   // no glTF files (any more): drop an old cache
-            if (GetFileAttributesW(root.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            bool kept = false;   // ... unless it holds the cache of a mod that is left out of this start on purpose
+            for (const Entry& e : List(root)) kept = kept || keepNames.count(Lower(e.name)) != 0;
+            if (!kept && GetFileAttributesW(root.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 DeleteTree(root);
                 RemoveDirectoryW((modsRoot + L"\\.cache").c_str());
                 ds2::log().Write("glTF: no glTF files in %s - removed its cache", U8(modsRoot).c_str());
@@ -700,7 +708,7 @@ std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::ve
         }
         // caches of mods that are gone or have no glTF files any more
         for (const Entry& e : List(root)) {
-            if (liveNames.count(Lower(e.name)) || e.name == L"write.test") continue;
+            if (liveNames.count(Lower(e.name)) || keepNames.count(Lower(e.name)) || e.name == L"write.test") continue;
             std::wstring p = root + L"\\" + e.name;
             if (e.dir && !e.link) DeleteTree(p);
             else if (e.dir) RemoveDirectoryW(p.c_str());

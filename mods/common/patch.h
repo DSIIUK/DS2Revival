@@ -92,21 +92,33 @@ inline DWORD FindUnique(const char* pattern) {
 class Log {
 public:
     void Open(const char* path) { file_ = _fsopen(path, "w", _SH_DENYNO); }  // readable while the game runs
+    // A log never grows without bound: after kMaxBytes (a line that repeats every frame would fill the disk in a long
+    // session: a 66 MB DS2Widescreen.log was seen after a two-hour game) one closing line is written and the rest is
+    // dropped. The ds2dev test harness raises the limit (SetLimit) for its traces.
+    void SetLimit(long bytes) { limit_ = bytes; }
     void Write(const char* fmt, ...) {
-        if (!file_) return;
+        if (!file_ || full_) return;
         SYSTEMTIME t;
         GetLocalTime(&t);
-        std::fprintf(file_, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+        int n = std::fprintf(file_, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
         va_list ap;
         va_start(ap, fmt);
-        std::vfprintf(file_, fmt, ap);
+        int m = std::vfprintf(file_, fmt, ap);
         va_end(ap);
         std::fputc('\n', file_);
+        written_ += (n > 0 ? n : 0) + (m > 0 ? m : 0) + 1;
+        if (written_ >= limit_) {
+            full_ = true;
+            std::fprintf(file_, "[%02d:%02d:%02d.%03d] log limit of %ld bytes reached: further lines are not written\n", t.wHour, t.wMinute,
+                         t.wSecond, t.wMilliseconds, limit_);
+        }
         std::fflush(file_);
     }
 
 private:
     FILE* file_ = nullptr;
+    long written_ = 0, limit_ = 4 * 1024 * 1024;
+    bool full_ = false;
 };
 
 inline Log& log() {
@@ -217,11 +229,30 @@ inline void* HookImport(const char* dll, const char* func, void* replacement, co
 class Ini {
 public:
     explicit Ini(const char* path) { lstrcpynA(path_, path, MAX_PATH); }
-    int Int(const char* section, const char* key, int def) const {
+    // legacySection: where the key used to live; a value there is the default for the new place (older files keep working).
+    int Int(const char* section, const char* key, int def, const char* legacySection = nullptr) const {
+        if (legacySection) def = Int(legacySection, key, def);
         return static_cast<int>(GetPrivateProfileIntA(section, key, def, path_));
     }
-    bool Bool(const char* section, const char* key, bool def) const { return Int(section, key, def) != 0; }
-    void String(const char* section, const char* key, const char* def, char* out, DWORD cap) const {
+    bool Bool(const char* section, const char* key, bool def, const char* legacySection = nullptr) const {
+        return Int(section, key, def, legacySection) != 0;
+    }
+    // A number, or "auto" (also an empty or missing value) = autoValue, which depends on the situation (so DS2Revival.ini
+    // lists such a setting as "auto" rather than with a value that would be wrong in some of them).
+    int IntOrAuto(const char* section, const char* key, int autoValue) const {
+        char v[32];
+        GetPrivateProfileStringA(section, key, "", v, sizeof(v), path_);
+        return !v[0] || _stricmp(v, "auto") == 0 ? autoValue : std::atoi(v);
+    }
+    bool BoolOrAuto(const char* section, const char* key, bool autoValue) const { return IntOrAuto(section, key, autoValue) != 0; }
+    void String(const char* section, const char* key, const char* def, char* out, DWORD cap,
+                const char* legacySection = nullptr) const {
+        if (legacySection) {
+            std::string old(cap, '\0');
+            GetPrivateProfileStringA(legacySection, key, def, &old[0], cap, path_);
+            GetPrivateProfileStringA(section, key, old.c_str(), out, cap, path_);
+            return;
+        }
         GetPrivateProfileStringA(section, key, def, out, cap, path_);
     }
     void Set(const char* section, const char* key, const char* value) const {

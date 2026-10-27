@@ -14,10 +14,12 @@ import glob, os, shutil, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
-PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'fixes': 'DS2Fixes',
+PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
-RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # what tools/package.py ships
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'revival_loader': 'DS2Revival', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # the plugins of scripts\ in the zip (tools/package.py)
+BW_LOADER = 'DS2Revival'   # the only plugin in "Broken World\scripts" of the zip: it loads RELEASE from the main game's scripts folder
+RELEASE_BUILD = RELEASE + [BW_LOADER]   # what --release builds
 # Compiler flags and libraries shared by both toolchains (cl and clang-cl take the same syntax).
 CFLAGS = '/nologo /std:c++17 /O2 /Oy- /MT /EHsc /W4 /permissive- /DWIN32_LEAN_AND_MEAN /DNOMINMAX'.split()
 LIBS = 'user32.lib kernel32.lib advapi32.lib ws2_32.lib gdi32.lib'.split()
@@ -25,6 +27,22 @@ LIBS = 'user32.lib kernel32.lib advapi32.lib ws2_32.lib gdi32.lib'.split()
 # (hooks), FARPROC -> typed function pointer casts, '= {sizeof(T)}' zero-initialised structs.
 CLANG_QUIET = ['-Wno-microsoft-cast', '-Wno-cast-function-type-mismatch', '-Wno-missing-field-initializers']
 VSWHERE_DIR = r'C:\Program Files (x86)\Microsoft Visual Studio\Installer'
+# DS2Controller links SDL3 statically when tools/third_party/sdl3/build.py has built it (build/sdl3, gitignored);
+# without it the plugin is built XInput-only (-DPAD_SDL is what switches the SDL backend on).
+SDL_DIR = os.path.join(ROOT, 'build', 'sdl3')
+SDL_LIBS = 'winmm.lib imm32.lib ole32.lib oleaut32.lib setupapi.lib version.lib cfgmgr32.lib shell32.lib'.split()
+
+
+def extras(folder):
+    """(extra compiler flags, extra libraries) of one plugin."""
+    lib = os.path.join(SDL_DIR, 'lib', 'SDL3-static.lib')
+    if folder == 'controller' and os.path.exists(lib) and '--no-sdl' not in sys.argv:
+        return ['/DPAD_SDL', '/I' + os.path.join(SDL_DIR, 'include')], [lib] + SDL_LIBS
+    return [], []
+
+
+def quote(arg):
+    return '"%s"' % arg if ' ' in arg else arg
 
 
 def vcvars32():
@@ -42,13 +60,15 @@ def build(folder, name):
     out = os.path.join(OUT, name + '.asi')
     defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # module-definition file: exports with decorated C++ names
     def_arg = ' /DEF:"%s"' % defs[0] if defs else ''
+    xflags, xlibs = extras(folder)
     # A .bat keeps cmd.exe from mangling the quoted paths (the repo path contains spaces).
     bat = os.path.join(OUT, 'obj', 'build_%s.bat' % name)
     with open(bat, 'w') as f:
         f.write('@echo off\n')
         f.write('call "%s" >nul\n' % vcvars32())
         f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s\n'
-                % (' '.join(CFLAGS), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg, ' '.join(LIBS)))
+                % (' '.join(CFLAGS + [quote(x) for x in xflags]), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg,
+                   ' '.join(LIBS + [quote(x) for x in xlibs])))
         f.write('exit /b %errorlevel%\n')
     env = dict(os.environ)
     # vcvars32.bat breaks on quoted PATH entries (the DirectX SDK installer adds one); unquote them here only.
@@ -97,13 +117,14 @@ def build_clang(folder, name, sysroot):
     """The same build as build() with clang-cl + lld-link (cl /LD = compile, then link /DLL). '--' before the
     source: on Linux an absolute path (/home/...) would otherwise be read as a cl option."""
     cc, ld = clang_tools()
+    xflags, xlibs = extras(folder)
     srcdir = os.path.join(ROOT, 'mods', folder)
     objdir = os.path.join(OUT, 'obj-clang', name)
     os.makedirs(objdir, exist_ok=True)
     objs = []
     for src in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))):
         obj = os.path.join(objdir, os.path.splitext(os.path.basename(src))[0] + '.obj')
-        if run(cc + ['--target=i686-pc-windows-msvc', '/winsysroot', sysroot] + CFLAGS + CLANG_QUIET +
+        if run(cc + ['--target=i686-pc-windows-msvc', '/winsysroot', sysroot] + CFLAGS + xflags + CLANG_QUIET +
                ['/c', '/Fo' + obj, '--', src]):
             sys.exit('compile of %s failed' % src)
         objs.append(obj)
@@ -111,7 +132,7 @@ def build_clang(folder, name, sysroot):
     defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # as build(): exports from the module-definition file
     if run([ld, '/nologo', '/dll', '/machine:x86', '/winsysroot:' + sysroot, '/out:' + out,
             '/pdb:' + os.path.join(OUT, name + '.pdb'), '/debug', '/pdbaltpath:%_PDB%',
-            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + LIBS):
+            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + LIBS + xlibs):
         # 4099: the CRT libs name PDBs xwin does not ship (no debug info for CRT code). /Brepro: the PE timestamp
         # and PDB id are a content hash instead of the time, so the same sources, toolchain and build paths
         # (e.g. two CI runs) give byte-identical plugins.
@@ -119,7 +140,34 @@ def build_clang(folder, name, sysroot):
     return finish(srcdir, out)
 
 
+INI_TEMPLATE = os.path.join(ROOT, 'mods', 'common', 'DS2Revival.ini')
+INI_HEADER = os.path.join(ROOT, 'mods', 'common', 'revival_ini_text.h')
+
+
+def ini_header_text():
+    """C++ source of the default settings text: mods/common/DS2Revival.ini, one string literal per line. The plugins
+    write it as scripts\\DS2Revival.ini on their first start (mods/common/settings_file.h); the zip does not hold it.
+    '?' is escaped so that no trigraph can form; tools/test_settings_ini.py reads the literals back and compares."""
+    text = open(INI_TEMPLATE, 'rb').read().decode('ascii').replace('\r\n', '\n')
+    out = ['// Generated by mods/build.py from mods/common/DS2Revival.ini - do not edit (not in git).',
+           '#pragma once', 'namespace ds2 {', 'inline constexpr char kRevivalIniText[] =']
+    for line in text.split('\n')[:-1] if text.endswith('\n') else text.split('\n'):
+        out.append('    "%s\\n"' % line.replace('\\', '\\\\').replace('"', '\\"').replace('?', '\\?'))
+    out[-1] += ';'
+    out.append('}  // namespace ds2')
+    return '\n'.join(out) + '\n'
+
+
+def write_ini_header():
+    text = ini_header_text()
+    old = open(INI_HEADER, encoding='ascii').read() if os.path.exists(INI_HEADER) else None
+    if old != text:   # untouched when unchanged (no needless rebuilds)
+        with open(INI_HEADER, 'w', encoding='ascii', newline='\n') as f:
+            f.write(text)
+
+
 def main():
+    write_ini_header()
     a = sys.argv[1:]
     sysroot = os.path.abspath(a[a.index('--clang') + 1]) if '--clang' in a else None
     only = a[a.index('--only') + 1].split(',') if '--only' in a else None
@@ -127,7 +175,7 @@ def main():
         sys.exit('unknown plugin(s): %s' % ', '.join(sorted(set(only) - set(PLUGINS.values()))))
     built = []
     for folder, name in PLUGINS.items():
-        if ('--release' in a and name not in RELEASE) or (only and name not in only):
+        if ('--release' in a and name not in RELEASE_BUILD) or (only and name not in only):
             continue
         if os.path.isdir(os.path.join(ROOT, 'mods', folder)):   # the source release has no ds2dev (test harness)
             if sysroot:
