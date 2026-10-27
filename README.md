@@ -7,7 +7,7 @@ download and install guide: <https://dsii.uk>.
 | Folder | Plugin | What it does |
 |---|---|---|
 | `mods/multiplayer/` | DS2Multiplayer.asi | online/LAN play through the replacement server, relay for hosts behind routers, 8-player modes |
-| `mods/widescreen/` | DS2Widescreen.asi | borderless window at native resolution, menus at the correct aspect ratio, frame cap at the refresh rate, Hor+ field of view and camera options (zoom, pitch) |
+| `mods/widescreen/` | DS2Widescreen.asi | borderless window at native resolution, menus at the correct aspect ratio, frame cap at the refresh rate, Hor+ field of view and camera options (zoom, pitch), the mouse pointer in the game's own exclusive fullscreen (`ExclusiveCursor`) |
 | `mods/fixes/` | DS2Fixes.asi | system-wide keyboard lag, cursor stutter, camera drag at high frame rates |
 | `mods/brokenworld/` | DS2BrokenWorld.asi | runs Broken World from a subfolder, imports Steam heroes, CPUID frame-rate fix |
 | `mods/modloader/` | DS2ModLoader.asi | drop-in mods: `Mods\<name>\` tanks (.ds2res/.ds2map) and loose files, with a load order; glTF models (.glb/.gltf) used directly (converted in process into `Mods\.cache`; stb_image for PNG/JPEG) |

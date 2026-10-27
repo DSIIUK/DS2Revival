@@ -1565,28 +1565,44 @@ protected:
         if (--callbacks_ == 0 && freeBuffersPending_) FreeBuffers();
         return hr;
     }
+    // Lock order (the cycle this avoids was a Broken World hang: the joiner's game thread held the game's NetPipe critical
+    // section and called CancelAsyncOperation while the worker was inside a game callback waiting for that same section):
+    //   - m_ (our state) is never held across a game callback or a call into the game; callbacks are queued in ev_ and
+    //     raised here, outside m_.
+    //   - dispatch_ is held for the length of every callback, so it is held while the game may block on its own locks.
+    //     An API thread therefore never WAITS for dispatch_ (as in DirectPlay, where an API call returns while the
+    //     callback thread is busy): if another thread is dispatching, it drains ev_ before it lets go (the re-check after
+    //     the unlock below), so the events this thread queued are still delivered, in order, after the running callback.
+    //   - Only the worker waits for dispatch_ (an API thread can be inside a callback it started itself, e.g. a Host
+    //     callback); it holds no lock then and gives up when asked to stop.
     void Flush(bool worker = false) {   // events can queue further events: run until none are left
         Hold hold(this);
-        std::unique_lock<std::recursive_mutex> dispatch(dispatch_, std::defer_lock);
-        if (worker) {
-            // An API callback can Close and join us while it owns dispatch_. Stop waiting
-            // for that lock when asked to stop, leaving completions for its outer Flush.
-            while (!dispatch.try_lock()) {
-                if (stop_) return;
-                Sleep(1);
-            }
-        } else dispatch.lock();
-        if (flushing_) return;
-        flushing_ = true;
-        struct Reset { bool& flag; ~Reset() { flag = false; } } reset{flushing_};
         for (;;) {
-            Events v;
             {
-                std::lock_guard<std::mutex> l(m_);
-                v.swap(ev_);
-            }
-            if (v.empty()) return;
-            for (auto& f : v) f();
+                std::unique_lock<std::recursive_mutex> dispatch(dispatch_, std::defer_lock);
+                if (!dispatch.try_lock()) {
+                    // An API callback can Close and join us while it owns dispatch_. Stop waiting
+                    // for that lock when asked to stop, leaving completions for its outer Flush.
+                    if (!worker || stop_) return;
+                    Sleep(1);
+                    continue;
+                }
+                if (flushing_) return;
+                flushing_ = true;
+                struct Reset { bool& flag; ~Reset() { flag = false; } } reset{flushing_};
+                for (;;) {
+                    Events v;
+                    {
+                        std::lock_guard<std::mutex> l(m_);
+                        v.swap(ev_);
+                    }
+                    if (v.empty()) break;
+                    for (auto& f : v) f();
+                }
+            }   // dispatch_ released: an API thread that found it busy has queued its events before, so look again
+            if (worker && stop_) return;
+            std::lock_guard<std::mutex> l(m_);
+            if (ev_.empty()) return;
         }
     }
     void Deliver(DPNID from, void* pctx, const Bytes& msg, uint32_t lid = 0, Upper* up = nullptr) {
@@ -1921,8 +1937,9 @@ public:
             for (auto& kv : ep_.links)
                 if (kv.second->stage >= 2 && kv.second->stage <= 3 && kv.second->st == Link::kUp)
                     transport::QueueMsg(ep_, *this, *kv.second, cf.data(), cf.size(), true, 0, nullptr, false);
+            ev_.push_back([this] { Fire(MSG_APPLICATION_DESC, nullptr); });   // via Flush: an API thread never waits for a running callback
         }
-        Fire(MSG_APPLICATION_DESC, nullptr);
+        Flush();
         return S_OK;
     }
     HRESULT __stdcall Host(const APPLICATION_DESC* d, IDirectPlay8Address** devices, DWORD count, const void*, const void*,

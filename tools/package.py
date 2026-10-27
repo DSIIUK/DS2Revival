@@ -57,25 +57,27 @@ version.dll (e.g. Dungeon Siege II Remastered, OpenSpy's version.dll).
 What is in it (every setting is explained in DS2Revival.ini, next to DungeonSiege2.exe, created at the first start):
   Online     Multiplayer and LAN without GameSpy, on our free server; no port forwarding; no DirectPlay install
              (our own replacement is used when Windows has none: also Linux and Steam Deck); the game's own
-             "new patch" banner shows our news; the website dsii.uk has the Armory, 23 achievements, leaderboards
+             "new patch" banner shows our news; a joiner whose game differs from the host's is told so and goes back to
+             the game list (Dungeon Siege II); the website dsii.uk has the Armory, 23 achievements, leaderboards
              and a save history of your online parties (restore an older version on the account page).
   Picture    A borderless window at your desktop resolution, ultrawide included; the interface sized like a 720p
              screen at every resolution (decimal scales too, with crisp text; item labels, the map and the loading
              screen follow it); anti-aliasing, sharpening, anisotropic filtering, the Shaders fix, shadow size and
              finer glow in any display mode, not only borderless; photo mode with a free camera; wider view and
-             zoom options; intro movies without a black flash; black multiplayer portraits above 1280 px fixed.
+             zoom options; the mouse pointer in the game's own exclusive fullscreen; intro movies without a black flash; black
+             hero portraits above 1280 px fixed (also in Broken World).
   Stability  A crash in the engine's vertex upload; memory each newly visited region kept for good; graphics
              options that silently switched off on AMD cards; Broken World multiplayer hosts running out of memory
              on 1440p+ screens; save folders with Cyrillic or Chinese user names or a blocked Documents folder;
              Cyrillic text with Windows' UTF-8 setting; plugin logs capped at 4 MB.
-  Broken World  One plugin set and one settings file for both games; old saves load; the 2018 repack's
+  Broken World  One plugin set and one settings file for both games; old saves load, the official editions' saves
+             (Steam, GOG exe, Broken World, with or without the 2018 Widescreen Fix) are recognised by name; the HUD
+             portrait at every resolution; no frozen joiner when the host presses START; the 2018 repack's
              Widescreen Fix is retired so nobody is split from the other players; missing binkw32.dll / mss32.dll
              are found in the main game's folder; Steam heroes import; the frame-rate fix.
   Handy      Plugins can be switched off in DS2Revival.ini ([Plugins]); updating = dragging the new files over the
              old ones; the sign-up form and the minimum-spec warning are skipped; mods can say which game they are for.
-  Not in this version: MSAA anti-aliasing (SMAA is in), a mouse pointer in the game's own exclusive fullscreen mode
-  (the default borderless mode shows it), and a clear "different game version" message when a joiner's game file differs
-  from the host's. The roadmap (https://dsii.uk/roadmap) has the rest.
+  Roadmap and what is planned next: https://dsii.uk/roadmap
 
 Every fix is a separate plugin in the scripts folder and works on its own. All are on by default;
 delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) to turn it off.
@@ -93,6 +95,8 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                    - up to 8 players: the game's hidden 8-player modes ("Old School Mode":
                                      8 players with their main hero; "Couples Mode++": 6 players with two
                                      characters) can be picked when hosting (only the host needs this)
+                                   - a joiner whose DungeonSiege2.exe differs from the host's is told what differs and
+                                     goes back to the game list instead of waiting in the staging area (JoinVersionMessage)
                                    - relays games through the server when the host is behind a router, so no
                                      port forwarding is needed
   DS2Revival.ini                 all settings of all plugins, next to DungeonSiege2.exe: created at the first start (see "Settings" below)
@@ -103,12 +107,14 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  game. The in-game interface is sized like a 720p screen at any resolution (HudScale,
                                  decimals allowed; HudFilter=sharp keeps text crisp). Wide screens show more to the sides (the original cut the top and bottom off); optional camera
                                  settings: zoom out further, flatter or top-down view. Photo mode (Insert) and the
-                                 NVIDIA RTX Remix profile are here too.
-  scripts\\DS2Graphics.asi       the picture: anti-aliasing (SMAA) and sharpening of the 3D world (text and
-                                 interface stay sharp), anisotropic texture filtering, the Video option "Shaders"
+                                 NVIDIA RTX Remix profile are here too. The game's own exclusive fullscreen (Mode=off) gets its
+                                 mouse pointer back (ExclusiveCursor; Windows shows none there).
+  scripts\\DS2Graphics.asi       the picture: anti-aliasing (4x multisampling plus SMAA, no dgVoodoo needed)
+                                 and sharpening of the 3D world (text and interface stay sharp; the 3D scenes of
+                                 the hero menus are smoothed too), anisotropic texture filtering, the Video option "Shaders"
                                  that the game forgot at every start, optional SSAO, shadow size, finer glow (built
                                  in memory, no files), and the black
-                                 multiplayer portraits above 1280 pixels wide. Works on its own too, in any
+                                 hero portraits above 1280 pixels wide. Works on its own too, in any
                                  window mode. Delete it for the game's own picture; DS2Widescreen then keeps
                                  the window, interface size and photo mode (photo mode pictures then have no
                                  anti-aliasing).
@@ -126,7 +132,8 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  game's 2 GB of address space after roughly 70 regions (on in Dungeon Siege II, off in
                                  Broken World until it is proven there: DormantAnimations)
   scripts\\DS2BrokenWorld.asi     starts Broken World when it is installed (see below), lets it import
-                                 heroes made in the Steam game and old saves, retires the 2018 repack's
+                                 heroes made in the Steam game and old saves (and the official editions' saves,
+                                 by name: AcceptKnownEditions), retires the 2018 repack's
                                  Widescreen Fix.ds2res, finds binkw32.dll / mss32.dll when its own are
                                  missing, and fixes its low frame rate on PCs where Windows runs its
                                  hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...)
@@ -212,7 +219,9 @@ restart the game. Delete a plugin's .asi to turn that plugin off completely; a s
 Broken World started from the Dungeon Siege 2 folder uses the same file (a Broken World folder on its own keeps its own, next to its exe).
 The file is not in the archive, so updating never overwrites your values. When a new
 version has new settings they are added to your file, with their comments, at the next start; your values and your own
-comments are never changed. If you had changed values in older per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini,
+comments are never changed - except that when a version changes the DEFAULT of a setting (1.3: AntiAliasing smaa ->
+msaa4+smaa), a value that is still the old default is changed to the new one, once (the log says so; the "[Settings]
+Version" line at the end of the file keeps count). A value you chose yourself stays. If you had changed values in older per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini,
 ...), they are moved into DS2Revival.ini when it is first created and those files are renamed to .ini.old. To get the
 default file back, delete DS2Revival.ini: it is created again at the next start.
 Versions 1.2.0 and 1.2.1 kept the file in the scripts folder; the first start of this version moves it next to DungeonSiege2.exe.

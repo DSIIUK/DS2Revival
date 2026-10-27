@@ -1,11 +1,20 @@
-// Post-processing of the 3D world ([Graphics] AntiAliasing=smaa (default) | off, Sharpen, SSAO), DS2Graphics.
+// Post-processing of the 3D world ([Graphics] AntiAliasing=smaa (default) | msaa2|msaa4|msaa8 [+smaa] | off, Sharpen, SSAO), DS2Graphics.
 // Runs once per frame at the start of the interface pass (the shared hub's world-finished point, the radar call, sub_4783cf+0x19 /
 // BW sub_480348+0x19): the back buffer then holds the finished 3D world (terrain, objects, effects, selection
 // rings) and nothing of the interface yet - the names/health bars above heads, the HUD and all text come later,
 // so they stay sharp. SMAA 1x (mods/graphics/smaa, MIT): the back buffer is copied to a texture, then edge
 // detection -> blending weights -> neighbourhood blending back into the back buffer, all with our own shaders and
 // a state block around them.
+//
+// MSAA (msaa2/4/8): the device itself stays single-sampled (a multisampled swap chain makes the game fail in its own
+// GetBackBuffer). Instead, at the first depth clear of a world frame, render target 0 and the depth buffer are swapped for
+// multisampled twins of the same size and format; the game draws the whole world into them (explicit SetRenderTarget /
+// SetDepthStencilSurface calls that name the back buffer or its depth buffer are redirected while the world is drawn). At the
+// world-finished point the target is resolved (StretchRect) into the real back buffer - or into the SMAA/sharpening input - and
+// the real back buffer and depth are bound again, so everything after (interface layer, photo mode, Present) sees an ordinary
+// single-sampled device. Any failure falls back to SMAA for that frame / device.
 #include "../common/patch.h"
+#include "../common/vtable_hook.h"
 #include <d3d9.h>
 #include <cstring>
 #include "smaa/AreaTex.h"
@@ -14,14 +23,19 @@
 #include "ssao/ssao_shaders.h"
 #include "cas/cas_shaders.h"
 #include <cstdlib>
+#include <string>
+#include <cctype>
 
 namespace gfx::tweaks {
 void BypassFiltering(bool on);
 }
+namespace gfx::post {
+void MenuAa(IDirect3DDevice9* dev);
+}
 
 namespace {
 
-bool g_enabled = true;
+bool g_enabled = true;    // SMAA wanted (AntiAliasing=smaa or msaaN+smaa)
 bool g_failed = false;
 IDirect3DDevice9* g_device = nullptr;
 UINT g_w = 0, g_h = 0;
@@ -55,6 +69,47 @@ void Release(T*& p) {
     p = nullptr;
 }
 
+// ---- MSAA ([Graphics] AntiAliasing=msaa2|msaa4|msaa8, optionally +smaa) --------------------------------------------------------
+int g_msaa = 0;                       // requested sample count, 0 = none
+// Front end (the menu device: hero selection / creation 3D scenes): SMAA on the scene, drawn before its interface. The game draws a
+// frame as: clear, background (indexed draws), clear depth (+ the hero's viewport rect), hero (indexed draws), then the interface and
+// particles (non-indexed draws). The pass runs at the first non-indexed draw that follows the hero. (MSAA does not work there: with
+// a multisampled target the interface draws of this scene vanish, see the handoff.)
+bool g_menuAa = false;
+bool g_menuArmed = false, g_menuPending = false;
+bool g_msFailed = false;              // set up refused on this device: SMAA instead
+IDirect3DDevice9* g_worldDev = nullptr;   // the device that has run the world-finished point (menus stay single-sampled)
+struct MsTargets {
+    IDirect3DSurface9 *rt = nullptr, *ds = nullptr;   // multisampled colour and depth
+    IDirect3DSurface9 *bb = nullptr, *depth = nullptr; // the device's real back buffer and depth surface (references held)
+    int samples = 0;
+} g_ms;
+enum class Phase { Idle, World, Done };   // Idle: between frames; World: the world is drawn into g_ms; Done: world-finished passed
+Phase g_phase = Phase::Idle;
+bool g_rtMs = false;                  // render target 0 is g_ms.rt right now
+bool g_dsDefault = false;             // the bound depth surface is the game's default one (g_ms.depth or its twin g_ms.ds)
+bool g_internal = false;              // our own device calls: not redirected
+bool g_msLogged = false;
+
+using SetRenderTarget_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DSurface9*);
+using SetDepthStencilSurface_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DSurface9*);
+using Clear_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
+HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface);
+HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDirect3DSurface9* surface);
+HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
+ds2::VtableHook g_setRtHook(37, reinterpret_cast<void*>(HookSetRenderTarget));
+ds2::VtableHook g_setDsHook(39, reinterpret_cast<void*>(HookSetDepthStencilSurface));
+ds2::VtableHook g_clearHook(43, reinterpret_cast<void*>(HookClear));
+HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count);
+HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count);
+HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride);
+HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride);
+ds2::VtableHook g_dpHook(81, reinterpret_cast<void*>(HookDrawPrimitive));
+ds2::VtableHook g_dipHook(82, reinterpret_cast<void*>(HookDrawIndexedPrimitive));
+ds2::VtableHook g_dpuHook(83, reinterpret_cast<void*>(HookDrawPrimitiveUP));
+ds2::VtableHook g_dipuHook(84, reinterpret_cast<void*>(HookDrawIndexedPrimitiveUP));
+
+
 // Size-dependent (default pool) resources: before a reset and when the back buffer size changes.
 void ReleaseTargets() {
     Release(g_colorS), Release(g_edgesS), Release(g_blendS);
@@ -66,6 +121,21 @@ void ReleaseTargets() {
 
 // The INTZ depth lives as long as the device's depth buffer: until a reset or a new device.
 void ReleaseDepth() { Release(g_depthS), Release(g_depth); }
+
+// Gives the device its own render target and depth surface back (if ours are bound) and lets go of the multisampled ones.
+void ReleaseMs(bool unbind) {
+    if (unbind && g_rtMs && g_worldDev && g_ms.bb) {
+        g_internal = true;
+        g_worldDev->SetRenderTarget(0, g_ms.bb);
+        if (g_ms.depth) g_worldDev->SetDepthStencilSurface(g_ms.depth);
+        g_internal = false;
+    }
+    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth);
+    g_ms.samples = 0;
+    g_rtMs = false;
+    g_dsDefault = false;
+    g_phase = Phase::Idle;
+}
 
 void ReleaseAll() {
     ReleaseTargets();
@@ -174,7 +244,7 @@ bool CreateTargets(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT colorFormat)
         FAILED(hr = g_blend->GetSurfaceLevel(0, &g_blendS)) || FAILED(hr = dev->CreateStateBlock(D3DSBT_ALL, &g_state)))
         return Fail("render targets", hr), false;
     g_w = w, g_h = h;
-    ds2::log().Write("post: %s at %ux%u", g_enabled ? "SMAA 1x" : "no anti-aliasing", w, h);
+    ds2::log().Write("post: %s at %ux%u", g_enabled ? "SMAA 1x" : g_msaa ? "MSAA resolve (SMAA until MSAA is active)" : "no anti-aliasing", w, h);
     if (g_sharpen > 0) ds2::log().Write("post: sharpening %.2f", g_sharpen);
     return true;
 }
@@ -202,17 +272,233 @@ void Pass(IDirect3DDevice9* dev, IDirect3DSurface9* target, bool clear, IDirect3
     dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(QuadVertex));
 }
 
+// ---- MSAA: the multisampled twins of the back buffer and depth ----------------------------------------------------------------
+// Highest supported sample count not above `want` for both formats (0 = none).
+int SupportedSamples(IDirect3DDevice9* dev, D3DFORMAT color, D3DFORMAT depth, int want) {
+    IDirect3D9* d3d = nullptr;
+    D3DDEVICE_CREATION_PARAMETERS cp{};
+    if (FAILED(dev->GetDirect3D(&d3d)) || !d3d) return 0;
+    BOOL windowed = TRUE;
+    IDirect3DSwapChain9* sc = nullptr;
+    if (SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
+        D3DPRESENT_PARAMETERS pp{};
+        if (SUCCEEDED(sc->GetPresentParameters(&pp))) windowed = pp.Windowed;
+        sc->Release();
+    }
+    int found = 0;
+    if (SUCCEEDED(dev->GetCreationParameters(&cp))) {
+        for (int n = want; n >= 2 && !found; n /= 2) {
+            DWORD q1 = 0, q2 = 0;
+            auto type = static_cast<D3DMULTISAMPLE_TYPE>(n);
+            if (SUCCEEDED(d3d->CheckDeviceMultiSampleType(cp.AdapterOrdinal, cp.DeviceType, color, windowed, type, &q1)) &&
+                SUCCEEDED(d3d->CheckDeviceMultiSampleType(cp.AdapterOrdinal, cp.DeviceType, depth, windowed, type, &q2)))
+                found = n;
+        }
+    }
+    d3d->Release();
+    return found;
+}
+
+bool MsFail(const char* what, HRESULT hr) {
+    ds2::log().Write("post: MSAA %s (0x%08lX), SMAA instead", what, static_cast<unsigned long>(hr));
+    g_msFailed = true;
+    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth);
+    return false;
+}
+
+// The multisampled render target and depth for this device (made once per device / reset). The back buffer and depth surface
+// that are bound right now must be the device's default ones.
+bool EnsureMs(IDirect3DDevice9* dev) {
+    if (g_ms.rt) return true;
+    if (g_msFailed) return false;
+    IDirect3DSurface9 *bb = nullptr, *depth = nullptr;
+    HRESULT hr = dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+    if (SUCCEEDED(hr)) hr = dev->GetDepthStencilSurface(&depth);
+    if (FAILED(hr) || !bb || !depth) {
+        Release(bb), Release(depth);
+        return MsFail("needs the back buffer and the device's depth buffer", hr);
+    }
+    D3DSURFACE_DESC bd{}, dd{};
+    bb->GetDesc(&bd);
+    depth->GetDesc(&dd);
+    if (bd.MultiSampleType != D3DMULTISAMPLE_NONE || dd.MultiSampleType != D3DMULTISAMPLE_NONE) {
+        Release(bb), Release(depth);
+        return MsFail("not needed, the device is multisampled already", D3DERR_INVALIDCALL);
+    }
+    int n = SupportedSamples(dev, bd.Format, dd.Format, g_msaa);
+    if (n < 2) {
+        Release(bb), Release(depth);
+        return MsFail("is not supported by the graphics card for this format", D3DERR_NOTAVAILABLE);
+    }
+    auto type = static_cast<D3DMULTISAMPLE_TYPE>(n);
+    hr = dev->CreateRenderTarget(bd.Width, bd.Height, bd.Format, type, 0, FALSE, &g_ms.rt, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width, dd.Height, dd.Format, type, 0, FALSE, &g_ms.ds, nullptr);
+    if (FAILED(hr)) {
+        Release(bb), Release(depth);
+        return MsFail("render target / depth surface could not be created", hr);
+    }
+    g_ms.bb = bb;
+    g_ms.depth = depth;
+    g_ms.samples = n;
+    ds2::log().Write("post: MSAA %dx%s: render target %ux%u (format %d), depth %ux%u (format %d)", n,
+                     n != g_msaa ? " (the card's best below the requested count)" : "", bd.Width, bd.Height, static_cast<int>(bd.Format),
+                     dd.Width, dd.Height, static_cast<int>(dd.Format));
+    return true;
+}
+
+// Render target 0 / depth swap with the game's viewport and scissor rectangle kept (SetRenderTarget resets both).
+void SwapTargets(IDirect3DDevice9* dev, IDirect3DSurface9* color, IDirect3DSurface9* depth) {
+    D3DVIEWPORT9 vp{};
+    RECT scissor{};
+    dev->GetViewport(&vp);
+    dev->GetScissorRect(&scissor);
+    g_internal = true;
+    dev->SetRenderTarget(0, color);
+    dev->SetDepthStencilSurface(depth);
+    g_internal = false;
+    dev->SetViewport(&vp);
+    dev->SetScissorRect(&scissor);
+}
+
+// Resolve the multisampled target into the real back buffer (optional) and give the game its own surfaces back.
+void LeaveMs(IDirect3DDevice9* dev, bool resolveToBackBuffer) {
+    if (!g_rtMs || !g_ms.rt || !g_ms.bb) return;
+    if (resolveToBackBuffer) dev->StretchRect(g_ms.rt, nullptr, g_ms.bb, nullptr, D3DTEXF_NONE);
+    SwapTargets(dev, g_ms.bb, g_ms.depth);
+    g_rtMs = false;
+}
+
+HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface) {
+    auto real = g_setRtHook.Original<SetRenderTarget_t>(dev);
+    if (index != 0 || g_internal || dev != g_worldDev || !g_ms.rt) return real(dev, index, surface);
+    if (g_phase == Phase::World && surface == g_ms.bb) surface = g_ms.rt;          // the game names its back buffer while the world is drawn
+    else if (g_phase != Phase::World && surface == g_ms.rt) surface = g_ms.bb;     // ...and a reference taken during the world phase
+    HRESULT hr = real(dev, 0, surface);
+    if (SUCCEEDED(hr)) {
+        g_rtMs = surface == g_ms.rt;
+        if (g_dsDefault) {   // the default depth follows the target's sample count
+            g_internal = true;
+            dev->SetDepthStencilSurface(g_rtMs ? g_ms.ds : g_ms.depth);
+            g_internal = false;
+        }
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDirect3DSurface9* surface) {
+    auto real = g_setDsHook.Original<SetDepthStencilSurface_t>(dev);
+    if (g_internal || dev != g_worldDev || !g_ms.rt) return real(dev, surface);
+    g_dsDefault = surface && (surface == g_ms.depth || surface == g_ms.ds);
+    if (g_dsDefault) surface = g_rtMs ? g_ms.ds : g_ms.depth;
+    return real(dev, surface);
+}
+
+// Front end: indexed draws after the hero's clear mark "the scene has been drawn"; the next non-indexed draw (interface, particles) is
+// where the scene is anti-aliased - before any of the interface exists, so text stays sharp.
+HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
+    if (g_menuArmed) g_menuPending = true;
+    return g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev)(dev, t, base, minIdx, numVerts, startIdx, count);
+}
+HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride) {
+    if (g_menuArmed) g_menuPending = true;
+    return g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev)(dev, t, minIdx, numVerts, count, idx, f, v, stride);
+}
+HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count) {
+    if (g_menuArmed && g_menuPending && dev == g_device) {
+        g_menuArmed = g_menuPending = false;
+        gfx::post::MenuAa(dev);
+    }
+    return g_dpHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT)>(dev)(dev, t, start, count);
+}
+HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride) {
+    if (g_menuArmed && g_menuPending && dev == g_device) {
+        g_menuArmed = g_menuPending = false;
+        gfx::post::MenuAa(dev);
+    }
+    return g_dpuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT)>(dev)(dev, t, count, v, stride);
+}
+
+// The first depth clear of a world frame, while the real back buffer and depth are bound: the world is drawn multisampled
+// from here on.
+HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z,
+                                    DWORD stencil) {
+    if (g_menuAa && dev == g_device && dev != g_worldDev && !g_internal) {
+        if ((flags & D3DCLEAR_TARGET)) {   // a new frame's first clear
+            g_menuArmed = g_menuPending = false;
+        } else if (flags == (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) && count == 1) {   // the hero's viewport (depth + stencil in a rectangle)
+            g_menuArmed = true;
+            g_menuPending = false;
+        }
+    }
+    if (g_msaa && dev == g_worldDev && g_phase == Phase::Idle && !g_internal && (flags & D3DCLEAR_ZBUFFER) && !g_msFailed && EnsureMs(dev)) {
+        IDirect3DSurface9 *rt = nullptr, *ds = nullptr;
+        dev->GetRenderTarget(0, &rt);
+        dev->GetDepthStencilSurface(&ds);
+        if (rt == g_ms.bb && ds == g_ms.depth) {
+            SwapTargets(dev, g_ms.rt, g_ms.ds);
+            g_rtMs = true;
+            g_dsDefault = true;
+            g_phase = Phase::World;
+            if (!g_msLogged) {
+                g_msLogged = true;
+                ds2::log().Write("post: MSAA %dx active (world drawn multisampled, resolved at the world-finished point)", g_ms.samples);
+            }
+        } else {
+            static int shown = 0;
+            if (shown++ < 3) ds2::log().Write("post: MSAA waits: the depth clear is not on the back buffer and default depth (%p %p)", rt, ds);
+        }
+        Release(rt), Release(ds);
+    }
+    return g_clearHook.Original<Clear_t>(dev)(dev, count, rects, flags, color, z, stencil);
+}
+
 }  // namespace
 
 namespace gfx::post {
 
+// AntiAliasing=off | smaa | msaa2 | msaa4 | msaa8 | msaa4+smaa (also msaa = msaa4, msaa+smaa). Anything else: smaa.
+void ParseAntiAliasing(const char* value) {
+    std::string v;
+    for (const char* c = value; *c; ++c)
+        if (*c != ' ' && *c != '	') v += static_cast<char>(tolower(static_cast<unsigned char>(*c)));
+    g_msaa = 0;
+    g_enabled = false;
+    if (v == "off" || v == "none" || v == "0") return;
+    size_t at = v.find("msaa");
+    if (at != std::string::npos) {
+        size_t d = at + 4;
+        int n = 0;
+        while (d < v.size() && isdigit(static_cast<unsigned char>(v[d]))) n = n * 10 + (v[d++] - '0');
+        if (d == at + 4) n = 4;
+        if (n == 2 || n == 4 || n == 8) {
+            g_msaa = n;
+        } else {
+            ds2::log().Write("post: AntiAliasing=%s: msaa%d is not 2, 4 or 8 - using SMAA", value, n);
+            g_enabled = true;
+            return;
+        }
+        std::string rest = v.substr(0, at) + v.substr(d);
+        g_enabled = rest.find("smaa") != std::string::npos;
+        return;
+    }
+    if (v != "smaa") ds2::log().Write("post: AntiAliasing=%s is not off, smaa, msaa2|4|8 or msaa4+smaa - using SMAA", value);
+    g_enabled = true;
+}
+
 bool Wanted(const ds2::Ini& ini) {
-    char v[16];
-    ini.String("Graphics", "AntiAliasing", "smaa", v, sizeof(v), "Display");
-    g_enabled = _stricmp(v, "smaa") == 0;
+    char v[32];
+    ini.String("Graphics", "AntiAliasing", "msaa4+smaa", v, sizeof(v), "Display");
+    ParseAntiAliasing(v);
+    // MenuAntiAliasing=auto|smaa|off: the front end's 3D scenes (hero selection / creation). auto = SMAA unless AntiAliasing=off.
+    ini.String("Graphics", "MenuAntiAliasing", "auto", v, sizeof(v), "Display");
+    g_menuAa = _stricmp(v, "off") != 0 && _stricmp(v, "0") != 0 && (g_enabled || g_msaa || _stricmp(v, "smaa") == 0);
     ini.String("Graphics", "SSAO", "off", v, sizeof(v), "Display");
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : Ssao::Off;
+    if (g_msaa && g_ssao != Ssao::Off) {   // SSAO reads the single-sampled depth buffer, which MSAA leaves empty
+        ds2::log().Write("post: SSAO is off while MSAA is on (SSAO needs the single-sampled depth)");
+        g_ssao = Ssao::Off;
+    }
     char f[16];
     ini.String("Graphics", "SSAORadius", "1.5", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
@@ -221,52 +507,78 @@ bool Wanted(const ds2::Ini& ini) {
     ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));
     if (g_sharpen > 1.0f) g_sharpen = 1.0f;
-    return g_enabled || g_sharpen > 0 || g_ssao != Ssao::Off;
+    return g_enabled || g_msaa || g_menuAa || g_sharpen > 0 || g_ssao != Ssao::Off;
+}
+
+bool MsaaWanted() { return g_msaa > 0 || g_menuAa; }   // (the draw / clear hooks are wanted)
+
+void InstallMsHooks(IDirect3DDevice9* dev) {
+    if (!dev) return;
+    if (g_msaa) {
+        g_setRtHook.Install(dev);
+        g_setDsHook.Install(dev);
+    }
+    if (g_msaa || g_menuAa) g_clearHook.Install(dev);
+    if (g_menuAa) {
+        g_dpHook.Install(dev);
+        g_dipHook.Install(dev);
+        g_dpuHook.Install(dev);
+        g_dipuHook.Install(dev);
+    }
 }
 
 void DeviceCreated(IDirect3DDevice9* dev) {
+    ReleaseMs(false);   // (the surfaces of the device being replaced: letting go of them is what lets it go)
     ReleaseAll();
     g_device = dev;
+    g_worldDev = nullptr;   // is it a world device? the first world-finished point tells
+    g_menuArmed = g_menuPending = false;
+    g_msFailed = false;
     SwapInReadableDepth(dev);
+    InstallMsHooks(dev);
 }
 
 void BeforeReset() {
+    if (g_ms.rt) ds2::log().Write("post: device reset: MSAA targets released (made again at the next world frame)");
+    ReleaseMs(true);   // a reset needs every default-pool surface of ours released
     ReleaseTargets();
     ReleaseDepth();
 }
 
 void AfterReset(IDirect3DDevice9* dev) {
     if (dev == g_device) SwapInReadableDepth(dev);
+    g_msFailed = false;   // a new back buffer may be a different size; the multisampled twins are made again at the next world frame
+}
+
+// Once per frame at Present, before the Present itself (hub Frame stage): put the hooks back into the device's current table;
+// a world that was drawn multisampled but never reached the world-finished point (a frame without the interface pass) is
+// resolved into the back buffer now, so Present shows it; the next frame starts again.
+void Frame(IDirect3DDevice9* dev) {
+    if (!MsaaWanted()) return;
+    InstallMsHooks(dev);
+    g_menuArmed = g_menuPending = false;
+    if (dev == g_worldDev) {
+        if (g_phase == Phase::World) LeaveMs(dev, true);
+        g_phase = Phase::Idle;
+    }
 }
 
 // The 3D world is finished and the interface not drawn yet: anti-alias the back buffer.
 void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc);
 
-void WorldDone(IDirect3DDevice9* dev) {
-    if (!dev || dev != g_device) return;
-    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed) {
-        IDirect3DSurface9* target = nullptr;
-        if (SUCCEEDED(dev->GetRenderTarget(0, &target))) {
-            D3DSURFACE_DESC d{};
-            target->GetDesc(&d);
-            if (CreateShared(dev) && CreateTargets(dev, d.Width, d.Height, d.Format) && CreateSsao(dev, d.Width, d.Height))
-                RunSsao(dev, target, d);
-            target->Release();
-        }
-    }
-    bool sharpen = g_sharpen > 0;
-    if ((!g_enabled && !sharpen) || g_failed) return;
-    IDirect3DSurface9* bb = nullptr;
-    if (FAILED(dev->GetRenderTarget(0, &bb))) return;
-    D3DSURFACE_DESC desc{};
-    bb->GetDesc(&desc);
-    if (desc.MultiSampleType != D3DMULTISAMPLE_NONE || !CreateShared(dev) || !CreateTargets(dev, desc.Width, desc.Height, desc.Format)) {
-        bb->Release();
-        return;
-    }
+// The anti-aliasing / sharpening passes: `src` (the multisampled target, or the back buffer itself) is copied to the working texture,
+// the result is drawn into the back buffer `bb` (the target of the last pass; `ms` = src is the multisampled target: the passes need the
+// single-sampled depth buffer). The game's state is restored; render target 0 is `bb` afterwards.
+void PostPasses(IDirect3DDevice9* dev, IDirect3DSurface9* bb, IDirect3DSurface9* src, const D3DSURFACE_DESC& desc, bool smaa, bool sharpen, bool ms) {
     g_state->Capture();
     gfx::tweaks::BypassFiltering(true);
-    dev->StretchRect(bb, nullptr, g_colorS, nullptr, D3DTEXF_NONE);
+    dev->StretchRect(src, nullptr, g_colorS, nullptr, D3DTEXF_NONE);   // (a multisampled source is resolved by this)
+    if (ms) {   // the passes below draw into the single-sampled back buffer: it needs the single-sampled depth
+        g_internal = true;
+        dev->SetDepthStencilSurface(g_ms.depth);
+        g_internal = false;
+        g_rtMs = false;
+    }
     const float metrics[4] = {1.0f / desc.Width, 1.0f / desc.Height, static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
     dev->SetVertexShaderConstantF(0, metrics, 1);
     dev->SetPixelShaderConstantF(0, metrics, 1);
@@ -282,7 +594,7 @@ void WorldDone(IDirect3DDevice9* dev) {
     dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
     dev->SetFVF(D3DFVF_XYZW | D3DFVF_TEX1);
     IDirect3DTexture9* sharpenFrom = g_color;
-    if (g_enabled) {
+    if (smaa) {
         Sampler(dev, 0, g_color, D3DTEXF_LINEAR);
         Pass(dev, g_edgesS, true, g_edgeVS, g_edgePS);
         Sampler(dev, 0, nullptr, D3DTEXF_LINEAR);
@@ -307,6 +619,62 @@ void WorldDone(IDirect3DDevice9* dev) {
     for (DWORD s = 0; s < 5; ++s) dev->SetTexture(s, nullptr);
     gfx::tweaks::BypassFiltering(false);
     g_state->Apply();   // render target 0 is the back buffer again (last pass); the viewport is the game's
+}
+
+// Front end: SMAA on the scene drawn so far (see g_menuAa).
+void MenuAa(IDirect3DDevice9* dev) {
+    if (g_failed) return;
+    IDirect3DSurface9* bb = nullptr;
+    if (FAILED(dev->GetRenderTarget(0, &bb))) return;
+    D3DSURFACE_DESC desc{};
+    bb->GetDesc(&desc);
+    if (desc.MultiSampleType == D3DMULTISAMPLE_NONE && CreateShared(dev) && CreateTargets(dev, desc.Width, desc.Height, desc.Format))
+        PostPasses(dev, bb, bb, desc, true, false, false);
+    bb->Release();
+}
+
+void WorldDone(IDirect3DDevice9* dev) {
+    if (!dev || dev != g_device) return;
+    g_worldDev = dev;   // a device that runs the interface pass is a world device (not the front end)
+    g_menuArmed = g_menuPending = false;
+    // MSAA: the world was drawn into the multisampled twins. From here on, the real back buffer and depth are the game's again.
+    const bool ms = g_msaa && g_phase == Phase::World && g_rtMs && g_ms.rt && g_ms.bb;
+    if (g_msaa) g_phase = Phase::Done;   // (our own passes below name the real back buffer: they must not be redirected)
+    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed) {
+        IDirect3DSurface9* target = nullptr;
+        if (SUCCEEDED(dev->GetRenderTarget(0, &target))) {
+            D3DSURFACE_DESC d{};
+            target->GetDesc(&d);
+            if (CreateShared(dev) && CreateTargets(dev, d.Width, d.Height, d.Format) && CreateSsao(dev, d.Width, d.Height))
+                RunSsao(dev, target, d);
+            target->Release();
+        }
+    }
+    bool sharpen = g_sharpen > 0;
+    const bool smaa = g_enabled || (g_msaa && !ms);   // MSAA that is not active (first frame, refused, failed) falls back to SMAA
+    if ((!smaa && !sharpen) || g_failed) {
+        if (ms) LeaveMs(dev, true);
+        return;
+    }
+    IDirect3DSurface9* bb = nullptr;   // the real back buffer (the target of the last pass)
+    IDirect3DSurface9* src = nullptr;  // where the world is: the multisampled target, or the back buffer itself
+    if (ms) {
+        bb = g_ms.bb, bb->AddRef();
+        src = g_ms.rt, src->AddRef();
+    } else if (SUCCEEDED(dev->GetRenderTarget(0, &bb))) {
+        src = bb, src->AddRef();
+    } else {
+        return;
+    }
+    D3DSURFACE_DESC desc{};
+    bb->GetDesc(&desc);
+    if (desc.MultiSampleType != D3DMULTISAMPLE_NONE || !CreateShared(dev) || !CreateTargets(dev, desc.Width, desc.Height, desc.Format)) {
+        if (ms) LeaveMs(dev, true);
+        bb->Release(), src->Release();
+        return;
+    }
+    PostPasses(dev, bb, src, desc, smaa, sharpen, ms);
+    src->Release();
     bb->Release();
 }
 

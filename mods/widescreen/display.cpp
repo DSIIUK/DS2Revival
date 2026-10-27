@@ -15,7 +15,8 @@
 //   - the game's three IDirect3DDevice9::Present calls are patched to present into a centered,
 //     aspect-correct rectangle of the real window (black bars around it). In the world the virtual size
 //     equals the window, so nothing is scaled.
-// Mode=window only forces windowed rendering at the chosen resolution; Mode=off leaves video alone.
+// Mode=window only forces windowed rendering at the chosen resolution; Mode=off leaves video alone (except the pointer:
+// [Display] ExclusiveCursor, see common/exclusive_cursor.h).
 //
 // Menu scaling ([Display] MenuScale): the driver's Present stretch filters linearly, which at 2.4x (800x600 on
 // a 1440p monitor) blurs the menu art. With MenuScale=sharp (default) or integer, a device the game creates
@@ -25,6 +26,7 @@
 // (hard pixel edges, even pixel sizes); integer = the largest whole multiple that fits, nearest-neighbour only
 // (smaller, pixel-exact). MenuScale=smooth is the driver's stretch.
 #include "../common/d3dhub.h"
+#include "../common/exclusive_cursor.h"
 #include "../common/gfxcfg.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
@@ -719,6 +721,15 @@ void InstallDisplay(const ds2::Ini& ini) {
     g_cs.on = ini.Bool("Display", "LogCursor", false);
     QueryPerformanceFrequency(&g_cs.freq);
     g_mode = _stricmp(mode, "off") == 0 ? Mode::Off : _stricmp(mode, "window") == 0 ? Mode::Window : Mode::Borderless;
+    // The game's own exclusive fullscreen (Mode=off, or fullscreen=true on the command line) has no mouse pointer on Windows 10
+    // 1703+: the game hides the Win32 pointer and draws its own through the Direct3D device cursor, which then never shows.
+    // Skipping the two ShowCursor(FALSE) sites brings it back (common/exclusive_cursor.h). Borderless / window never need it.
+    if (ini.Bool("Display", "ExclusiveCursor", true)) {
+        if (ds2::excursor::Applies(true, mode, GetCommandLineA()))
+            ds2::log().Write("display: exclusive fullscreen pointer: %d of 2 sites skipped", ds2::excursor::Apply());
+        else
+            ds2::log().Write("display: exclusive fullscreen pointer: not needed (Mode=%s, the game runs windowed)", mode);
+    }
     DWORD bb = ds2::FindUnique(kBackBufferFailPattern);
     if (ini.Bool("Display", "RetryDeviceReset", true) && bb) {
         DWORD site = bb + kBackBufferFailPatternOffset;

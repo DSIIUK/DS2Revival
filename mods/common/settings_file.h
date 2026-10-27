@@ -17,6 +17,11 @@
 //     Existing values, the player's own comments and the order of their lines are never touched, and a file that
 //     already has every setting is not rewritten. (An old DS2Revival.ini that still kept the GPU options in [Display]
 //     has them moved to [Graphics] with their values, so that the new [Graphics] default does not hide them.)
+//   * changed defaults, once: [Settings] Version (absent = a 1.2.x file; the default text has kSettingsVersion) says which
+//     defaults the file has been brought up to. When a release changes the default of a setting (kChangedDefaults: section,
+//     key, the old default(s), the new one, the version), a value that is still an old default becomes the new default at the
+//     first start of that release, a value the player set is left alone; then the version line is raised, so it is done once.
+//     The same for the first-start migration: a value of an old per-plugin file that equals an old default is not carried over.
 // Not done for a UTF-16 file (it is left exactly as it is) or in a test instance of the ds2dev harness (DS2DEV_DOCS
 // is set: developer tools write per-plugin inis there between runs; DS2_SETTINGS_AUTOCREATE=1 switches it on).
 #pragma once
@@ -144,7 +149,7 @@ inline bool SameValue(const std::string& a, const std::string& b) {
 
 // The GPU options that moved from [Display] to [Graphics] (a graphics plugin is split off from the display one).
 // The plugin reads [Graphics] first and falls back to [Display].
-constexpr const char* kGpuKeys[] = {"antialiasing", "sharpen", "ssao", "ssaoradius", "ssaointensity", "anisotropy",
+constexpr const char* kGpuKeys[] = {"antialiasing", "menuantialiasing", "sharpen", "ssao", "ssaoradius", "ssaointensity", "anisotropy",
                                     "texturelodbias", "shaders", "shadowsize", "portraitfix", "finerglow", "renderer", "remixsky",
                                     "remixskipoffscreen", "remixcursor", "remixmenulight"};
 inline bool IsGpuKey(const std::string& lowerKey) {
@@ -152,7 +157,53 @@ inline bool IsGpuKey(const std::string& lowerKey) {
     return false;
 }
 
+// ---- defaults that changed between releases ---------------------------------------------------------------------------
+// MergeMissing only adds keys, and a file made by an earlier version has every default spelled out, so a new default would
+// never reach a player who never touched the setting. Each row: the value(s) the setting had as its default before (several
+// separated by '|'), the new default, and the settings version that introduced the change. A file's version is
+// [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
+// becomes the new default (once; the version line is then raised), any other value is the player's and stays.
+// kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
+constexpr int kSettingsVersion = 2;
+struct ChangedDefault {
+    const char *section, *key, *oldValues, *newValue;
+    int version;           // the settings version that introduced this default
+    const char* release;   // for the log: the plugin release that did
+};
+constexpr ChangedDefault kChangedDefaults[] = {
+    {"Graphics", "AntiAliasing", "smaa", "msaa4+smaa", 2, "v1.3"},                        // MSAA 4x + SMAA (1.2.x: SMAA only)
+    {"BrokenWorld", "AcceptContentCrcs", "D4EE6791,75112728|D4EE6791", "", 2, "v1.3"},   // the known-editions table has both now
+};
+
 // ---- editing --------------------------------------------------------------------------------------------------------
+// The value of key in [section] (the first one), false when there is none.
+inline bool GetValue(const Doc& d, const std::string& section, const std::string& key, std::string& value) {
+    std::string wantSection = Lower(section), wantKey = Lower(key), cur, name, k, v;
+    for (const std::string& l : d.lines) {
+        if (IsSection(l, &name)) cur = Lower(name);
+        else if (cur == wantSection && IsKey(l, &k, &v) && Lower(k) == wantKey) return value = v, true;
+    }
+    return false;
+}
+
+// `value` is an old default of [section] key (any row of the table, whatever its version).
+inline bool IsOldDefault(const std::string& section, const std::string& key, const std::string& value, const ChangedDefault** row = nullptr) {
+    for (const ChangedDefault& c : kChangedDefaults) {
+        if (Lower(c.section) != Lower(section) || Lower(c.key) != Lower(key)) continue;
+        std::string olds = c.oldValues;
+        for (size_t a = 0; a <= olds.size();) {
+            size_t b = olds.find('|', a);
+            if (b == std::string::npos) b = olds.size();
+            if (SameValue(olds.substr(a, b - a), value)) {
+                if (row) *row = &c;
+                return true;
+            }
+            a = b + 1;
+        }
+    }
+    return false;
+}
+
 // key=value in [section], other lines and comments untouched; the key is added at the end of the section (the
 // section at the end of the file) when missing.
 inline void SetValue(Doc& d, const std::string& section, const std::string& key, const std::string& value) {
@@ -256,6 +307,44 @@ inline std::vector<std::string> MergeMissing(Doc& d, const Doc& tmpl, std::vecto
     return added;
 }
 
+// The settings version the file says it has (1 when there is no [Settings] Version: written by 1.2.x). A value that is not a
+// number counts as the current version: such a file is left alone.
+inline int FileVersion(const Doc& d) {
+    std::string v;
+    if (!GetValue(d, "Settings", "Version", v)) return 1;
+    char* end = nullptr;
+    long n = std::strtol(v.c_str(), &end, 10);
+    return !v.empty() && end && !*end && n >= 1 ? static_cast<int>(n) : kSettingsVersion;
+}
+
+// The one-time upgrade: for every row of kChangedDefaults newer than the file's version, a value that is still the old
+// default becomes the new one (a value the player changed is left alone), then [Settings] Version is raised. Run it BEFORE
+// MergeMissing: a GPU option an old file still has in [Display] (while [Graphics] lacks it) is changed there, and MergeMissing
+// then carries the new value over to [Graphics]. Returns what it did, as log text.
+inline std::vector<std::string> UpgradeDefaults(Doc& d) {
+    std::vector<std::string> done;
+    const int have = FileVersion(d);
+    if (have >= kSettingsVersion) return done;
+    for (const ChangedDefault& c : kChangedDefaults) {
+        if (c.version <= have) continue;
+        std::string section = c.section, value;
+        std::string where = std::string("[") + c.section + "] " + c.key;
+        if (!GetValue(d, section, c.key, value)) {
+            std::string legacy;   // the GPU options lived in [Display] before the [Graphics] section
+            if (Lower(section) != "graphics" || !IsGpuKey(Lower(c.key)) || !GetValue(d, "Display", c.key, legacy)) continue;
+            section = "Display", value = legacy, where = std::string("[Display] ") + c.key;   // (MergeMissing moves it on)
+        }
+        if (!IsOldDefault(c.section, c.key, value)) continue;
+        SetValue(d, section, c.key, c.newValue);
+        done.push_back(where + "=" + value + " was the old default, now " + (*c.newValue ? c.newValue : "(empty)") + " (the " + c.release +
+                       " default; set it back if you prefer)");
+    }
+    // the marker: raised when it is there but older; a file without it gets it (with its comment) from MergeMissing
+    std::string v;
+    if (GetValue(d, "Settings", "Version", v)) SetValue(d, "Settings", "Version", std::to_string(kSettingsVersion));
+    return done;
+}
+
 // ---- files ----------------------------------------------------------------------------------------------------------
 inline bool ReadAll(const std::string& path, std::string& out) {
     HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -345,7 +434,7 @@ constexpr OldIni kOldInis[] = {
     {"DS2Widescreen", "display graphics camera photo"},
     {"DS2Graphics", "graphics"},
     {"DS2Fixes", "fixes"},
-    {"DS2BrokenWorld", "brokenworld"},
+    {"DS2BrokenWorld", "brokenworld display"},   // [Display] Mode / ExclusiveCursor: it leaves the pointer edits to DS2Widescreen
     {"DS2ModLoader", "modloader"},
 };
 
@@ -513,6 +602,12 @@ inline void Ensure(const std::string& gameDir, const std::string& scriptsDir, co
         Lines notes;
         CollectOld(folders, gameDir, Settings(tmpl), changes, oldFiles, notes);
         for (const Change& c : changes) {
+            const ChangedDefault* row = nullptr;
+            if (IsOldDefault(c.section, c.key, c.value, &row)) {   // an older file's untouched default: the new default applies
+                log().Write("settings: %s: [%s] %s=%s was the old default - the %s default %s is used", c.from.c_str(), c.section.c_str(),
+                            c.key.c_str(), c.value.c_str(), row->release, *row->newValue ? row->newValue : "(empty)");
+                continue;
+            }
             SetValue(doc, c.section, c.key, c.value);
             log().Write("settings: moved [%s] %s=%s from %s", c.section.c_str(), c.key.c_str(), c.value.c_str(), c.from.c_str());
         }
@@ -535,13 +630,18 @@ inline void Ensure(const std::string& gameDir, const std::string& scriptsDir, co
         log().Write("settings: %s is UTF-16 - left exactly as it is (new settings are not added to it)", path.c_str());
         return;
     }
+    const int version = FileVersion(doc);
+    std::vector<std::string> upgraded = UpgradeDefaults(doc);   // before MergeMissing (see there)
     std::vector<std::string> moved;
     std::vector<std::string> added = MergeMissing(doc, tmpl, moved);
-    if (added.empty()) return;   // has every setting: not rewritten
+    if (added.empty() && upgraded.empty() && version >= kSettingsVersion) return;   // has every setting, up to date: not rewritten
     if (!WriteFileAtomic(path, Serialize(doc), true)) {
         log().Write("settings: could not update %s (error %lu)", path.c_str(), GetLastError());
         return;
     }
+    for (const std::string& u : upgraded) log().Write("settings: %s", u.c_str());
+    if (version < kSettingsVersion) log().Write("settings: %s is now at settings version %d", path.c_str(), kSettingsVersion);
+    if (added.empty()) return;
     std::string list;
     for (const std::string& a : added) list += (list.empty() ? "" : ", ") + a;
     log().Write("settings: added %u new setting(s) to %s: %s", static_cast<unsigned>(added.size()), path.c_str(), list.c_str());

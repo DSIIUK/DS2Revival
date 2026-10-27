@@ -26,6 +26,8 @@ void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void AfterReset(IDirect3DDevice9* dev);
 void WorldDone(IDirect3DDevice9* dev);
+void Frame(IDirect3DDevice9* dev);
+bool MsaaWanted();
 }  // namespace post
 }  // namespace gfx
 
@@ -45,6 +47,7 @@ void AfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) {
 }
 void Frame(IDirect3DDevice9* dev) {
     if (g_samplers) gfx::tweaks::Revalidate(dev);
+    if (g_post) gfx::post::Frame(dev);   // (MSAA: hooks back into the table, a frame without the interface pass resolved)
 }
 void WorldFinished(IDirect3DDevice9* dev) { gfx::post::WorldDone(dev); }
 
@@ -78,7 +81,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     cb.Created = Created;
     cb.BeforeReset = BeforeReset;
     cb.AfterReset = AfterReset;
-    if (g_samplers) cb.Frame = Frame;   // (the per-frame point exists to put the sampler hook back)
+    if (g_samplers || gfx::post::MsaaWanted()) cb.Frame = Frame;   // (the per-frame point puts the sampler / MSAA hooks back)
     if (g_post) cb.WorldFinished = WorldFinished;
     DWORD have = hub->Register(&cb);
     if (!(have & ds2::d3dhub::kHaveDevice))

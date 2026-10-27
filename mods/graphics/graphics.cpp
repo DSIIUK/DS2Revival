@@ -19,6 +19,9 @@
 //     around it). The head stays at the centre plus a fixed offset, so for any other size the grab is moved to
 //     (width/2 - 20, height/2 - 23), which is what the 800x600 numbers mean. Single player is not affected (its portraits
 //     are made in the 800x600 character screen and stored).
+//     Broken World (2.2 exe) has a different generator (0x50089d): one grab of 256x256 pixels at the screen centre, and a draw
+//     of the head whose scale is 2 - shellWidth/1024, right only at 1024x768 (portrait_bw.cpp: the width reads as 768/height
+//     scaled for the draw, so the head is the 1024x768 picture at any size, single player and multiplayer).
 //   ShadowSize=game (default; or 512, 1024, 2048, 4096): the size of the shadow textures. The game takes it from
 //     system_detail.gas (shadow_tex_size of the video-memory class closest to the card's, 256 on modern cards: soft,
 //     blocky shadows). The device set-up (Steam 0x50e1b0 region, "best matching video mode record") copies the
@@ -285,6 +288,8 @@ bool InstallShadowSize(const char* value) {
 
 namespace gfx::tweaks {
 
+bool InstallPortraitFixBw();   // portrait_bw.cpp
+
 void BypassFiltering(bool on) { g_bypass = on; }
 
 // Installs the code patches (Shaders, PortraitFix, ShadowSize: no Direct3D needed) and reads the sampler settings; true =
@@ -294,7 +299,10 @@ bool Wanted(const ds2::Ini& ini) {
     char shaders[16];
     ini.String("Graphics", "Shaders", "fix", shaders, sizeof(shaders), "Display");
     if (_stricmp(shaders, "game") != 0) InstallShadersFix();
-    if (ini.Bool("Graphics", "PortraitFix", true, "Display")) InstallPortraitFix();
+    if (ini.Bool("Graphics", "PortraitFix", true, "Display")) {
+        if (ds2::ExeKind() == ds2::Exe::BrokenWorld) InstallPortraitFixBw();   // portrait_bw.cpp: the 2.2 generator is another function
+        else InstallPortraitFix();
+    }
     char shadow[16];
     ini.String("Graphics", "ShadowSize", "game", shadow, sizeof(shadow), "Display");
     InstallShadowSize(shadow);

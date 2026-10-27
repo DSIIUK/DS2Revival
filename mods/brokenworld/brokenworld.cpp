@@ -6,6 +6,7 @@
 // which we hand to it as the (virtual) DS2 install directory - no registry script needed.
 // The Steam exe starts it automatically when that folder exists ([BrokenWorld] Launch=auto; hold Shift
 // while starting, or set Launch=off, for the original game).
+#include "../common/exclusive_cursor.h"
 #include "../common/plugin.h"
 #include "../common/vreg.h"
 #include <intrin.h>
@@ -53,7 +54,8 @@ void AcceptSteamParties(const ds2::Ini& ini) {
 // After the format check, Broken World compares the party's content_crc (CRC of the game data it was saved
 // with) against what it knows (check at 0x41495a = jmp [0x17feef8], __thiscall(crc) -> bool, in the protected
 // section). Steam v2.3 parties carry the Steam data's CRC 0xD4EE6791, which a 2006 exe cannot know. Wrap the
-// check: also accept the CRCs in [BrokenWorld] AcceptContentCrcs (hex, comma separated).
+// check: also accept the known editions (table below) and the CRCs in [BrokenWorld] AcceptContentCrcs (hex, comma
+// separated).
 // The slot is lazily bound: at start-up it holds a crack resolver stub (0x1871150 in the file) that, on the first
 // call, writes the real function's address (0x181d35a) into the slot - over our wrapper - so only the first party
 // read was ever wrapped. After every call the wrapper adopts whatever the slot now holds and puts itself back.
@@ -66,6 +68,85 @@ DWORD g_extraCrcs[8];
 int g_extraCrcCount;
 
 bool __fastcall BwContentCheck(void* self, void* edx, DWORD crc);
+
+// --- Known editions ----------------------------------------------------------------------------------------
+// A party's content_crc is the content id of the game it was saved with: the exe's PE header checksum plus three
+// digests of the gas/skrit data (docs/multiplayer/mod-compatibility.md). The first four ids were measured by starting
+// that setup in a private copy and reading the checksum and ContentSyncSpec (tools/contentid.py; docs/brokenworld.md,
+// "Content ids of known editions"); the last four are constants in the games' own check:
+//  - D4EE6791  Steam Dungeon Siege 2 v2.3 (exe checksum 0x007DCE33)
+//  - D4EE4A9F  the same data with the "fixed files v3" GOG exe (checksum 0x007DB141; only the checksum differs)
+//  - 790BFE9F  Broken World (every Broken World exe we have has checksum 0xCAA45D2B; disc data = 2018 download data)
+//  - 75112728  Broken World with the 2018 repack's Resources\Widescreen Fix.ds2res (changes the world/contentdb digests)
+//  - CA03370A DE60C4EB 1A300219 AB123ABC: built into the exes (Steam: the first three; Broken World: all four). Not
+//    reproducible here (that needs retail data, which we do not have); AB123ABC is what the disc's premade heroes carry.
+// All of them are accepted in single player, multiplayer and the vault (default [BrokenWorld] AcceptKnownEditions=1) and
+// named in the log once. Any other id: single player accepts it (AcceptAnySaveSinglePlayer), multiplayer does not.
+struct Edition {
+    DWORD id;
+    const char* name;   // completes "party made with ..."
+};
+constexpr Edition kEditions[] = {
+    {0xD4EE6791, "Steam Dungeon Siege 2 v2.3"},
+    {0xD4EE4A9F, "the GOG exe"},
+    {0x790BFE9F, "Broken World"},
+    {0x75112728, "the 2018 repack's Widescreen Fix"},
+    {0xCA03370A, "an older Dungeon Siege 2 version (built-in id)"},
+    {0xDE60C4EB, "an older Dungeon Siege 2 version (built-in id)"},
+    {0x1A300219, "an older Dungeon Siege 2 version (built-in id)"},
+    {0xAB123ABC, "a Broken World premade hero (built-in id)"},
+};
+bool g_acceptKnownEditions = true;
+DWORD g_loggedCrcs[32];
+int g_loggedCrcCount;
+
+const Edition* FindEdition(DWORD crc) {
+    for (const Edition& e : kEditions)
+        if (e.id == crc) return &e;
+    return nullptr;
+}
+
+// True the first time a CRC is logged (one line per CRC and run; the game checks every party file more than once).
+bool FirstTime(DWORD crc) {
+    for (int i = 0; i < g_loggedCrcCount; ++i)
+        if (g_loggedCrcs[i] == crc) return false;
+    if (g_loggedCrcCount < 32) g_loggedCrcs[g_loggedCrcCount++] = crc;
+    return true;
+}
+
+// The game's own check accepted this CRC: name it in the log if it is a known edition.
+void NoteKnown(DWORD crc) {
+    if (const Edition* e = FindEdition(crc))
+        if (FirstTime(crc)) ds2::log().Write("party content CRC %08lX: party made with %s", crc, e->name);
+}
+
+// The built-in table (when switched on) accepts this CRC.
+bool AcceptEdition(DWORD crc) {
+    if (!g_acceptKnownEditions) return false;
+    const Edition* e = FindEdition(crc);
+    if (!e) return false;
+    if (FirstTime(crc)) ds2::log().Write("party content CRC %08lX accepted: party made with %s", crc, e->name);
+    return true;
+}
+
+// [BrokenWorld] AcceptContentCrcs: the player's own additions.
+bool AcceptExtraCrc(DWORD crc) {
+    for (int i = 0; i < g_extraCrcCount; ++i)
+        if (crc == g_extraCrcs[i]) {
+            if (FirstTime(crc)) ds2::log().Write("party content CRC %08lX accepted (AcceptContentCrcs)", crc);
+            return true;
+        }
+    return false;
+}
+
+void LoadSettings(const ds2::Ini& ini) {
+    char list[256];
+    ini.String("BrokenWorld", "AcceptContentCrcs", "", list, sizeof(list));
+    char* ctx = nullptr;
+    for (char* tok = strtok_s(list, ", ", &ctx); tok && g_extraCrcCount < 8; tok = strtok_s(nullptr, ", ", &ctx))
+        g_extraCrcs[g_extraCrcCount++] = std::strtoul(tok, nullptr, 16);
+    g_acceptKnownEditions = ini.Bool("BrokenWorld", "AcceptKnownEditions", true);
+}
 
 // --- Saves made with other game data: accepted in single player --------------------------------------------
 // The content check is a list-visibility gate: a party made on other game data (retail DS2 data instead of the
@@ -90,8 +171,6 @@ constexpr EngineState kSteamEngine = {0xbcb21c, 0xbcb290};
 constexpr int kFirstMpState = 33, kLastMpState = 44;
 bool g_acceptAnySave;
 EngineState g_engine;
-DWORD g_loggedCrcs[32];
-int g_loggedCrcCount;
 
 bool InSinglePlayer() {
     bool single = true;
@@ -113,12 +192,7 @@ bool InSinglePlayer() {
 // True when an otherwise unknown content CRC is let through (single player and the setting on).
 bool AcceptUnknownCrc(DWORD crc) {
     if (!g_acceptAnySave || !InSinglePlayer()) return false;
-    bool seen = false;
-    for (int i = 0; i < g_loggedCrcCount; ++i) seen |= g_loggedCrcs[i] == crc;
-    if (!seen) {
-        if (g_loggedCrcCount < 32) g_loggedCrcs[g_loggedCrcCount++] = crc;
-        ds2::log().Write("party content CRC %08lX accepted in single player (made with other game data)", crc);
-    }
+    if (FirstTime(crc)) ds2::log().Write("party content CRC %08lX: unknown game data, accepted in single player", crc);
     return true;
 }
 
@@ -136,26 +210,19 @@ void RehookContentCheck() {
 bool __fastcall BwContentCheck(void* self, void* edx, DWORD crc) {
     bool known = g_bwContentCheck(self, edx, crc);
     RehookContentCheck();
-    if (known) return true;
-    for (int i = 0; i < g_extraCrcCount; ++i)
-        if (crc == g_extraCrcs[i]) {
-            ds2::log().Write("Broken World: party content CRC %08lX accepted (base game data)", crc);
-            return true;
-        }
-    if (AcceptUnknownCrc(crc)) return true;
+    if (known) {
+        NoteKnown(crc);
+        return true;
+    }
+    if (AcceptEdition(crc) || AcceptExtraCrc(crc) || AcceptUnknownCrc(crc)) return true;
     ds2::log().Write("Broken World: party content CRC %08lX not accepted", crc);
     return false;
 }
 
 void AcceptSteamContentCrc(const ds2::Ini& ini) {
-    char list[256];
-    ini.String("BrokenWorld", "AcceptContentCrcs", "D4EE6791,75112728", list, sizeof(list));
-    char* ctx = nullptr;
-    for (char* tok = strtok_s(list, ", ", &ctx); tok && g_extraCrcCount < 8; tok = strtok_s(nullptr, ", ", &ctx))
-        g_extraCrcs[g_extraCrcCount++] = std::strtoul(tok, nullptr, 16);
+    LoadSettings(ini);
     g_acceptAnySave = ini.Bool("BrokenWorld", "AcceptAnySaveSinglePlayer", true);
     g_engine = kBwEngine;
-    if (!g_extraCrcCount && !g_acceptAnySave) return;
     if (std::memcmp(reinterpret_cast<const void*>(kBwContentCheckStub), kBwContentCheckStubBytes,
                     sizeof(kBwContentCheckStubBytes)) != 0) {
         ds2::log().Write("SKIP Broken World: content CRC check stub not found (different exe?)");
@@ -164,7 +231,7 @@ void AcceptSteamContentCrc(const ds2::Ini& ini) {
     DWORD orig = *reinterpret_cast<const DWORD*>(kBwContentCheckSlot);
     g_bwContentCheck = reinterpret_cast<ContentCheck_t>(orig);
     ds2::PatchPointer(kBwContentCheckSlot, orig, reinterpret_cast<void*>(BwContentCheck),
-                      "Broken World: accept the Steam base game's content CRC for imported parties");
+                      "Broken World: accept the known editions' content ids for imported parties");
 }
 
 // The Steam exe hides foreign-data parties the same way: its content check (0x4139d0, __stdcall(crc) -> bool,
@@ -177,17 +244,21 @@ using SteamContentCheck_t = bool(WINAPI*)(DWORD crc);   // the game returns a bo
 SteamContentCheck_t g_steamContentCheck;
 
 bool WINAPI SteamContentCheck(DWORD crc) {
-    if (g_steamContentCheck(crc)) return true;
-    return AcceptUnknownCrc(crc);
+    if (g_steamContentCheck(crc)) {
+        NoteKnown(crc);
+        return true;
+    }
+    return AcceptEdition(crc) || AcceptExtraCrc(crc) || AcceptUnknownCrc(crc);
 }
 
 void AcceptAnySaveSteam(const ds2::Ini& ini) {
+    LoadSettings(ini);
     g_acceptAnySave = ini.Bool("BrokenWorld", "AcceptAnySaveSinglePlayer", true);
     g_engine = kSteamEngine;
-    if (!g_acceptAnySave) return;
+    if (!g_acceptKnownEditions && !g_extraCrcCount && !g_acceptAnySave) return;
     g_steamContentCheck = static_cast<SteamContentCheck_t>(
         ds2::Detour(kSteamContentCheck, kSteamContentCheckBytes, sizeof(kSteamContentCheckBytes),
-                    reinterpret_cast<void*>(SteamContentCheck), "Steam: accept parties made with other game data in single player"));
+                    reinterpret_cast<void*>(SteamContentCheck), "Steam: accept parties made with the known editions' data (single player: any data)"));
 }
 
 using LaunchGetCommandLineA_t = LPSTR(WINAPI*)();
@@ -372,23 +443,36 @@ void FastCpuid(const ds2::Ini& ini) {
 // forced off (so the distance keeps growing and the camera spins far too fast), and the cursor-hiding calls
 // (ShowCursor, 0x613adb and 0x617509) skipped. The unmodified crack and the Steam game do none of this, and
 // DS2Widescreen handles the recentring in a borderless window. Each edit is undone only where the exe holds
-// exactly that edit (checked with the instruction bytes around it).
+// exactly that edit (checked with the instruction bytes around it). The two ShowCursor edits are the exception in the game's own
+// exclusive fullscreen: there they are what brings the mouse pointer back (Windows 10+ shows none otherwise), so they stay
+// ([Display] ExclusiveCursor, mods/common/exclusive_cursor.h, which DS2Widescreen also applies to an exe that lacks them).
+// They are not the camera drag's pointer hiding (the main loop's start and the activation handler).
 struct JumpRevert {
     DWORD va;
-    BYTE jcc;   // the original conditional jump opcode (74 je / 75 jne), now EB jmp
+    BYTE jcc;          // the original conditional jump opcode (74 je / 75 jne), now EB jmp
+    bool pointerFix;   // also one of the two edits [Display] ExclusiveCursor wants (common/exclusive_cursor.h)
 };
 constexpr JumpRevert kMouseJumps[] = {
-    {0x612622, 0x74},   // mouse handler: use the distance from the centre when the mouse is fixed
-    {0x613adb, 0x75},   // activation: show/hide the cursor
-    {0x617509, 0x74},   // mouse fixed: hide the cursor
+    {0x612622, 0x74, false},   // mouse handler: use the distance from the centre when the mouse is fixed
+    {0x613adb, 0x75, true},    // activation: show/hide the cursor
+    {0x617509, 0x74, true},    // start of the main loop: hide the cursor in fullscreen
 };
 constexpr DWORD kRecenterCall = 0x614b5a;   // "push eax; call [SetCursorPos]; mov al,[ebp-1]; leave"
 
 void RestoreMouse(const ds2::Ini& ini) {
     if (!ini.Bool("BrokenWorld", "RestoreMouse", true)) return;
     int restored = 0;
+    // The exclusive-fullscreen pointer needs the two cursor-hiding edits (they are what brings the pointer back there): DS2Widescreen
+    // skips them in the clean exe, and an exe that already carries them keeps them, when the game can be in exclusive fullscreen.
+    char mode[32];
+    ini.String("Display", "Mode", "borderless", mode, sizeof(mode));
+    const bool keepPointer = ds2::excursor::Applies(ini.Bool("Display", "ExclusiveCursor", true), mode, GetCommandLineA());
     for (const JumpRevert& j : kMouseJumps) {
         auto at = reinterpret_cast<const BYTE*>(j.va);
+        if (j.pointerFix && keepPointer) {
+            ds2::log().Write("Broken World: mouse edit @%08lX kept for the exclusive-fullscreen pointer ([Display] ExclusiveCursor)", j.va);
+            continue;
+        }
         if (at[-2] == 0x85 && at[-1] == 0xC0 && at[0] == 0xEB) {   // test eax,eax; jmp (edited)
             const BYTE jmp = 0xEB;
             restored += ds2::PatchBytes(j.va, &jmp, &j.jcc, 1, "Broken World: undo a repacker's mouse edit") ? 1 : 0;
