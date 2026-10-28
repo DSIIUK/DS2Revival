@@ -47,6 +47,8 @@ Install and update: unzip this archive into your Dungeon Siege 2 folder (the one
 contents there. When you update to a newer version, do the same and allow replacing the files. That is all - there
 is nothing else to run or set up. Your settings are not in the archive (the plugins create them, see "Settings" below), so
 an update never overwrites them. Nothing of the game is modified.
+Windows 11 with Smart App Control turned On may refuse the unsigned plugin files until Windows trusts them: the game then starts
+without the plugins (no Multiplayer button, no scripts\\logs\\DS2Revival.log). See "If Windows blocks the plugins" at the end.
 
 To remove everything, delete version.dll and the scripts folder (also in the "Broken World" folder if you use it).
 To turn one plugin off, delete its .asi file from the scripts folder.
@@ -60,19 +62,25 @@ What is in it (every setting is explained in DS2Revival.ini, next to DungeonSieg
              "new patch" banner shows our news; a joiner whose game differs from the host's is told so and goes back to
              the game list (Dungeon Siege II); the website dsii.uk has the Armory, 23 achievements, leaderboards
              and a save history of your online parties (restore an older version on the account page).
-  Picture    A borderless window at your desktop resolution, ultrawide included; the interface sized like a 720p
+  Picture    A borderless window at your desktop resolution, ultrawide included; wider menus (Dungeon Siege II's 3D
+             menu scene shown up to 16:9, blurred bars or a blurred copy of the picture at the sides: WideMenus,
+             MenuBars); the corner minimap drawn at your screen's real resolution (no shimmer: RadarNative); no
+             T-posed first frame after loading (HideFirstWorldFrame); the interface sized like a 720p
              screen at every resolution (decimal scales too, with crisp text; item labels, the map and the loading
              screen follow it); anti-aliasing, sharpening, anisotropic filtering, the Shaders fix, shadow size and
              finer glow in any display mode, not only borderless; photo mode with a free camera; wider view and
              zoom options; the mouse pointer in the game's own exclusive fullscreen; intro movies without a black flash; black
              hero portraits above 1280 px fixed (also in Broken World).
-  Stability  A crash in the engine's vertex upload; memory each newly visited region kept for good; graphics
+  Stability  "Alive but dead" (a level-up that stands the last hero up no longer ends in the Defeat screen, single
+             player: LevelUpRevive); old Direct3D devices released before the next one (experimental ReuseDevice);
+             one log per game start; a crash in the engine's vertex upload; memory each newly visited region kept for good; graphics
              options that silently switched off on AMD cards; Broken World multiplayer hosts running out of memory
              on 1440p+ screens; save folders with Cyrillic or Chinese user names or a blocked Documents folder;
              Cyrillic text with Windows' UTF-8 setting; plugin logs capped at 4 MB.
   Broken World  One plugin set and one settings file for both games; old saves load, the official editions' saves
              (Steam, GOG exe, Broken World, with or without the 2018 Widescreen Fix) are recognised by name; the HUD
-             portrait at every resolution; no frozen joiner when the host presses START; the 2018 repack's
+             portrait at every resolution; no frozen joiner when the host presses START; about 1.5 times the frame rate
+             on PCs with Windows' hypervisor through the start-up binding (BindSlots); the 2018 repack's
              Widescreen Fix is retired so nobody is split from the other players; missing binkw32.dll / mss32.dll
              are found in the main game's folder; Steam heroes import; the frame-rate fix.
   Handy      Plugins can be switched off in DS2Revival.ini ([Plugins]); updating = dragging the new files over the
@@ -102,14 +110,20 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                      port forwarding is needed
   DS2Revival.ini                 all settings of all plugins, next to DungeonSiege2.exe: created at the first start (see "Settings" below)
   scripts\\DS2Widescreen.asi      the display: a borderless window at your desktop resolution (ultrawide
-                                 included): the world is rendered natively, the 800x600 menus are scaled to fit
-                                 with black bars. Works with every Steam launch option and with the Steam overlay;
+                                 included): the world is rendered natively, the 800x600 menus are scaled to fit;
+                                 Dungeon Siege II's menu shows its 3D scene wider, up to 16:9 (WideMenus), and the
+                                 sides are a blurred copy of the menu (MenuBars; Broken World's flat 4:3 menu keeps its shape
+                                 with those bars: WideMenusBackdrop). The corner minimap is drawn at
+                                 native resolution (RadarNative, RadarFilter). Works with every Steam launch option and with the Steam overlay;
                                  a failed graphics reset (alt-tab, overlay) is retried instead of crashing the
                                  game. The in-game interface is sized like a 720p screen at any resolution (HudScale,
                                  decimals allowed; HudFilter=sharp keeps text crisp). Wide screens show more to the sides (the original cut the top and bottom off); optional camera
                                  settings: zoom out further, flatter or top-down view. Photo mode (Insert) and the
                                  NVIDIA RTX Remix profile are here too. The game's own exclusive fullscreen (Mode=off) gets its
-                                 mouse pointer back (ExclusiveCursor; Windows shows none there).
+                                 mouse pointer back (ExclusiveCursor; Windows shows none there). Mode=off honours Resolution=.
+                                 Mode=fullscreen is the game's exclusive fullscreen at your screen's size whatever the Steam
+                                 launch option says (the best frame rate; HudScale works there). The game no longer freezes
+                                 for good when its window is moved or resized or the display changes (SmoothResize).
   scripts\\DS2Graphics.asi       the picture: anti-aliasing (4x multisampling plus SMAA, no dgVoodoo needed)
                                  and sharpening of the 3D world (text and interface stay sharp; the 3D scenes of
                                  the hero menus are smoothed too), anisotropic texture filtering, the Video option "Shaders"
@@ -131,13 +145,20 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  and gives back the animation memory of far-away objects: every region you
                                  visit used to keep about 7 MB of it for the whole session, which filled the
                                  game's 2 GB of address space after roughly 70 regions (on in Dungeon Siege II, off in
-                                 Broken World until it is proven there: DormantAnimations)
+                                 Broken World until it is proven there: DormantAnimations);
+                                 and cancels the Defeat / Respawn screen when a level-up stands the last hero up
+                                 again (single player: LevelUpRevive), and does not show the first world frame
+                                 after a load, which the game draws before the first animation update (the
+                                 T-pose: HideFirstWorldFrame)
   scripts\\DS2BrokenWorld.asi     starts Broken World when it is installed (see below), lets it import
                                  heroes made in the Steam game and old saves (and the official editions' saves,
                                  by name: AcceptKnownEditions), retires the 2018 repack's
                                  Widescreen Fix.ds2res, finds binkw32.dll / mss32.dll when its own are
                                  missing, and fixes its low frame rate on PCs where Windows runs its
-                                 hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...)
+                                 hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...): BindSlots fills in the
+                                 copy protection's call table in memory at start-up and rebuilds its one busy
+                                 function from your Steam DungeonSiege2.exe (v2.3; nothing is shipped), about
+                                 1.5 times faster than FastCpuid alone, which stays as the fallback
   scripts\\DS2ModLoader.asi       mods without touching the game's files (see "Mods" below)
 
 Mods: make a "Mods" folder next to DungeonSiege2.exe and give every mod its own folder in it:
@@ -226,10 +247,25 @@ Version" line at the end of the file keeps count). A value you chose yourself st
 ...), they are moved into DS2Revival.ini when it is first created and those files are renamed to .ini.old. To get the
 default file back, delete DS2Revival.ini: it is created again at the next start.
 Versions 1.2.0 and 1.2.1 kept the file in the scripts folder; the first start of this version moves it next to DungeonSiege2.exe.
+Since 1.4 the explanatory comments of an older file are brought up to date once when they are text we shipped (the "[Settings]
+Version" line becomes 3); comments you wrote or edited, commented-out settings, your values and your own keys are never touched.
+
+Display modes: [Display] Mode=off (the game's own display handling, a Steam launch option decides), Mode=fullscreen (the game's
+exclusive fullscreen at your screen's size, whatever the launch option says) and Mode=window do not turn DS2 Revival off: all the other
+plugins and the [Graphics] options keep running. Only the window handling stops; the menu scaling and wide menus and (in off) MaxFps belong to
+the default Mode=borderless; HudScale and the native minimap work in borderless and fullscreen. Which to pick: borderless is the
+most convenient (alt-tab, overlays, second monitor) but Windows composes the window, which costs smoothness (a missed screen refresh
+every few dozen frames); Mode=fullscreen gives the frame rate and smoothness of the unmodified game's fullscreen. The wider view of
+a wide screen draws more of the world and costs frame rate in every mode ([Camera] FOV=game turns it off). On Linux use borderless or off, not window.
 
 Logs: all plugins write one log file per game start, scripts\\logs\\DS2Revival.log (DS2Revival.bw.log for Broken World), each line
 tagged with the plugin; the last three runs are kept (DS2Revival.1.log, ...). Please send DS2Revival.log (and .bw.log) when you
 report a problem. [Logging] Detail=1 in DS2Revival.ini makes it much longer (every patch address) - only when asked.
+
+If Windows blocks the plugins: on Windows 11 with Smart App Control On (Windows Security > App & browser control > Smart App
+Control settings), unsigned files that Windows does not know yet can be refused, one by one; the game then runs without them.
+Smart App Control cannot allow a single file: either wait until Windows trusts the new files, or turn it Off on that page (read
+what Windows says there: on many versions it cannot be turned back on without resetting Windows). "Evaluation" and "Off" do not block.
 """
 
 

@@ -1312,6 +1312,7 @@ void InstallLevelUpRevive() {
 }  // namespace
 
 void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
+void InstallHideFirstWorldFrame();               // firstframe.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1340,6 +1341,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.BoolOrAuto("Fixes", "DormantAnimations", plugin.exe != ds2::Exe::BrokenWorld)) InstallDormantAnimations(ini);
     if (ini.Bool("Fixes", "LevelUpRevive", true)) InstallLevelUpRevive();
     if (ini.Bool("Fixes", "SkipSignUpForm", true)) SkipSignUpForm(plugin.exe == ds2::Exe::BrokenWorld);
+    if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;

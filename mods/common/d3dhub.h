@@ -62,6 +62,11 @@ struct Callbacks {
     // Like BindInterface, but also gets the radar object (the call's `this`); preferred over BindInterface when set. A hub of an
     // older build ignores this member (it copies only the members it knows) and calls BindInterface.
     bool (*BindRadar)(IDirect3DDevice9* dev, void* radar) = nullptr;
+    // Once per frame at Present, after the Frame callbacks: true = this frame is not presented (the screen keeps what it shows;
+    // every registrant is asked, one "true" is enough). The picture of the frame is simply dropped (the back buffer is
+    // discarded at the next Present), so it must be used rarely and for a bounded number of frames. A hub of an older build
+    // ignores this member (it copies only the members it knows): the frame is presented as before.
+    bool (*SkipPresent)(IDirect3DDevice9* dev) = nullptr;
 };
 
 struct Api {
@@ -151,11 +156,26 @@ inline HRESULT WithAdjustedParams(D3DPRESENT_PARAMETERS* pp, Call call, bool* ad
     return call(pp);
 }
 
+// One line per Reset (and the first failures in detail): what the game asked for, how long it took and what came back. A Reset that
+// fails while default-pool resources are alive answers D3DERR_INVALIDCALL; the retry in DS2Widescreen then repeats the frame.
+inline void LogReset(const char* who, const D3DPRESENT_PARAMETERS* pp, HRESULT hr, DWORD ms) {
+    static int n = 0, failed = 0;
+    ++n;
+    if (FAILED(hr)) ++failed;
+    if (SUCCEEDED(hr) && n > 40) return;   // (a long session of working resets is not interesting)
+    if (FAILED(hr) && failed > 12 && failed % 100 != 0) return;
+    ds2::log().Write("d3dhub: %s #%d: %ux%u %s fmt=%d ms=%d -> 0x%08lX%s (%lu ms)", who, n, pp->BackBufferWidth, pp->BackBufferHeight,
+                     pp->Windowed ? "windowed" : "fullscreen", static_cast<int>(pp->BackBufferFormat), static_cast<int>(pp->MultiSampleType),
+                     static_cast<unsigned long>(hr), FAILED(hr) ? " FAILED" : "", static_cast<unsigned long>(ms));
+}
+
 inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
+    DWORD t0 = GetTickCount();
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &adjusted);
+    LogReset("Reset", pp, hr, GetTickCount() - t0);
     if (SUCCEEDED(hr))
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].AfterReset) g_cb[i].AfterReset(dev, pp, adjusted);
@@ -255,6 +275,15 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Created) g_cb[i].Created(*out, pp, adjusted);
         LogProcessState("device created");
+    } else if (FAILED(hr)) {
+        // D3DERR_DEVICELOST at CreateDevice = another program holds the display in exclusive fullscreen (or the desktop is locked / a mode switch is
+        // running); the game retries a few dozen times and then ends with "Video initialization failure ... Could not restore renderer".
+        static int failed = 0;
+        ++failed;
+        if (failed <= 3 || failed % 20 == 0)
+            ds2::log().Write("d3dhub: CreateDevice #%d failed: 0x%08lX%s (%ux%u %s)", failed, static_cast<unsigned long>(hr),
+                             hr == static_cast<HRESULT>(0x88760868) ? " D3DERR_DEVICELOST - another program holds the display exclusively (or a display mode change is running)" : "",
+                             pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0, pp && pp->Windowed ? "windowed" : "fullscreen");
     }
     return hr;
 }
@@ -269,6 +298,8 @@ inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
 // back: the native Direct3D 9 on current AMD drivers swaps the device's method table for a heap copy a few frames after
 // creation (seen with ds2dev on an RX 7900 XTX), which silently switches off every table hook installed at creation. A table
 // that is hooked already is a lookup.
+inline HRESULT __stdcall SkippedPresent(void*, const RECT*, const RECT*, HWND, const void*) { return D3D_OK; }
+
 inline HRESULT __stdcall HubPresent(void* device) {
     auto dev = static_cast<IDirect3DDevice9*>(device);
     auto present = reinterpret_cast<PresentFn>((*static_cast<void***>(device))[17]);
@@ -277,6 +308,13 @@ inline HRESULT __stdcall HubPresent(void* device) {
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Frame) g_cb[i].Frame(dev);
     }
+    bool skip = false;
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].SkipPresent && g_cb[i].SkipPresent(dev)) skip = true;
+    // A skipped frame still goes through the Present callbacks (DS2Widescreen composes the interface layer before the Present and
+    // puts the game's picture back after it: leaving them out lets their per-frame state run out of step and the next frame is
+    // drawn wrong); only the device's own Present is replaced by a call that does nothing and succeeds, as a working one does.
+    if (skip) present = SkippedPresent;
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].Present) return g_cb[i].Present(dev, present);
     return present(device, nullptr, nullptr, nullptr, nullptr);
@@ -352,7 +390,7 @@ inline DWORD Register(const Callbacks* cb) {
     g_cb[at] = c;
     bool needWorld = c.WorldFinished || c.BindInterface;
     bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || needWorld;
-    bool needPresent = c.Frame || c.Present;
+    bool needPresent = c.Frame || c.Present || c.SkipPresent;
     DWORD have = 0;
     if (needDevice && InstallDevice()) have |= kHaveDevice;
     if (needPresent && InstallPresent()) have |= kHavePresent;

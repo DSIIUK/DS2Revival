@@ -66,9 +66,9 @@ def build(folder, name):
     with open(bat, 'w') as f:
         f.write('@echo off\n')
         f.write('call "%s" >nul\n' % vcvars32())
-        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s\n'
+        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s %s\n'
                 % (' '.join(CFLAGS + [quote(x) for x in xflags]), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg,
-                   ' '.join(LIBS + [quote(x) for x in xlibs])))
+                   ' '.join(LIBS + [quote(x) for x in xlibs]), os.environ.get('DS2_LINK_EXTRA', '')))   # e.g. /MAP:file.map to resolve a crash offset
         f.write('exit /b %errorlevel%\n')
     env = dict(os.environ)
     # vcvars32.bat breaks on quoted PATH entries (the DirectX SDK installer adds one); unquote them here only.
@@ -187,6 +187,8 @@ def comment_run_hashes():
 
 
 def write_ini_header():
+    if not os.path.exists(INI_TEMPLATE):   # a source export without the game plugins (SE2 Revival): nothing reads the header
+        return
     text = ini_header_text()
     old = open(INI_HEADER, encoding='ascii').read() if os.path.exists(INI_HEADER) else None
     if old != text:   # untouched when unchanged (no needless rebuilds)

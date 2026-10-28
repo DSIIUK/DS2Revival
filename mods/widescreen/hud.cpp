@@ -31,6 +31,7 @@
 namespace widescreen {
 void WorldSize(int* w, int* h);
 bool Borderless();
+bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);   // display.cpp (WideMenus)
 }
 
 namespace {
@@ -63,7 +64,10 @@ bool g_layerFailed = false;                   // the layer could not be made on 
 bool g_relayout = false;                      // ...and the interface still has the divided size: undo at Present
 void* g_shell = nullptr;                      // the UI shell last resized
 
+void ClearDims();   // (WideMenus, below)
+
 void ReleaseLayer() {
+    ClearDims();
     if (g_loadCopy) g_loadCopy->Release(), g_loadCopy = nullptr;
     g_loadScaled = false;
     if (g_savedTarget) g_savedTarget->Release(), g_savedTarget = nullptr;
@@ -120,6 +124,8 @@ void Layout(int w, int h, float s) {
 // ---- UIShell resize -----------------------------------------------------------------------------
 using Resize_t = void(__fastcall*)(void* shell, void* edx, int w, int h);
 Resize_t g_resize;
+bool g_wideMenus = false;   // WideMenus (below)
+int WideShift(void* shell, int* uiW, int* winW, int* winH);
 
 void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     int mw = 0, mh = 0;
@@ -138,6 +144,10 @@ void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     g_active = false;
     g_shell = shell;
     g_relayout = false;
+    // WideMenus: the shell lays the front end out for its 4:3 size (dialogs centre in it, windows keep their rectangles); the
+    // window being wider shows in the 3D scene and in the layer that is composited (see below).
+    int uw = 0, ww = 0, wh = 0;
+    if (g_wideMenus && WideShift(shell, &uw, &ww, &wh) && w == ww && h == wh) w = uw, h = wh;
     g_resize(shell, edx, w, h);
 }
 
@@ -152,16 +162,162 @@ void ApplyScale() {
     g_resize(g_shell, nullptr, g_layerW, g_layerH);
 }
 
+// ---- WideMenus (SPIKE, [Display] WideMenus=1; docs/architecture/widemenus.md) ------------------------------------
+// The front end's windows are laid out for 800x600 (Broken World 1024x768) at the top-left of whatever the shell's size is.
+// With WideMenus display.cpp makes the game's window W x 600 (the monitor's aspect) so the 3D scene widens Hor+; here the
+// interface (UIShell::Draw) is drawn into the HUD layer, W x 600 big, at its 4:3 positions, and composited into the middle of the
+// picture (x + (W - 800) / 2); the shell's mouse positions are shifted back. (A viewport offset does not do it: the interface is
+// pre-transformed 2D, which a viewport only clips.)
+int g_wideDx = 0, g_wideUiW = 0;
+
+// How far the front end's interface is shifted (0 = not the wide front end); also the layout size and the window's size.
+int WideShift(void* shell, int* uiW = nullptr, int* winW = nullptr, int* winH = nullptr) {
+    int ui = 0, uh = 0, ww = 0, wh = 0;
+    if (!g_wideMenus || !shell || !widescreen::FrontEndWide(&ui, &uh, &ww, &wh)) return 0;
+    if (uiW) *uiW = ui;
+    if (winW) *winW = ww;
+    if (winH) *winH = wh;
+    return (ww - ui) / 2;
+}
+
 // ---- UIShell mouse -------------------------------------------------------------------------------
 using Mouse_t = void(__fastcall*)(void* shell, void* edx, int x, int y);
 Mouse_t g_mouse;
 
 void __fastcall HookMouse(void* shell, void* edx, int x, int y) {
+    x -= WideShift(shell);
     if (g_active) {   // the layer pixel that contains the centre of the screen pixel
         x = static_cast<int>(std::floor((x + 0.5f) / g_sx));
         y = static_cast<int>(std::floor((y + 0.5f) / g_sy));
     }
     g_mouse(shell, edx, x, y);
+}
+
+// ---- WideMenus: full-layout dim quads ------------------------------------------------------------------------------------
+// The front end's fades and dialog backdrops are windows of the full 800x600 layout (fade_screen, "window_bk_overlay" of the
+// multiplayer dialogs, delete_party ...): a tiny flat texture on one quad, alpha from the window. Drawn into the layer they
+// darken only the middle 4:3 of the wide picture. So the UI's quads are watched: the interface draws every quad with
+// DrawPrimitive from a dynamic vertex buffer it locks 112 bytes at a time (4 vertices of FVF XYZRHW|DIFFUSE|TEX1); the locks'
+// contents are copied at Unlock (a bounded ring, only while the wide front end's layer is bound), the draw looks the quad up,
+// and a quad that covers the whole layout with a texture of at most 32x32 is remembered (texture, colour, blend). The composite
+// replays it over the two side strips, before the middle (which already holds it).
+constexpr int kMaxDims = 8, kMaxVbRecs = 4096;
+constexpr UINT kUiFvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, kUiVertex = 28, kQuadBytes = 4 * kUiVertex;
+struct Dim {
+    IDirect3DBaseTexture9* tex;
+    DWORD color, src, dst;
+    float u, v;
+};
+Dim g_dims[kMaxDims];
+int g_dimCount = 0;
+struct VbRec {
+    IDirect3DVertexBuffer9* vb;
+    UINT off;
+    BYTE data[kQuadBytes];
+};
+VbRec* g_vbRecs = nullptr;   // ring of the latest quads' vertices
+int g_vbRecCount = 0;
+IDirect3DVertexBuffer9* g_lockVb = nullptr;
+UINT g_lockOff = 0, g_lockSize = 0;
+void* g_lockPtr = nullptr;
+bool g_wideOn = false;   // this frame's UIShell::Draw goes into the layer, shifted at the composite
+int g_uiW = 0, g_uiH = 0;   // the layout size (what a full-layout quad covers)
+
+using VbLock_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DVertexBuffer9*, UINT, UINT, void**, DWORD);
+using VbUnlock_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DVertexBuffer9*);
+using DP_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+HRESULT STDMETHODCALLTYPE HookVbLock(IDirect3DVertexBuffer9* vb, UINT off, UINT size, void** pp, DWORD flags);
+HRESULT STDMETHODCALLTYPE HookVbUnlock(IDirect3DVertexBuffer9* vb);
+ds2::VtableHook g_vbLockHook(11, reinterpret_cast<void*>(HookVbLock)), g_vbUnlockHook(12, reinterpret_cast<void*>(HookVbUnlock));
+
+void ClearDims() {
+    for (int i = 0; i < g_dimCount; ++i)
+        if (g_dims[i].tex) g_dims[i].tex->Release();
+    g_dimCount = 0;
+    g_vbRecCount = 0;
+    g_lockVb = nullptr;
+}
+
+bool CopyGuarded(void* dst, const void* src, size_t n) {
+    __try {
+        std::memcpy(dst, src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+HRESULT STDMETHODCALLTYPE HookVbLock(IDirect3DVertexBuffer9* vb, UINT off, UINT size, void** pp, DWORD flags) {
+    HRESULT hr = g_vbLockHook.Original<VbLock_t>(vb)(vb, off, size, pp, flags);
+    g_lockVb = nullptr;
+    if (SUCCEEDED(hr) && pp && *pp && g_wideOn && g_savedTarget && size == kQuadBytes) {
+        g_lockVb = vb;
+        g_lockOff = off;
+        g_lockSize = size;
+        g_lockPtr = *pp;
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookVbUnlock(IDirect3DVertexBuffer9* vb) {
+    if (g_lockVb == vb && g_vbRecs && g_vbRecCount < kMaxVbRecs) {
+        VbRec& r = g_vbRecs[g_vbRecCount];
+        if (CopyGuarded(r.data, g_lockPtr, kQuadBytes)) {
+            r.vb = vb;
+            r.off = g_lockOff;
+            ++g_vbRecCount;
+        }
+    }
+    g_lockVb = nullptr;
+    return g_vbUnlockHook.Original<VbUnlock_t>(vb)(vb);
+}
+
+void NoteQuad(IDirect3DDevice9* d, UINT startVertex) {
+    DWORD fvf = 0;
+    if (FAILED(d->GetFVF(&fvf)) || fvf != kUiFvf) return;
+    IDirect3DVertexBuffer9* vb = nullptr;
+    UINT off = 0, stride = 0;
+    d->GetStreamSource(0, &vb, &off, &stride);
+    if (!vb) return;
+    g_vbLockHook.Install(vb);   // (a VB's table is the class's: hooked once, the first lock or two of a VB are missed)
+    g_vbUnlockHook.Install(vb);
+    const BYTE* v = nullptr;
+    if (stride == kUiVertex) {
+        const UINT at = off + startVertex * stride;
+        for (int i = g_vbRecCount - 1; i >= 0 && !v; --i)
+            if (g_vbRecs[i].vb == vb && g_vbRecs[i].off == at) v = g_vbRecs[i].data;
+    }
+    vb->Release();
+    if (!v) return;
+    float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f, u = 0, w = 0;
+    for (int i = 0; i < 4; ++i) {
+        const float* f = reinterpret_cast<const float*>(v + i * kUiVertex);
+        minx = std::min(minx, f[0]), maxx = std::max(maxx, f[0]);
+        miny = std::min(miny, f[1]), maxy = std::max(maxy, f[1]);
+        u += f[5] * 0.25f, w += f[6] * 0.25f;
+    }
+    if (minx > 2.0f || miny > 2.0f || maxx < g_uiW - 2.0f || maxy < g_uiH - 2.0f) return;
+    IDirect3DBaseTexture9* tex = nullptr;
+    d->GetTexture(0, &tex);
+    if (tex) {
+        D3DSURFACE_DESC sd{};
+        if (tex->GetType() != D3DRTYPE_TEXTURE || FAILED(static_cast<IDirect3DTexture9*>(tex)->GetLevelDesc(0, &sd)) || sd.Width > 32 || sd.Height > 32) {
+            tex->Release();   // a picture, not a flat dim
+            return;
+        }
+    }
+    Dim& m = g_dims[g_dimCount++];
+    m.tex = tex;
+    m.color = *reinterpret_cast<const DWORD*>(v + 16);
+    m.u = u, m.v = w;
+    d->GetRenderState(D3DRS_SRCBLEND, &m.src);
+    d->GetRenderState(D3DRS_DESTBLEND, &m.dst);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        ds2::log().Write("hud: wide front end: full-layout dim quad seen (colour %08lX, texture %s), replayed beside the 4:3 middle", m.color,
+                         tex ? "yes" : "none");
+    }
 }
 
 // ---- UIShell::Draw: bind the HUD layer -------------------------------------------------------------
@@ -218,7 +374,7 @@ void Source(IDirect3DDevice9* dev, IDirect3DTexture9** tex, IDirect3DSurface9** 
 
 bool BindLayer() {
     IDirect3DDevice9* dev = g_device;
-    if (!g_active || g_failed || g_layerFailed || !dev || g_savedTarget) return g_savedTarget != nullptr;
+    if (!(g_active || g_wideOn) || g_failed || g_layerFailed || !dev || g_savedTarget) return g_savedTarget != nullptr;
     HRESULT hr = MakeLayer(dev);
     if (SUCCEEDED(hr)) hr = dev->GetRenderTarget(0, &g_savedTarget);
     if (SUCCEEDED(hr)) {   // the layer is single-sampled: it cannot share a multisampled device's depth buffer
@@ -265,6 +421,17 @@ void UnbindLayer() {
 }
 
 void __fastcall HookDraw(void* shell, void* edx) {
+    int ui = 0, w = 0, h = 0, dx = WideShift(shell, &ui, &w, &h);
+    if (dx && g_device && !g_failed) {
+        if (g_layer && (g_layerW != w || g_layerH != h)) ReleaseLayer();
+        g_layerW = w;
+        g_layerH = h;
+        g_wideDx = dx;
+        g_wideUiW = ui;
+        g_uiW = ui;
+        g_uiH = h;
+        g_wideOn = true;
+    }
     BindLayer();   // stays bound until Present
     g_draw(shell, edx);
 }
@@ -457,6 +624,7 @@ ds2::VtableHook g_dpupHook(83, reinterpret_cast<void*>(HookDPUP));
 ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
 
 HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b) {
+    if (g_wideOn && g_savedTarget && g_dimCount < kMaxDims && t == D3DPT_TRIANGLESTRIP && b == 2) NoteQuad(dev, a);   // wide front end: full-layout dims
     NativeDraw nd(dev);
     return g_dpHook.Original<DP_t>(dev)(dev, t, a, b);
 }
@@ -498,6 +666,11 @@ namespace widescreen::hud {
 
 bool InstallBwPortraitShift();   // portrait.cpp
 
+
+void SetWideMenus(bool on) {
+    g_wideMenus = on;
+    if (on && !g_vbRecs) g_vbRecs = new VbRec[kMaxVbRecs];
+}
 
 bool Wanted(const ds2::Ini& ini) {
     char v[16];
@@ -596,7 +769,10 @@ void InstallDrawHooks(IDirect3DDevice9* dev) {
 // The game is about to create its next device (front end <-> world): let go of the layer's textures, surfaces and state block now.
 // Every child resource keeps its device alive (Direct3D 9 counts them as references of the device), so releasing them only after
 // the new device exists made two devices (and all their driver memory) live at once.
-void BeforeCreate() { ReleaseLayer(); }
+void BeforeCreate() {
+    ReleaseLayer();
+    ReleaseRadarShaders();   // a vertex shader / declaration also keeps its device alive: in exclusive fullscreen the old device then still holds the display (CreateDevice -> D3DERR_DEVICELOST, the game hangs on leaving the world)
+}
 
 void DeviceCreated(IDirect3DDevice9* dev) {
     ReleaseLayer();
@@ -604,6 +780,7 @@ void DeviceCreated(IDirect3DDevice9* dev) {
     g_device = dev;
     g_rtHook.Install(dev);
     if (g_radarSetting) InstallDrawHooks(dev);
+    else if (g_wideMenus) g_dpHook.Install(dev);   // the wide front end only needs the strip draw (full-layout dims)
     g_layerFailed = false;   // a new device may well manage it; the game lays its interface out again for it
 }
 
@@ -617,6 +794,7 @@ void Revalidate(IDirect3DDevice9* dev) {
     if (!dev || dev != g_device) return;
     if (g_rtHook.Installed()) g_rtHook.Install(dev);
     if (g_radarSetting && g_dpHook.Installed()) InstallDrawHooks(dev);
+    else if (g_dpHook.Installed()) g_dpHook.Install(dev);
 }
 
 // From our Present: if the layer was bound this frame, put the back buffer back and draw the layer over it.
@@ -657,6 +835,74 @@ void AfterPresent(IDirect3DDevice9* dev) {
     bb->Release();
 }
 
+// The full-layout dims the interface drew this frame, over the two strips beside the 4:3 middle (see NoteQuad).
+struct DimVertex {
+    float x, y, z, rhw;
+    DWORD color;
+    float u, v;
+};
+
+void DrawSideDims(IDirect3DDevice9* dev, const D3DSURFACE_DESC& desc) {
+    const float x0 = static_cast<float>(g_wideDx), x1 = static_cast<float>(g_wideDx + g_wideUiW), W = static_cast<float>(g_layerW),
+                H = static_cast<float>(g_layerH);
+    if (g_dimCount == 0 || (x0 <= 0 && x1 >= W)) {
+        ClearDims();
+        return;
+    }
+    dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+    dev->SetVertexShader(nullptr);
+    dev->SetPixelShader(nullptr);
+    dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    D3DVIEWPORT9 vp{0, 0, desc.Width, desc.Height, 0.0f, 1.0f};
+    dev->SetViewport(&vp);
+    if (SUCCEEDED(dev->BeginScene())) {
+        for (int i = 0; i < g_dimCount; ++i) {
+            const Dim& m = g_dims[i];
+            dev->SetRenderState(D3DRS_SRCBLEND, m.src);
+            dev->SetRenderState(D3DRS_DESTBLEND, m.dst);
+            dev->SetTexture(0, m.tex);
+            const DWORD op = m.tex ? D3DTOP_MODULATE : D3DTOP_SELECTARG2;
+            dev->SetTextureStageState(0, D3DTSS_COLOROP, op);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAOP, op);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+            const float strips[2][2] = {{0.0f, x0}, {x1, W}};
+            for (const auto& sx : strips) {
+                if (sx[1] - sx[0] < 1.0f) continue;
+                DimVertex q[4] = {{sx[0] - 0.5f, -0.5f, 0, 1, m.color, m.u, m.v},
+                                  {sx[1] - 0.5f, -0.5f, 0, 1, m.color, m.u, m.v},
+                                  {sx[0] - 0.5f, H - 0.5f, 0, 1, m.color, m.u, m.v},
+                                  {sx[1] - 0.5f, H - 0.5f, 0, 1, m.color, m.u, m.v}};
+                dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(DimVertex));
+            }
+        }
+        dev->EndScene();
+    }
+    ClearDims();
+}
+
 void BeforePresent(IDirect3DDevice9* dev) {
     ScaleLoadingFrame(dev);
     if (g_relayout && g_active && g_shell) {   // the layer failed: full-size interface, unscaled mouse
@@ -665,8 +911,12 @@ void BeforePresent(IDirect3DDevice9* dev) {
         g_relayout = false;
         g_resize(g_shell, nullptr, g_fullW, g_fullH);
     }
-    if (dev != g_device || !g_used) return;
-    UnbindLayer();         // also resets the viewport to the whole back buffer...
+    if (dev != g_device || !g_used) {
+        g_wideOn = false;
+        ClearDims();
+        return;
+    }
+    UnbindLayer();        // also resets the viewport to the whole back buffer...
     g_state->Capture();    // ...which is what the restored state keeps
     g_used = false;
     IDirect3DSurface9* target = nullptr;
@@ -678,9 +928,26 @@ void BeforePresent(IDirect3DDevice9* dev) {
     IDirect3DTexture9* tex;
     IDirect3DSurface9* src;
     D3DTEXTUREFILTERTYPE filter;
-    Source(dev, &tex, &src, &filter);   // (a StretchRect: outside the state block, before the scene)
-    LayerVertex quad[4] = {{-0.5f, -0.5f, 0, 1, 0, 0}, {w - 0.5f, -0.5f, 0, 1, 1, 0}, {-0.5f, h - 0.5f, 0, 1, 0, 1},
-                           {w - 0.5f, h - 0.5f, 0, 1, 1, 1}};
+    LayerVertex quad[4];
+    const bool wide = g_wideOn;
+    g_wideOn = false;
+    if (wide) {   // the wide front end: the layer's left 4:3 part into the middle of the picture, pixel for pixel
+        DrawSideDims(dev, desc);
+        tex = g_layer;
+        filter = D3DTEXF_POINT;
+        float x0 = static_cast<float>(g_wideDx), x1 = static_cast<float>(g_wideDx + g_wideUiW), hh = static_cast<float>(g_layerH);
+        float u1 = static_cast<float>(g_wideUiW) / static_cast<float>(g_layerW);
+        quad[0] = {x0 - 0.5f, -0.5f, 0, 1, 0, 0};
+        quad[1] = {x1 - 0.5f, -0.5f, 0, 1, u1, 0};
+        quad[2] = {x0 - 0.5f, hh - 0.5f, 0, 1, 0, 1};
+        quad[3] = {x1 - 0.5f, hh - 0.5f, 0, 1, u1, 1};
+    } else {
+        Source(dev, &tex, &src, &filter);   // (a StretchRect: outside the state block, before the scene)
+        quad[0] = {-0.5f, -0.5f, 0, 1, 0, 0};
+        quad[1] = {w - 0.5f, -0.5f, 0, 1, 1, 0};
+        quad[2] = {-0.5f, h - 0.5f, 0, 1, 0, 1};
+        quad[3] = {w - 0.5f, h - 0.5f, 0, 1, 1, 1};
+    }
     dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
