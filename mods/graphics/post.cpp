@@ -16,6 +16,7 @@
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
+#include <cmath>
 #include <cstring>
 #include "smaa/AreaTex.h"
 #include "smaa/SearchTex.h"
@@ -527,6 +528,14 @@ void InstallMsHooks(IDirect3DDevice9* dev) {
     }
 }
 
+// The game is about to create its next device: let go of every resource of the old one first. Each child resource (the multisampled
+// targets, the references to the old back buffer and depth surface, the SMAA / sharpening / SSAO targets) keeps its device alive,
+// so releasing them only after the new device was created kept two devices (and all their driver memory) alive at once.
+void BeforeCreate() {
+    ReleaseMs(false);
+    ReleaseAll();
+}
+
 void DeviceCreated(IDirect3DDevice9* dev) {
     ReleaseMs(false);   // (the surfaces of the device being replaced: letting go of them is what lets it go)
     ReleaseAll();
@@ -539,7 +548,7 @@ void DeviceCreated(IDirect3DDevice9* dev) {
 }
 
 void BeforeReset() {
-    if (g_ms.rt) ds2::log().Write("post: device reset: MSAA targets released (made again at the next world frame)");
+    if (g_ms.rt) ds2::log().Detail("post: device reset: MSAA targets released (made again at the next world frame)");
     ReleaseMs(true);   // a reset needs every default-pool surface of ours released
     ReleaseTargets();
     ReleaseDepth();
@@ -687,6 +696,34 @@ namespace gfx::post {
 void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc) {
     D3DMATRIX p{};
     if (FAILED(dev->GetTransform(D3DTS_PROJECTION, &p)) || p._34 == 0.0f) return;   // not a perspective view
+    // Where the world is fogged out: the game's fog (read from the device now, before our passes change it) or, without
+    // fog, the last stretch before the far plane. The far plane is the depth buffer's end (d = 1): z = P43 / (1 - P33).
+    const float farZ = p._43 / (1.0f - p._33);
+    float fogStart = 0.85f * farZ, fogEnd = farZ;
+    DWORD fogOn = 0, fogS = 0, fogE = 0;
+    dev->GetRenderState(D3DRS_FOGENABLE, &fogOn);
+    dev->GetRenderState(D3DRS_FOGSTART, &fogS);
+    dev->GetRenderState(D3DRS_FOGEND, &fogE);
+    float fs, fe;
+    std::memcpy(&fs, &fogS, 4);
+    std::memcpy(&fe, &fogE, 4);
+    // At this point the game has switched the fog off for the interface, but its start/end (world units, measured: jungle
+    // 35..50 m, far plane 50 m) are still set. With fog on the far plane is the fog's end (docs/architecture/camera.md), so
+    // values that agree with it are the world's fog; others (no fog in this map or a stale setting) leave the fallback.
+    if (fs > 0.0f && fe > fs && std::fabs(fe - farZ) < 0.02f * farZ + 0.5f) {
+        fogStart = fs;
+        fogEnd = fe;
+    }
+    if (fogEnd > farZ) fogEnd = farZ;
+    if (fogStart >= fogEnd) fogStart = 0.85f * fogEnd;
+    static float loggedFar = 0, loggedEnd = 0;   // (a few lines at most: when the far plane or the fade changes, e.g. a new map or mood)
+    static int logged = 0;
+    if (logged < 8 && (std::fabs(farZ - loggedFar) > 0.5f || std::fabs(fogEnd - loggedEnd) > 0.5f)) {
+        ++logged;
+        loggedFar = farZ, loggedEnd = fogEnd;
+        ds2::log().Write("post: SSAO fog fade: far plane %.1f m, device fog %s (start %.3f, end %.3f) -> AO fades out over %.1f..%.1f m",
+                         farZ, fogOn ? "on" : "off", fs, fe, fogStart, fogEnd);
+    }
     g_state->Capture();
     gfx::tweaks::BypassFiltering(true);
     IDirect3DSurface9* depth = nullptr;
@@ -700,6 +737,8 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     dev->SetPixelShaderConstantF(0, metrics, 1);
     dev->SetPixelShaderConstantF(1, projTerms, 1);
     dev->SetPixelShaderConstantF(2, params, 1);
+    const float fade[4] = {fogStart, fogEnd, farZ, 0};
+    dev->SetPixelShaderConstantF(5, fade, 1);
     dev->SetPixelShaderConstantF(4, dbg, 1);
     dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
     dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);

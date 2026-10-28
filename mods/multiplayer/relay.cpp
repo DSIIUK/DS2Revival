@@ -92,7 +92,7 @@ void HookSlot(void* obj, int index, void* hook, F* orig, const char* what) {
     *orig = reinterpret_cast<F>(vtbl[index]);   // published before the hook can run
     InterlockedExchangePointer(&vtbl[index], hook);
     VirtualProtect(&vtbl[index], sizeof(void*), old, &old);
-    ds2::log().Write("relay: hooked %s (vtable %p)", what, vtbl);
+    ds2::log().Detail("relay: hooked %s (vtable %p)", what, vtbl);
 }
 
 bool ResolveRelay(sockaddr_in* out) {
@@ -238,7 +238,7 @@ DWORD WINAPI HostThread(LPVOID param) {
                         SOCKET s = UdpSocket(lan, nullptr);
                         if (s != INVALID_SOCKET) {
                             it = conns.emplace(conn, Conn{s, now}).first;
-                            ds2::log().Write("relay: new relayed peer %08X", ntohl(conn));
+                            ds2::log().Detail("relay: new relayed peer %08X", ntohl(conn));
                         }
                     }
                     if (it != conns.end()) {

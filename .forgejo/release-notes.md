@@ -3,59 +3,112 @@ DS2 Revival {tag} for Dungeon Siege II (Steam v2.3) and Broken World.
 **Install or update:** drag the contents of `DS2Revival.zip` into the folder with `DungeonSiege2.exe` and allow it to
 replace files. No installer, no Python. Your settings are kept: they live in `DS2Revival.ini` next to `DungeonSiege2.exe`, which the plugins
 create on the first start. The zip does not contain it, so an update never overwrites it. New settings are added to it with their
-comments; the one exception is a setting that still has an old default, see "Anti-aliasing" below.
+comments, and the explanatory comments of an older file are brought up to date once (your values and your own comments stay).
 Don't own Broken World? Delete the `Broken World` folder from the zip.
 Broken World owners: put the expansion in the `Broken World` folder as before; only `DS2Revival.asi` is needed in
 `Broken World\scripts`.
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
+Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} brings real anti-aliasing, the mouse pointer in the game's own fullscreen, and fixes for multiplayer and Broken World.**
+**{tag} brings wider menus, a Broken World that runs about 1.5 times faster, a steady minimap, a real exclusive-fullscreen mode (`Mode=fullscreen`), and fixes for "alive but dead", the T-posed first frame and window freezes.**
 
 ## Picture and display
-- **Anti-aliasing: 4x multisampling plus SMAA is the new default** (`[Graphics] AntiAliasing=msaa4+smaa`). It gives clean
-  edges on geometry and, with SMAA on top, on the leaf cut-outs that multisampling alone leaves jagged, with text and
-  interface left sharp. You do not need dgVoodoo for anti-aliasing any more. `msaa2`, `msaa4`, `msaa8`, `smaa` and `off`
-  can be chosen too. A sample count your graphics card does not have is lowered to the best it has, and if none works the plugin uses SMAA (the log says which).
-  We checked it on an NVIDIA RTX 4070 and an AMD RX 7900 XTX, with the native Direct3D 9 driver and with DXVK, through
-  device resets, alt-tab and photo mode. Not checked on Linux / Steam Deck yet: if the picture looks wrong there, set
-  `AntiAliasing=smaa`. Multisampling turns the experimental SSAO off.
-- **Smoother hero menus.** The 3D scenes of hero selection and hero creation get SMAA too (`MenuAntiAliasing=auto`); their
-  text stays crisp.
-- **One-time default switch.** A `DS2Revival.ini` from v1.2.x that still has the old default `AntiAliasing=smaa` becomes
-  `msaa4+smaa` once, at the first start of this version (the log says so). A value you set yourself is kept. If you prefer
-  `smaa`, set it again: it stays. The file's `[Settings] Version` line at the end keeps count.
-- **The mouse pointer in the game's own exclusive fullscreen** (`[Display] ExclusiveCursor=1`, for `Mode=off` or
-  `fullscreen=true`). Windows 10 and 11 showed none there, though the game draws one. Dungeon Siege II and Broken World; borderless and
-  window mode are not touched. Checked on one PC (RTX 4070) at 800x600, 1280x720 and 1920x1080, in menus and the world,
-  with alt-tab.
-- **Broken World's HUD hero portrait at every resolution.** On screens wider than 1280 pixels it came out dark or garbled
-  (a speck at 1920x1080). Now it shows the face, in single player and multiplayer, at any `HudScale`
-  (`[Graphics] PortraitFix`, which already did this for Dungeon Siege II).
-
-## Multiplayer
-- **A message when the game versions differ** (Dungeon Siege II; Broken World later). A joiner whose `DungeonSiege2.exe`
-  differs from the host's in any byte (another build, a cracked or re-packed exe) used to sit in the staging area while the
-  host played alone. Now the joiner is told what differs (exe, game versions or game data), and OK takes them back to the
-  game list. The game list's "Content Mismatch" box no longer claims the game "has been modified" when the cause is the
-  host's mod or edited files. `[Multiplayer] JoinVersionMessage=0` restores the old behaviour.
-- **Broken World: no more frozen joiner when the host presses START.** A player who connected just as the host started
-  could end up with a "not responding" window and be dropped by the host after about 25 seconds. The cause was a lock cycle in
-  our DirectPlay replacement, fixed there (6 of 6 start-together runs pass; the same runs hung before).
+- **Wider menus** (`[Display] WideMenus=1`, on by default). Dungeon Siege II's menus used to be a 4:3 picture with bars. Now the
+  menu shows the game's real 3D scene wider, up to 16:9, with the empty sky filled in; beyond that, blurred bars. Broken World's
+  menu is one flat 4:3 picture, so it keeps its shape with the new blurred bars at the sides.
+  `WideMenus=0` brings back the plain 4:3 menu.
+- **Blurred bars instead of black ones** (`[Display] MenuBars=blur`, the new default; `black`, `blurlight` and `mirror` can be
+  chosen). The bars beside a menu show a dark, strongly blurred copy of the menu and move with it.
+- **A steadier minimap.** The round corner map used to shimmer when the camera turned, and at 1.5x and 2x scale it showed a row
+  pattern and blocks, because it was drawn small and then enlarged with the rest of the interface. It is now drawn at your
+  screen's real resolution (`[Display] RadarNative=1`). In our test the row pattern is gone and the crawl of the thin lines
+  fell from 9.1 (unmodified game) to 2.3-3.9; `RadarFilter=smooth` is the soft, steady default and `point` the game's own
+  crisp look. Clicks on the map and its buttons were checked at 1.5x and 2x, in Dungeon Siege II and Broken World. No change at
+  `HudScale=1`.
+- **No T-posed frame after loading** (`[Fixes] HideFirstWorldFrame=1`). The unmodified game draws the first frame of the world
+  before it has played the first animation, so for one frame every character stands with its arms spread. On a fast PC that
+  lasts a few milliseconds and nobody sees it; on Linux / DXVK with an empty shader cache (after a driver update or a restart)
+  it stayed on screen for about 0.4 seconds, longer on slower drivers. That frame is no longer shown: the loading screen
+  stays up one frame longer instead. This is the base game's behaviour, not something the plugins started.
+- **`Mode=off` and `Mode=window`.** `Mode=off` (the game's own display handling) never turned DS2 Revival off, only the window
+  management; this version makes that clearer and fixes two things found while testing a report: an explicit `Resolution=`
+  is now honoured in `Mode=off` (it was ignored, and Broken World's world started at 800x600), and in `Mode=window` under
+  Wine / Proton the interface is resized to the screen when the game leaves it at the menu size. Under Wine the exclusive-pointer
+  fix stays off (the Windows 10 pointer problem does not exist there). On Linux we recommend the default `Mode=borderless` or
+  `Mode=off`, not `Mode=window`. Three reports from that tester could not be reproduced and are listed in the FAQ.
+- **`Mode=fullscreen`: the game's own exclusive fullscreen at your screen's size, whatever the Steam launch option says.** Until now
+  you got exclusive fullscreen only with `Mode=off` and the Steam launch option set to the original method; with "For modern
+  setups" (`fullscreen=false`) the game opened a small window. `[Display] Mode=fullscreen` always switches the display to
+  `Resolution` (default `desktop` = your monitor's native size) and gives the game the screen: the interface scale (`HudScale`),
+  the native minimap, anti-aliasing and the exclusive-fullscreen pointer work there; the menus run at 800x600 / 1024x768 as in the
+  unmodified game (the wide menus and bars are borderless-only). Measured on a 3440x1440 165 Hz Radeon RX 7900 XTX PC (Steam single
+  player, the same spot, uncapped): fullscreen 391 frames/s, every one shown, Windows reports "Independent Flip", the slowest 1%
+  of frames at 335 frames/s; the same spot in the default borderless window 269 presented, 157 shown, "Composed", slowest 1% 70.
+- **Why borderless is not as smooth as fullscreen (and what costs frames).** A borderless window is composed by Windows: the
+  desktop compositor copies every frame, shows at most one per screen refresh and now and then misses one (a hitch about every 20
+  frames at 165 Hz); the game's own fullscreen bypasses that. That is a Windows trait of every windowed game, not a plugin cost
+  (our code in the frame is about 0.05 ms). Separately, a wide screen shows more of the world than a 4:3 one (`[Camera] FOV=auto`),
+  which is about twice the draw calls and so a lower frame rate in every mode; `FOV=game` brings back the original view and speed.
+  Pick borderless for convenience (alt-tab, overlays, second monitor), `Mode=fullscreen` for the best frame rate and smoothness.
+- **No more freezes when the window is moved or resized, or the display changes.** The game waited without a limit for Direct3D to
+  report that the device was usable again; while the device stayed lost (a display change, an overlay or another program taking
+  the screen) that wait never ended inside the window procedure and Windows showed "not responding" (we reproduced it with a
+  simulated lost device). The wait is now capped at 3 seconds and the game
+  carries on (the log says how long the device was lost). In `Mode=window` and `Mode=off`, dragging the window's edge used to rebuild
+  the whole renderer for every pixel of movement (about a second each); now it is rebuilt once when you let go
+  (`[Display] SmoothResize=1`). In our test 20 size changes became one rebuild. Moving a window between monitors never froze in our
+  tests; a real mouse drag was not run.
+- **Broken World's menu keeps its 4:3 shape** with the new blurred bars at the sides (`[Display] WideMenusBackdrop=bars`, the
+  default); Dungeon Siege II's menu is widened as before.
+- **Experimental SSAO hardening.** A bar at the fog border seen with SSAO on could not be reproduced, but empty pixels (sky,
+  far plane) no longer count as occluders and the shading fades out into the fog. SSAO is still off by default.
 
 ## Broken World
-- **The official editions' saves are recognised by name.** Heroes made with Steam v2.3, the GOG exe, Broken World, or Broken
-  World with the 2018 repack's Widescreen Fix are accepted in single player, multiplayer and the online vault without editing a
-  setting, and the log names the edition (`[BrokenWorld] AcceptKnownEditions=1`). A hero from unknown game data is still
-  accepted in single player only. `AcceptContentCrcs` is now only for ids you add yourself, so its old default is emptied.
-  Joining a host still needs the same game exe and game data.
+- **About 1.5 times the frame rate, from the copy protection no longer running** (`[BrokenWorld] BindSlots=1`, on by default).
+  Broken World's 2006 copy protection sends about 2,450 of the game's calls through a table it fills in as it goes, and one
+  small, very busy function runs inside its virtual machine. On start-up the plugin now fills in that table in memory and
+  rebuilds that one function from your own Steam `DungeonSiege2.exe` (v2.3, which must be where the plugin finds it); no game
+  code or file is shipped or changed. Measured on a PC where Windows runs its hypervisor, three Broken World campaign spots,
+  uncapped: 292 / 284 / 174 fps at 3840x2160 against 191 / 177 / 130 with v1.3's fix and 35 / 33 / 30 with none; the protection's
+  share of the busiest thread fell from 21-32% to under 1%. The 1920x1080 rates are the same (the main thread, not the graphics
+  card, is the limit). With a frame cap (75 or 120) both versions hold the cap; the gain is spare time per frame. Not measured:
+  a PC without the hypervisor. Steam heroes still import, and a loopback multiplayer game and a 20-minute soak ran clean. If the
+  binding cannot be applied (another exe, no Steam v2.3 exe found), the log says so and v1.3's `FastCpuid` does the job as before.
+- **Fewer Direct3D devices alive at once.** A report of a crash on Continue after a long multiplayer game showed old Direct3D
+  devices piling up (each keeps a lot of the 32-bit game's memory). Our plugins were not the ones keeping them, but they did hold
+  the old device for a moment after the new one existed; that is fixed. The crash itself was not reproduced. For a case where
+  something outside the game (an overlay) keeps the old devices alive, there is an experimental `[Display] ReuseDevice=1`
+  (default 0): one device for the whole session. The log now has one line per device with the thread count and free memory, so a
+  report can show whether devices pile up.
+
+## Fixes
+- **"Alive but dead".** When the last conscious hero fell but a level-up (experience arriving just after the killing blow)
+  stood them up again, the game still showed "Defeat / Respawn" and sent the party back to the start with 25% of its gold
+  gone. Now the pending defeat is cancelled and you play on: no respawn, no gold loss (`[Fixes] LevelUpRevive=1`). Single
+  player only. A real defeat is unchanged. Checked in Dungeon Siege II and Broken World; the multiplayer case is left alone.
+
+## Settings and logs
+- **One log per game start.** All plugins now write one file, `scripts\logs\DS2Revival.log` (`DS2Revival.bw.log` for Broken
+  World), each line tagged with the plugin's name; the last three runs are kept. The old per-plugin logs are removed once.
+- **Quiet by default** (`[Logging] Detail=0`): about 36 lines per session instead of 148, with what helps to find a problem.
+  `Detail=1` adds every patch address and the fine detail; only for bug reports when we ask. Please send `DS2Revival.log`
+  (and `.bw.log`) with a report.
+- **Comments in `DS2Revival.ini` are kept current.** Explanatory comments of an older file are replaced once by the current text
+  when they are text we shipped; your own or edited comments, commented-out settings, your values and your own keys stay. Nothing
+  is rewritten when nothing differs. The `[Settings] Version` line becomes 3.
+
+## If Windows blocks the plugins
+The plugins are not code-signed. On Windows 11 with **Smart App Control** on, a newly released unsigned file can be refused
+until Windows has seen it often enough to trust it. The game then starts without the plugins: no Multiplayer button, no
+`scripts\logs\DS2Revival.log`. The FAQ explains what to check and what the options are.
 
 ## Website
-- The roadmap has a new status, **Can't reproduce**, for player reports we tested in the game and could not make happen:
-  long sessions, the Kalrathian rebellion, the Azunite Archer, unconscious heroes and the Act 1 door. "Alive but dead" is confirmed
-  and has a planned fix (a level-up revive will cancel the defeat); it is not in this version.
+- The FAQ answers the new questions: logs, `Mode=off` and `Mode=window`, the T-pose, the menus and Smart App Control. The
+  roadmap marks "alive but dead" as fixed.
 
-Earlier notes: v1.2.2 (the settings file next to `DungeonSiege2.exe`, logs in `scripts\logs`): {repo_url}/releases/tag/v1.2.2.
-Everything new in v1.2.0 (no DirectPlay install, DS2Graphics, a 720p-sized interface everywhere, photo mode, one settings file,
-Broken World fixes and more): {repo_url}/releases/tag/v1.2.0
+Earlier notes: v1.3.0 (4x MSAA + SMAA by default, the pointer in exclusive fullscreen, a message when game versions differ,
+editions' saves recognised): {repo_url}/releases/tag/v1.3.0. v1.2.2 (the settings file next to `DungeonSiege2.exe`, logs in
+`scripts\logs`): {repo_url}/releases/tag/v1.2.2. Everything new in v1.2.0 (no DirectPlay install, DS2Graphics, a 720p-sized
+interface everywhere, photo mode, one settings file, Broken World fixes and more): {repo_url}/releases/tag/v1.2.0
 
 Roadmap: https://dsii.uk/roadmap. Questions or problems: contact@dsii.uk.

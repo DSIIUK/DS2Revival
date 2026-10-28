@@ -33,7 +33,7 @@ void __cdecl FixPortraitRectBw(int* r) {
     static bool logged = false;
     if (!logged) {
         logged = true;
-        ds2::log().Write("portrait: HUD portrait grab for shell %dx%d on screen %dx%d moved by %d,%d to %d,%d", sw, sh, w, h, dx, dy, r[0], r[1]);
+        ds2::log().Detail("portrait: HUD portrait grab for shell %dx%d on screen %dx%d moved by %d,%d to %d,%d", sw, sh, w, h, dx, dy, r[0], r[1]);
     }
 }
 

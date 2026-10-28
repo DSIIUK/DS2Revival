@@ -137,7 +137,7 @@ void PatchDirectConnectTimeout(const ds2::Ini& ini) {
     DWORD addr = reinterpret_cast<DWORD>(&g_directConnectTimeout);
     std::memcpy(patch + 2, &addr, 4);
     if (ds2::PatchBytes(site, orig, patch, sizeof(patch), "staging: direct-connection timeout"))
-        ds2::log().Write("     direct-connection timeout = %.0f s", g_directConnectTimeout);
+        ds2::log().Detail("     direct-connection timeout = %.0f s", g_directConnectTimeout);
 }
 
 // --- Eight players --------------------------------------------------------------------------
@@ -261,14 +261,14 @@ void __fastcall HookWorldStateChanged(void* self, DWORD, int oldState, int newSt
         BYTE* server = *reinterpret_cast<BYTE**>(g_lobby.serverPtr);
         if (world && (!server || !*server)) {
             reinterpret_cast<void(__fastcall*)(void*, DWORD, int)>(g_lobby.initServer)(world, 0, 1);
-            ds2::log().Write("lobby: created multiplayer server (state %d -> %d)", oldState, newState);
+            ds2::log().Detail("lobby: created multiplayer server (state %d -> %d)", oldState, newState);
         }
     }
     reinterpret_cast<void(__fastcall*)(void*, DWORD, int, int)>(g_lobby.handler)(self, 0, oldState, newState);
     if (g_closeLobby && g_hideLobby && IsLobbyState(oldState) && (newState == kWsMpProviderSelect || newState == kWsMainMenu)) {
         g_hideLobby(nullptr, 0);
         if (g_closePartySelect && g_lobbyObject && *g_lobbyObject) g_closePartySelect(*g_lobbyObject, 0);
-        ds2::log().Write("lobby: closed the lobby screens (state %d -> %d)", oldState, newState);
+        ds2::log().Detail("lobby: closed the lobby screens (state %d -> %d)", oldState, newState);
     }
 }
 
@@ -345,7 +345,7 @@ void* PrimaryAddressOnly(void* hostentPtr) {
 
 void* WINAPI HookGethostbyname(const char* name) {
     if (g_server[0] && IsGameSpyHost(name)) {
-        ds2::log().Write("redirect %s -> %s", name, g_server);
+        ds2::log().Detail("redirect %s -> %s", name, g_server);
         return g_gethostbyname(g_server);
     }
     void* r = g_gethostbyname(name);
@@ -418,7 +418,7 @@ void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe) {
     // DistroId only gates the in-game version check (the news banner, news.cpp): non-zero when news is on.
     g_distroId = static_cast<DWORD>(ini.IntOrAuto("Network", "DistroId", mp::NewsEnabled(ini) ? 1 : 0));
     ds2::vreg::Install(ServeCdKey, true, exe == ds2::Exe::BrokenWorld, "virtual CD key");
-    ds2::log().Write("virtual product key ready (CdKeyHash %llu)", g_cdKeyHash);
+    ds2::log().Detail("virtual product key ready (CdKeyHash %llu)", g_cdKeyHash);
 }
 
 // Patches with fixed Steam v2.3 addresses (not located in other builds yet).
@@ -450,7 +450,7 @@ void ApplyPortable(const ds2::Ini& ini, ds2::Exe exe) {
     if (g_server[0] || g_singleLanAddress) {
         g_gethostbyname = static_cast<gethostbyname_t>(ds2::HookImport(
             "WSOCK32.dll", "#52", reinterpret_cast<void*>(HookGethostbyname), "gethostbyname (GameSpy redirect, LAN address)"));
-        if (g_server[0]) ds2::log().Write("GameSpy hosts redirect to '%s'", g_server);
+        if (g_server[0]) ds2::log().Detail("GameSpy hosts redirect to '%s'", g_server);
     }
     if (ini.Bool("Multiplayer", "SkipFirewallPrompt", true))
         g_fwCoCreateInstance = static_cast<FwCoCreateInstance_t>(ds2::HookImport(
@@ -472,6 +472,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(self);
     ds2::Plugin plugin;
     if (!ds2::StartPlugin(self, "DS2Multiplayer", plugin)) return TRUE;
+    ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
     ApplyPortable(ini, plugin.exe);
     if (plugin.exe == ds2::Exe::Steam23)

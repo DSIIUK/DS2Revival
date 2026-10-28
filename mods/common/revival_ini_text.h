@@ -13,6 +13,7 @@ inline constexpr char kRevivalIniText[] =
     ";   [Graphics]                            DS2Graphics.asi\n"
     ";   [BrokenWorld]                         DS2BrokenWorld.asi\n"
     ";   [ModLoader]                           DS2ModLoader.asi\n"
+    ";   [Logging]                             all of them (the log file)\n"
     "; (The controller plugin, an optional extra, has its own DS2Controller.ini.)\n"
     ";\n"
     "; COMMON MISCONCEPTIONS\n"
@@ -22,18 +23,20 @@ inline constexpr char kRevivalIniText[] =
     ";    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon\n"
     ";    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)\n"
     ";  * Versions 1.2.0 and 1.2.1 kept this file in the \"scripts\" folder. The first start of a newer version moves it here (your\n"
-    ";    values stay). The plugins' log files are in \"scripts\\logs\" (DS2Widescreen.log, ...): send those when you report a problem.\n"
+    ";    values stay). The plugins' log file is \"scripts\\logs\\DS2Revival.log\": send it when you report a problem ([Logging] below).\n"
     ";  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both\n"
     ";    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first\n"
     ";    start) they move the values you had changed in the old files here and rename those to .old.\n"
     ";  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.\n"
-    ";    A new version adds its new settings to this file (with their comments) at the next start and changes nothing else - with\n"
+    ";    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory\n"
+    ";    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with\n"
     ";    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that\n"
     ";    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value\n"
     ";    you set yourself is never changed. Delete the file to get the default one back.\n"
     ";  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes\n"
     ";    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.\n"
-    ";  * HudScale, HudFilter and MenuScale only apply with Mode=borderless. HudScale accepts decimals (1.5, 1.75), not only 1, 2, 3.\n"
+    ";  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts\n"
+    ";    decimals (1.5, 1.75), not only 1, 2, 3.\n"
     ";  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; \"refresh\" = your monitor's refresh rate,\n"
     ";    0 = no limit). It is not vsync, and it does not make the game faster.\n"
     ";  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle\n"
@@ -135,6 +138,10 @@ inline constexpr char kRevivalIniText[] =
     "SkipMinSpecWarning=1\n"
     "; The Gas Powered Games newsletter form at the first single-player start. 1 = skipped.\n"
     "SkipSignUpForm=1\n"
+    "; Single player: when the last conscious hero falls but a level-up (experience arriving after the killing blow) stands them\n"
+    "; up again, the game still showed \"Defeat / Respawn\" and sent the party back to the start. 1 = the hero simply plays on:\n"
+    "; the pending defeat is cancelled (a death that a level-up undoes is not a defeat). A real defeat is unchanged.\n"
+    "LevelUpRevive=1\n"
     "; Give back the animation memory (about 7 MB per region) of objects left behind when you leave a region, so long sessions do\n"
     "; not run out of address space. 1 = on, 0 = off, auto = on for Dungeon Siege II, off for Broken World (not proven there yet).\n"
     "DormantAnimations=auto\n"
@@ -152,6 +159,10 @@ inline constexpr char kRevivalIniText[] =
     "; auto = code page 1252 only when Windows uses UTF-8 for legacy programs; off or 0 = leave everything alone;\n"
     "; a number = force that code page (e.g. 1252, or 1251 for a Cyrillic pack).\n"
     "TextCodepage=auto\n"
+    "; Right after a save or a multiplayer game has loaded, the game draws its first world frame before the first animation update, so for one\n"
+    "; frame everybody stands in the bind pose with the arms spread (on a slow next frame, e.g. shaders compiling for the first time, it stays\n"
+    "; on the screen for a moment). 1 = that first world frame is not shown: the loading screen stays until the next, animated frame.\n"
+    "HideFirstWorldFrame=1\n"
     "\n"
     "\n"
     "; ======================================================================================================================\n"
@@ -165,11 +176,16 @@ inline constexpr char kRevivalIniText[] =
     "; How the game's window is made.\n"
     "; borderless = a frameless window the size of your screen (works with every Steam launch option and the Steam overlay; the\n"
     "; 800x600 / 1024x768 menus are scaled to fit with black bars); window = the game's normal window; off = leave the game's\n"
-    "; video alone (exclusive fullscreen at its own modes).\n"
+    "; video alone: the game does what its own settings (or the Steam launch option: \"For modern setups\" = a small window,\n"
+    "; the original method = exclusive fullscreen) say; fullscreen = the game's own exclusive fullscreen at Resolution (desktop =\n"
+    "; your screen's native size) whatever the launch option says: the best frame rate, the monitor's video mode is switched\n"
+    "; (the menus run at 800x600 / 1024x768, the world at Resolution, like the unmodified game), HudScale and the pointer fix\n"
+    "; work, the Steam overlay and alt-tab are the game's own.\n"
     "Mode=borderless\n"
     "; The game's own exclusive fullscreen (Mode=off, or fullscreen=true on the command line) shows no mouse pointer on Windows 10\n"
     "; and 11. 1 = the pointer is brought back there (two checks of the game that hide it are skipped in memory, in Dungeon Siege II\n"
     "; and in Broken World; a Broken World exe that has those two edits already keeps them). Nothing changes in borderless / window.\n"
+    "; (Mode=fullscreen always applies it.)\n"
     "ExclusiveCursor=1\n"
     "; The size the 3D world is rendered at. desktop = your screen's size; or WIDTHxHEIGHT such as 1280x720 (rendered at that size\n"
     "; and stretched to fit with the aspect ratio kept; a smaller size also makes the interface bigger; a size above your screen is\n"
@@ -181,17 +197,51 @@ inline constexpr char kRevivalIniText[] =
     "; How the 800x600 / 1024x768 menus are enlarged (Mode=borderless only). sharp = whole-number enlargement with hard pixels,\n"
     "; then a smooth shrink to fit; integer = whole multiples only (black border, perfectly sharp); smooth = the old blurry stretch.\n"
     "MenuScale=sharp\n"
-    "; Size of the in-game interface (Mode=borderless only). auto = screen height / 720 (1080p 1.5, 1440p 2, 2160p 3; snapped to\n"
+    "; What fills the side bars around the menus on a wide screen (Mode=borderless only). blur (default) = a dark,\n"
+    "; strongly blurred copy of the menu picture (it moves with the menu); black = black bars; blurlight = a lighter, less dark blur; mirror = the picture\n"
+    "; mirrored outwards, dark.\n"
+    "MenuBars=blur\n"
+    "; The menus on a wide screen (Mode=borderless only). 1 = the 3D scene behind the menus is drawn wider, as the screen is (up to\n"
+    "; WideMenusMaxAspect), and the 4:3 interface stays in the middle of it, instead of a 4:3 picture with side bars (MenuBars). The\n"
+    "; sky's top corners, which the scene does not reach, are filled with the sky's own dark red. 0 = the 4:3 menus with MenuBars.\n"
+    "; Not used with the RTX Remix profile.\n"
+    "WideMenus=1\n"
+    "; The widest the menu picture gets, as width / height: 1.78 = 16:9, about where the menu scene ends. A wider screen gets the\n"
+    "; picture at this shape in the middle and MenuBars beside it. 0 = no limit (the scene shows black beyond its edge).\n"
+    "WideMenusMaxAspect=1.78\n"
+    "; Broken World only (with WideMenus=1): its menu picture is one flat image, so it is continued beside itself from your own copy of\n"
+    "; it. bars (default) = the menus stay 4:3 with MenuBars (the whole menu blurred at the sides, as in 1.3); blur = a darkened blurred\n"
+    "; copy of the picture alone behind the sharp picture; mirror = the picture mirrored outwards; edge = the outer part stretched outwards.\n"
+    "WideMenusBackdrop=bars\n"
+    "; Size of the in-game interface (Mode=borderless and Mode=fullscreen). auto = screen height / 720 (1080p 1.5, 1440p 2, 2160p 3; snapped to\n"
     "; a whole number within 0.05, off below 1.2); 1 = off; or a number from 1 to 4 such as 1.25 or 2. Decimals are fine.\n"
     "HudScale=auto\n"
-    "; Interface scaling filter at fractional scales (Mode=borderless only). sharp = crisp text; smooth = plain bilinear;\n"
+    "; Interface scaling filter at fractional scales (Mode=borderless and Mode=fullscreen). sharp = crisp text; smooth = plain bilinear;\n"
     "; point = nearest.\n"
     "HudFilter=sharp\n"
-    "; After a failed graphics reset (alt-tab, overlay) retry for 10 seconds instead of ending at once. 0 = the game's behaviour.\n"
+    "; The round corner radar (minimap) at the screen's full resolution instead of inside the scaled interface (only with HudScale\n"
+    "; above 1): 1 = its lines stay clean while the camera turns; 0 = drawn with the rest of the interface (the old look, shimmers).\n"
+    "RadarNative=1\n"
+    "; How the native-resolution radar samples its map (RadarNative=1 only). smooth = bilinear (steady, soft lines while the camera turns);\n"
+    "; point = the game's own look (crisp texels, thin lines jump from pixel to pixel when the map rotates).\n"
+    "RadarFilter=smooth\n"
+    "; After a failed graphics reset (alt-tab, overlay) retry for 10 seconds instead of ending at once; and never wait longer than\n"
+    "; 3 seconds for a lost graphics device inside the game's window (the game waited for ever there: \"not responding\" after a\n"
+    "; display change or alt-tab). 0 = the game's behaviour.\n"
     "RetryDeviceReset=1\n"
+    "; Dragging the edge of the game's window (Mode=window, Mode=off in a window): the game rebuilt its whole renderer for every\n"
+    "; mouse position (about a second each, so the game seemed frozen while you drag). 1 = it is rebuilt once, when you let go.\n"
+    "; 0 = the game's behaviour.\n"
+    "SmoothResize=1\n"
     "; Once per frame check that the plugin's Direct3D hooks are still installed. With the native Direct3D 9 driver on AMD cards the\n"
     "; game dropped them a few frames after the start, so the graphics options silently did nothing. 0 only for diagnosing.\n"
     "RevalidateHooks=1\n"
+    "; Experimental. The game creates a new Direct3D device at every menu <-> world change. If something outside the game (a Steam or\n"
+    "; capture overlay) keeps each old device alive, they pile up (about 15 driver threads and a lot of memory each, see the thread count\n"
+    "; in the log lines \"d3dhub: device created\") until the game runs out of memory. 1 = keep one device for the whole session: the game's\n"
+    "; request for a new one is answered by resetting the same device (the same call a window resize or alt-tab makes), so nothing is left\n"
+    "; behind; if the reset is refused the game's own new device is used. 0 = the game's behaviour.\n"
+    "ReuseDevice=0\n"
     "; Diagnostic: 1 = write cursor-recentring statistics to the log once a second.\n"
     "LogCursor=0\n"
     "\n"
@@ -316,7 +366,12 @@ inline constexpr char kRevivalIniText[] =
     "; Single player only: also list heroes saved with other game data (a mod, a retail install). The log says \"unknown game data,\n"
     "; accepted in single player\". Multiplayer and the vault stay strict for ids not in the table above. 0 = off.\n"
     "AcceptAnySaveSinglePlayer=1\n"
-    "; The frame-rate fix for PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...). 1 = on.\n"
+    "; The frame-rate fix, part 1 (the common Broken World exe): its copy protection's call table is filled in at start-up and its one\n"
+    "; busy protected function is restored from your Steam DungeonSiege2.exe, so the protection code no longer runs while you play.\n"
+    "; Another exe, or no Steam v2.3 exe found: FastCpuid below does the job. 1 = on.\n"
+    "BindSlots=1\n"
+    "; The frame-rate fix, part 2, for PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...): the\n"
+    "; protection's CPU checks are answered from a cache. Not needed when BindSlots worked (the log says so). 1 = on.\n"
     "FastCpuid=1\n"
     "; Undo a repacker's edits of Broken World's mouse handling (cursor recentring). 1 = on.\n"
     "RestoreMouse=1\n"
@@ -345,9 +400,71 @@ inline constexpr char kRevivalIniText[] =
     "GLTF=1\n"
     "\n"
     "\n"
+    "; ======================================================================================================================\n"
+    "; All plugins - the log file\n"
+    "; ======================================================================================================================\n"
+    "\n"
+    "[Logging]\n"
+    "; The plugins write ONE log file per game start, \"scripts\\logs\\DS2Revival.log\" (Broken World started from the Steam game:\n"
+    "; \"DS2Revival.bw.log\"), every line tagged with the plugin's name; the last three runs are kept as DS2Revival.1.log ... .3.log.\n"
+    "; By default it holds what helps to find a problem: versions, settings, what went wrong, one line per feature. 1 = also every\n"
+    "; patch address and the fine detail of what the features do while you play (long; only for bug reports when asked).\n"
+    "Detail=0\n"
+    "\n"
+    "\n"
     "[Settings]\n"
     "; Written by the plugins - do not edit. Which defaults this file has been brought up to. When a version changes the default of a\n"
     "; setting, a value that is still the old default is changed once, then this number is raised so it is never done again (a file\n"
-    "; without this line is from 1.2.x). Values you set yourself are never touched.\n"
-    "Version=2\n";
+    "; without this line is from 1.2.x). Values you set yourself are never touched. (3: the explanatory comments of older files were\n"
+    "; refreshed once; the plugins keep them current at later starts.)\n"
+    "Version=3\n";
+// Hashes of the comment blocks earlier versions shipped (mods/common/ini_comment_history.txt, kept by
+// tools/ini_comment_history.py): the plugins refresh only such blocks in a player's file (settings_file.h RefreshComments).
+inline constexpr unsigned long long kShippedCommentRuns[] = {
+    0x012F73757582E777ULL, 0x0217D0B5CE4F1780ULL, 0x0466B52023EF0273ULL, 0x06CB22ECE63134E6ULL,
+    0x06CCF54106BD9B48ULL, 0x071968A9CF3AC6C2ULL, 0x0C916E047B457058ULL, 0x0D3AEB65921C3F97ULL,
+    0x0F90C586B2806404ULL, 0x104AA70850C10ACCULL, 0x14878C5AD61E1FD2ULL, 0x16A2432CF48A0937ULL,
+    0x16A5BFE777B43A03ULL, 0x16C13792E482AC26ULL, 0x18D108A79CF08BDFULL, 0x19B1CB1E214BDD83ULL,
+    0x1C638E3457743848ULL, 0x1E0EDE8C69644245ULL, 0x2028C93A89919906ULL, 0x21FBC97AEE245261ULL,
+    0x2309674E02F7EC47ULL, 0x241E22FBD4885B72ULL, 0x253FF65918E3A078ULL, 0x26A3AB49878C3227ULL,
+    0x272C3D1D081A93F7ULL, 0x275C6254C15A109BULL, 0x27DE43553A852326ULL, 0x29375DFDCBD23DE5ULL,
+    0x2AFFF2D626CE8067ULL, 0x2B0056B63CE84524ULL, 0x2CEFF45263F68D2AULL, 0x2E38F1A52C490541ULL,
+    0x2E53C709FBB4DD56ULL, 0x2ED66CA566EE1C8DULL, 0x2FDBEBFB0F509834ULL, 0x30E509CF0A060822ULL,
+    0x3113817A4564269BULL, 0x31934870C2C735F9ULL, 0x319FD74071FE22D4ULL, 0x33764B93DCAEC98EULL,
+    0x33DBF9C5BABE5BEEULL, 0x349D5C75D6B6D213ULL, 0x34F9BC089EF8A6F7ULL, 0x35A8CB50B363A658ULL,
+    0x35DE7C528BC6D8CFULL, 0x368A593A21483930ULL, 0x3A31B15C672D4CC8ULL, 0x3B5887E2F07127F7ULL,
+    0x3BE9ED1A16C13147ULL, 0x3C88B8DE92DAE81BULL, 0x3C9AFBB90B02880BULL, 0x3DAD884BF911B825ULL,
+    0x43628AA87D725C10ULL, 0x440D35A0BCF7F28EULL, 0x44C9E2E6EBBEECF3ULL, 0x45214468A304D844ULL,
+    0x45755C71005FD1F5ULL, 0x45EAA86FF582BA7CULL, 0x46E93975A61E10F5ULL, 0x47A9E7042B351100ULL,
+    0x4866F9B25A4ECA5CULL, 0x4867CC5BCDDCA16FULL, 0x4D4062BEF257937EULL, 0x525BF65831E0DA8BULL,
+    0x533058250FBB773BULL, 0x559D623A6B435377ULL, 0x5788DD93486BE9AAULL, 0x57E24FCDE6BEC989ULL,
+    0x586FE9EC6221D9FDULL, 0x590F9E54943F94B1ULL, 0x592DD2704A8C0F80ULL, 0x59D49AE125AC45DBULL,
+    0x5ACE55FAF85214D1ULL, 0x5CF8240534F0FA8EULL, 0x5D85258381EE3F1DULL, 0x5FF0E6702E772A54ULL,
+    0x611549DCA650AF1DULL, 0x616C9272914F233DULL, 0x61727510473D08D0ULL, 0x6186E84D64DB2A90ULL,
+    0x6448C892B4F7BFD2ULL, 0x65302F4885A6DEF4ULL, 0x686B1E88DDB03966ULL, 0x68F1B603917BFF87ULL,
+    0x68F357513888B520ULL, 0x697925413FF1D389ULL, 0x6F1FE14CC0D1BF0FULL, 0x73CBD6C514945BD7ULL,
+    0x77320CC3AE14A19BULL, 0x775A6AE32C1E1D37ULL, 0x77744256F5FBCE41ULL, 0x78AAF6DB5008C11FULL,
+    0x7951A5B8F1E33DE8ULL, 0x79552C2107E5230EULL, 0x795BA7E6938CE5D8ULL, 0x7A6FB33445A65E89ULL,
+    0x7B0D4230B7D7FEEBULL, 0x7D05891B140FA4D4ULL, 0x7EBE0052A0BB93D6ULL, 0x803016F5C025D3ACULL,
+    0x864C11183DC558CEULL, 0x875D5BE3CED759E2ULL, 0x87A78D7133D7CB86ULL, 0x895F912272ACE2C5ULL,
+    0x896271B51E3D0C33ULL, 0x8A4277995688BD6DULL, 0x8B27437DA9A22FE5ULL, 0x9093DD2101D70825ULL,
+    0x90CDCD067919A988ULL, 0x918E51E7FEEA1C2DULL, 0x94309E99AF64A0CEULL, 0x9509916F8920ADB8ULL,
+    0x9544AD2908FF2319ULL, 0x958583354CC1A7B8ULL, 0x9585AE68A38543F4ULL, 0x9741F51445B5AAB3ULL,
+    0x9BEE8CFE5F944C1BULL, 0x9C06F688ED031E08ULL, 0x9ED19B0EAB930FD1ULL, 0x9EE5ED6238E30C7AULL,
+    0x9F0364FC3D041C9DULL, 0xA1036C4249557E11ULL, 0xA1CD7033749CF6BBULL, 0xA1EF014DE2223A73ULL,
+    0xA47278AD26D0EDEBULL, 0xAD7052415431DD71ULL, 0xAD87CC0FDAA5ACD2ULL, 0xAE2CD912D56BF07BULL,
+    0xAF3D1947D3F0CD3FULL, 0xB2860DAEA2B810CAULL, 0xB2FB8B3D65967B6BULL, 0xB33CA2FC344E29D9ULL,
+    0xB573E5E05274D361ULL, 0xB8231A4F9F947718ULL, 0xBCBFCBE86CCCD73EULL, 0xBF1AB3E430A72721ULL,
+    0xC5D97B4CB648D314ULL, 0xC614B9E8D8DC4118ULL, 0xC718598DC7FD50A2ULL, 0xC87B9D6DAD1E5A74ULL,
+    0xC8CBB0C80799CAB7ULL, 0xC9EDDA830DADC0DFULL, 0xCEC2587E1209177BULL, 0xCEEFB8C0FB11E72CULL,
+    0xD4DBFA16E31D2CD5ULL, 0xD711D3EFDEAD9B08ULL, 0xD732D31F761E07B3ULL, 0xD7CAA94B5A49D68CULL,
+    0xDD2A2F54842A3E88ULL, 0xDE551E7E70C8BA55ULL, 0xDE63DB08A7511052ULL, 0xDE825A9A4CD92DD0ULL,
+    0xE059044025FC7557ULL, 0xE0E16E9C5BA30619ULL, 0xE1034DBBA75A5767ULL, 0xE1886A22373007CEULL,
+    0xE1BE907DDE2F1980ULL, 0xE48DB595F52372BCULL, 0xE71109859CA3C567ULL, 0xEA08F7C49EE5FCC3ULL,
+    0xEA45EF5AAFE7B4BEULL, 0xEB9430B0472041C7ULL, 0xED12EBAAA76960CAULL, 0xEFEDFE0A16CB1BEFULL,
+    0xF12E7B67D35F8C15ULL, 0xF36B8969C4A3E102ULL, 0xF5871F60AA262F4FULL, 0xF5A3D6A78806A361ULL,
+    0xF5AC12225DD5F287ULL, 0xF61655BBA7DD02E1ULL, 0xF73B631A4FB22E12ULL, 0xF76883925BFCC8DEULL,
+    0xF8EB6F14E01A51C5ULL, 0xF99347E7B1D77869ULL, 0xFABDFAAA93B1F6FCULL, 0xFAD5984539462F62ULL,
+    0xFB66C1AF46E32A46ULL, 0xFCAE74810177DDC3ULL,
+};
 }  // namespace ds2

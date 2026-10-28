@@ -10,6 +10,7 @@ float4 proj : register(c1);        // P11, P22, P33, P43
 float4 params : register(c2);      // radius (m), intensity, bias (m), fade distance (m)
 float4 blurDir : register(c3);     // xy = one texel step of the blur
 float4 debug : register(c4);       // x: 0 = AO, 1 = depth
+float4 fogFade : register(c5);     // x = view distance where the AO starts to fade out, y = where it is gone (the fog's end / the far plane)
 
 sampler2D depthTex : register(s0);   // INTZ: r = depth 0..1
 sampler2D aoTex : register(s1);
@@ -43,13 +44,15 @@ float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     for (int i = 0; i < 12; ++i) {
         float scale = (i % 3 + 1) / 3.0;                         // three rings
         float2 suv = uv + mul(rot, kDirs[i]) * screenRadius * scale * float2(1, -1);
+        float sd = tex2Dlod(depthTex, float4(suv, 0, 0)).r;
         float3 s = ViewPos(suv) - p;
         float dist = length(s);
         float ao = max(dot(n, s / max(dist, 1e-4)) - params.z, 0) * saturate(1 - dist / params.x);
-        occlusion += ao;
-    }
+        occlusion += sd >= 0.99999 ? 0 : ao;                     // an empty pixel (sky, beyond the far plane) occludes nothing: read as a surface at the
+    }                                                            // far plane it would shade the ground along the horizon in a dark band
     occlusion = saturate(occlusion / 12 * params.y);
-    occlusion *= saturate(1 - p.z / params.w);                   // fade out with distance (fog hides it anyway)
+    occlusion *= saturate(1 - p.z / params.w);                   // fade out with distance
+    occlusion *= saturate((fogFade.y - p.z) / max(fogFade.y - fogFade.x, 1e-3));   // and into the fog: the fog colour stays the fog colour
     return float4(1 - occlusion, ViewZ(d) / 128, 0, 1);         // g: depth for the blur
 }
 

@@ -7,8 +7,9 @@
 // files into it) and later starts add settings it lacks. Without it (folder not writable, test instances) a plugin falls
 // back to the old per-plugin file <its name>.ini in its scripts folder; without either, built-in defaults.
 // If both exist DS2Revival.ini wins and the plugin logs that the old file is ignored.
-// Logs go to scripts\logs (patch.h LogPath): <plugin>.log, <plugin>.bw.log for a plugin run by Broken World from the main
-// scripts folder, <plugin>.<pid>.log in a ds2dev test instance. The scripts folder itself holds only plugins.
+// Logs: one file per game start for all plugins, scripts\logs\DS2Revival.log (DS2Revival.bw.log for the Broken World process run
+// from the main scripts folder, DS2Revival.<pid>.log in a ds2dev test instance or while another game holds the main name); the
+// last three runs are kept as DS2Revival.1.log ... .3.log (patch.h Log::OpenShared). The scripts folder itself holds only plugins.
 // Broken World (its own exe in a "Broken World" subfolder of the game) runs the same plugin files: "Broken World\scripts"
 // holds only DS2Revival.asi (mods/revival_loader), which loads the release plugins from the main game's scripts folder
 // into the Broken World process. Such a plugin reads the main game's settings file (the main game folder's, one file for both
@@ -105,7 +106,7 @@ inline void ChooseSettings(HMODULE self, const char* name, bool shared, const ch
     }
     const char* file = std::strrchr(p.ini, '\\');
     if (!shared || (file && !_stricmp(file + 1, kSharedIni)))
-        log().Write("settings: %s", p.ini);
+        log().Once("settings: %s", p.ini);
     else
         log().Write("settings: %s (the old per-plugin file; %s does not exist)", p.ini, kSharedIni);
     if (ignored[0]) log().Write("settings: %s is ignored because %s exists (it wins)", ignored, kSharedIni);
@@ -117,6 +118,8 @@ inline void ChooseSettings(HMODULE self, const char* name, bool shared, const ch
 // [Plugins] <name>=... in the settings file: 1 = on in both games (the default), 0 = off without deleting the .asi,
 // ds2 = Dungeon Siege II only, bw = Broken World only (Broken World uses the main game's file, so one file covers both).
 inline bool SwitchedOn(const char* name, const Plugin& p) {
+    // [Logging] Detail=1: the per-address and per-event lines too (see patch.h). Off by default; test instances default to on.
+    log().SetDetail(Ini(p.ini).Bool("Logging", "Detail", TestInstanceLog()));
     char v[32];
     Ini(p.ini).String("Plugins", name, "1", v, sizeof(v));
     char* e = v + std::strlen(v);
@@ -139,13 +142,11 @@ inline bool SwitchedOn(const char* name, const Plugin& p) {
 }
 
 inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared = true) {
-    char path[MAX_PATH], ext[32] = ".log";
-    if (GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0))   // test instances (several per PC): one log each
-        sprintf_s(ext, ".%lu.log", GetCurrentProcessId());
-    else if (ExeKind() == Exe::BrokenWorld && !InExeFolder(self))   // run from the main scripts folder by Broken World: keep the Steam game's log
-        strcpy_s(ext, ".bw.log");
-    LogPath(self, ext, path, sizeof(path));   // <scripts>\logs\<name><ext>
-    log().Open(path);
+    char scriptsDir[MAX_PATH];   // the folder of this .asi: its logs folder holds the run's shared log (patch.h Log::OpenShared)
+    GetModuleFileNameA(self, scriptsDir, MAX_PATH);
+    if (char* s = std::strrchr(scriptsDir, '\\')) *s = 0;
+    // Run by Broken World from the main scripts folder: its own file, so the Steam game's last run is not rotated away.
+    log().OpenShared(scriptsDir, name, ExeKind() == Exe::BrokenWorld && !InExeFolder(self));
     p.exe = ExeKind();
     log().Write("%s loaded; exe timestamp %08X (%s)", name, ExeTimestamp(),
                 p.exe == Exe::Steam23 ? "Steam v2.3" : p.exe == Exe::BrokenWorld ? "Broken World" : "unknown");

@@ -22,6 +22,7 @@ void Install(const ds2::Ini& ini);
 }
 namespace post {
 bool Wanted(const ds2::Ini& ini);
+void BeforeCreate();
 void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void AfterReset(IDirect3DDevice9* dev);
@@ -35,6 +36,9 @@ namespace {
 
 bool g_samplers = false, g_post = false;
 
+void BeforeCreate() {
+    if (g_post) gfx::post::BeforeCreate();
+}
 void Created(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) {
     if (g_samplers) gfx::tweaks::DeviceCreated(dev);
     if (g_post) gfx::post::DeviceCreated(dev);
@@ -58,6 +62,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(self);
     ds2::Plugin plugin;
     if (!ds2::StartPlugin(self, "DS2Graphics", plugin)) return TRUE;
+    ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);   // [Graphics]; older files keep the keys in [Display] (read as the fallback)
     char renderer[16];
     ini.String("Graphics", "Renderer", "auto", renderer, sizeof(renderer), "Display");
@@ -78,6 +83,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     ds2::d3dhub::Callbacks cb;
     cb.name = "DS2Graphics";
     cb.priority = ds2::d3dhub::kPrioGraphics;
+    cb.BeforeCreate = BeforeCreate;
     cb.Created = Created;
     cb.BeforeReset = BeforeReset;
     cb.AfterReset = AfterReset;

@@ -25,6 +25,7 @@
 #include "patch.h"
 #include "vtable_hook.h"
 #include <d3d9.h>
+#include <tlhelp32.h>
 #include <cstddef>
 
 namespace ds2::d3dhub {
@@ -58,6 +59,14 @@ struct Callbacks {
     // Around the radar call of the interface pass (one plugin only): returns true when it bound something to undo.
     bool (*BindInterface)(IDirect3DDevice9* dev) = nullptr;
     void (*UnbindInterface)() = nullptr;
+    // Like BindInterface, but also gets the radar object (the call's `this`); preferred over BindInterface when set. A hub of an
+    // older build ignores this member (it copies only the members it knows) and calls BindInterface.
+    bool (*BindRadar)(IDirect3DDevice9* dev, void* radar) = nullptr;
+    // Once per frame at Present, after the Frame callbacks: true = this frame is not presented (the screen keeps what it shows;
+    // every registrant is asked, one "true" is enough). The picture of the frame is simply dropped (the back buffer is
+    // discarded at the next Present), so it must be used rarely and for a bounded number of frames. A hub of an older build
+    // ignores this member (it copies only the members it knows): the frame is presented as before.
+    bool (*SkipPresent)(IDirect3DDevice9* dev) = nullptr;
 };
 
 struct Api {
@@ -66,7 +75,10 @@ struct Api {
     DWORD (*Register)(const Callbacks* cb);
     void (*SetRevalidate)(bool on);
     const char* owner;
+    // Reuse the device instead of replacing it (see HookCreateDevice). Check `size` before calling: an older owner lacks it.
+    void (*SetReuseDevice)(bool on);
 };
+inline bool HasReuse(const Api* api) { return api && api->size >= offsetof(Api, SetReuseDevice) + sizeof(void*) && api->SetReuseDevice; }
 
 namespace impl {
 
@@ -75,6 +87,17 @@ inline Callbacks g_cb[kMax];
 inline int g_n = 0;
 inline bool g_revalidate = true;
 inline IDirect3DDevice9* g_device = nullptr;   // the device the game created last
+// ReuseDevice: the device we keep alive with a reference of our own, and what it was created with.
+inline bool g_reuse = false;
+struct Kept {
+    IDirect3DDevice9* dev = nullptr;
+    IDirect3D9* d3d = nullptr;
+    UINT adapter = 0;
+    D3DDEVTYPE type = D3DDEVTYPE_HAL;
+    HWND focus = nullptr;
+    DWORD flags = 0;
+};
+inline Kept g_kept;
 
 // "push 0 x4; push eax; call [ecx+0x44]" = device->Present(NULL, NULL, NULL, NULL) in the renderer (end of frame and two
 // loading-screen paths). Located by signature (same code in Steam v2.3 at 0x50702e/0x509e1d/0x509e8a and Broken World at
@@ -133,14 +156,96 @@ inline HRESULT WithAdjustedParams(D3DPRESENT_PARAMETERS* pp, Call call, bool* ad
     return call(pp);
 }
 
+// One line per Reset (and the first failures in detail): what the game asked for, how long it took and what came back. A Reset that
+// fails while default-pool resources are alive answers D3DERR_INVALIDCALL; the retry in DS2Widescreen then repeats the frame.
+inline void LogReset(const char* who, const D3DPRESENT_PARAMETERS* pp, HRESULT hr, DWORD ms) {
+    static int n = 0, failed = 0;
+    ++n;
+    if (FAILED(hr)) ++failed;
+    if (SUCCEEDED(hr) && n > 40) return;   // (a long session of working resets is not interesting)
+    if (FAILED(hr) && failed > 12 && failed % 100 != 0) return;
+    ds2::log().Write("d3dhub: %s #%d: %ux%u %s fmt=%d ms=%d -> 0x%08lX%s (%lu ms)", who, n, pp->BackBufferWidth, pp->BackBufferHeight,
+                     pp->Windowed ? "windowed" : "fullscreen", static_cast<int>(pp->BackBufferFormat), static_cast<int>(pp->MultiSampleType),
+                     static_cast<unsigned long>(hr), FAILED(hr) ? " FAILED" : "", static_cast<unsigned long>(ms));
+}
+
 inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
+    DWORD t0 = GetTickCount();
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &adjusted);
+    LogReset("Reset", pp, hr, GetTickCount() - t0);
     if (SUCCEEDED(hr))
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].AfterReset) g_cb[i].AfterReset(dev, pp, adjusted);
+    return hr;
+}
+
+// One line per device the game creates: the process's thread count and free address space. The game is a 32-bit process with 2 GB of
+// address space and replaces its Direct3D device at every menu <-> world change; a device that something keeps alive after the game
+// let go of it (an overlay or capture tool holding a reference) leaves its driver threads and memory behind, so the threads climb by
+// about 15 per device and the free address space shrinks until an allocation fails (docs/handoff/bw-crash-load-after-mp.md). A report
+// whose log shows that climb names the cause without a debugger.
+inline void LogProcessState(const char* what) {
+    static int created = 0;
+    ++created;
+    int threads = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te{sizeof(te)};
+        const DWORD pid = GetCurrentProcessId();
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+            if (te.th32OwnerProcessID == pid) ++threads;
+        CloseHandle(snap);
+    }
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    SIZE_T freeBytes = 0, largest = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    for (auto at = static_cast<const BYTE*>(si.lpMinimumApplicationAddress); at < static_cast<const BYTE*>(si.lpMaximumApplicationAddress);) {
+        if (!VirtualQuery(at, &mbi, sizeof(mbi))) break;
+        if (mbi.State == MEM_FREE) {
+            freeBytes += mbi.RegionSize;
+            if (mbi.RegionSize > largest) largest = mbi.RegionSize;
+        }
+        at = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    ds2::log().Write("d3dhub: %s #%d: %d threads, %u MB free address space (largest block %u MB)", what, created, threads,
+                     static_cast<unsigned>(freeBytes >> 20), static_cast<unsigned>(largest >> 20));
+}
+
+// ReuseDevice: the game replaces its Direct3D device at every menu <-> world change. A device that something outside the game keeps
+// alive after the game let go of it (a Steam overlay or capture tool holding a reference is the suspect in a player's crash report,
+// docs/handoff/bw-crash-load-after-mp.md) is never destroyed: its driver threads and memory stay until the 32-bit game runs out of
+// address space. With ReuseDevice the hub keeps a reference of its own to the device it handed out and, when the game asks for the
+// next one with the same adapter, device type, focus window and behaviour flags, resets that device to the new parameters (the
+// plugins' resources are released first, exactly as for a Reset) and hands it out again instead of creating another: one device for
+// the whole session, whoever else holds it. Anything that goes wrong (the Reset is refused, other parameters) falls back to the
+// game's own CreateDevice, which is what happens without the setting.
+inline void DropKept() {
+    if (!g_kept.dev) return;
+    IDirect3DDevice9* d = g_kept.dev;
+    g_kept = Kept();
+    d->Release();
+}
+
+inline HRESULT ReuseKept(D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+    IDirect3DDevice9* dev = g_kept.dev;
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
+    bool adjusted = false;
+    HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &adjusted);
+    if (FAILED(hr)) {
+        ds2::log().Write("d3dhub: ReuseDevice: Reset refused (0x%08lX), the game creates a new device", static_cast<unsigned long>(hr));
+        return hr;
+    }
+    dev->AddRef();   // the game's reference
+    *out = dev;
+    g_device = dev;
+    g_resetHook.Install(dev);
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].Created) g_cb[i].Created(dev, pp, adjusted);
     return hr;
 }
 
@@ -148,15 +253,37 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
                                                   D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeCreate) g_cb[i].BeforeCreate();
+    if (g_reuse && g_kept.dev) {
+        if (g_kept.d3d == d3d && g_kept.adapter == adapter && g_kept.type == type && g_kept.focus == focus && g_kept.flags == flags && out &&
+            SUCCEEDED(ReuseKept(pp, out))) {
+            LogProcessState("device reused");
+            return D3D_OK;
+        }
+        DropKept();   // not reusable: let it go before the game's next device exists
+    }
     bool adjusted = false;
     HRESULT hr = WithAdjustedParams(
         pp, [&](D3DPRESENT_PARAMETERS* p) { return g_createDeviceHook.Original<CreateDevice_t>(d3d)(d3d, adapter, type, focus, flags, p, out); },
         &adjusted);
     if (SUCCEEDED(hr) && out && *out) {
         g_device = *out;
+        if (g_reuse) {
+            g_kept = {*out, d3d, adapter, type, focus, flags};
+            (*out)->AddRef();
+        }
         g_resetHook.Install(*out);
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Created) g_cb[i].Created(*out, pp, adjusted);
+        LogProcessState("device created");
+    } else if (FAILED(hr)) {
+        // D3DERR_DEVICELOST at CreateDevice = another program holds the display in exclusive fullscreen (or the desktop is locked / a mode switch is
+        // running); the game retries a few dozen times and then ends with "Video initialization failure ... Could not restore renderer".
+        static int failed = 0;
+        ++failed;
+        if (failed <= 3 || failed % 20 == 0)
+            ds2::log().Write("d3dhub: CreateDevice #%d failed: 0x%08lX%s (%ux%u %s)", failed, static_cast<unsigned long>(hr),
+                             hr == static_cast<HRESULT>(0x88760868) ? " D3DERR_DEVICELOST - another program holds the display exclusively (or a display mode change is running)" : "",
+                             pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0, pp && pp->Windowed ? "windowed" : "fullscreen");
     }
     return hr;
 }
@@ -171,6 +298,8 @@ inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
 // back: the native Direct3D 9 on current AMD drivers swaps the device's method table for a heap copy a few frames after
 // creation (seen with ds2dev on an RX 7900 XTX), which silently switches off every table hook installed at creation. A table
 // that is hooked already is a lookup.
+inline HRESULT __stdcall SkippedPresent(void*, const RECT*, const RECT*, HWND, const void*) { return D3D_OK; }
+
 inline HRESULT __stdcall HubPresent(void* device) {
     auto dev = static_cast<IDirect3DDevice9*>(device);
     auto present = reinterpret_cast<PresentFn>((*static_cast<void***>(device))[17]);
@@ -179,6 +308,13 @@ inline HRESULT __stdcall HubPresent(void* device) {
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Frame) g_cb[i].Frame(dev);
     }
+    bool skip = false;
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].SkipPresent && g_cb[i].SkipPresent(dev)) skip = true;
+    // A skipped frame still goes through the Present callbacks (DS2Widescreen composes the interface layer before the Present and
+    // puts the game's picture back after it: leaving them out lets their per-frame state run out of step and the next frame is
+    // drawn wrong); only the device's own Present is replaced by a call that does nothing and succeeds, as a working one does.
+    if (skip) present = SkippedPresent;
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].Present) return g_cb[i].Present(dev, present);
     return present(device, nullptr, nullptr, nullptr, nullptr);
@@ -192,13 +328,13 @@ inline void __fastcall HookRadar(void* self, void* edx) {
         std::string order;
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].WorldFinished) order += std::string(order.empty() ? "" : " -> ") + g_cb[i].name + " (" + std::to_string(g_cb[i].priority) + ")";
-        ds2::log().Write("d3dhub: first world-finished point, order: %s", order.c_str());
+        ds2::log().Detail("d3dhub: first world-finished point, order: %s", order.c_str());
     }
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].WorldFinished) g_cb[i].WorldFinished(dev);
     int bound = -1;
     for (int i = 0; i < g_n && bound < 0; ++i)
-        if (g_cb[i].BindInterface && g_cb[i].BindInterface(dev)) bound = i;
+        if (g_cb[i].BindRadar ? g_cb[i].BindRadar(dev, self) : (g_cb[i].BindInterface && g_cb[i].BindInterface(dev))) bound = i;
     g_radar(self, edx);
     if (bound >= 0 && g_cb[bound].UnbindInterface) g_cb[bound].UnbindInterface();
 }
@@ -254,20 +390,21 @@ inline DWORD Register(const Callbacks* cb) {
     g_cb[at] = c;
     bool needWorld = c.WorldFinished || c.BindInterface;
     bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || needWorld;
-    bool needPresent = c.Frame || c.Present;
+    bool needPresent = c.Frame || c.Present || c.SkipPresent;
     DWORD have = 0;
     if (needDevice && InstallDevice()) have |= kHaveDevice;
     if (needPresent && InstallPresent()) have |= kHavePresent;
     if (needWorld && InstallWorld()) have |= kHaveWorld;
-    ds2::log().Write("d3dhub: %s registered (priority %d; device %d, present %d, world %d)", c.name, c.priority,
+    ds2::log().Detail("d3dhub: %s registered (priority %d; device %d, present %d, world %d)", c.name, c.priority,
                      needDevice ? (have & kHaveDevice ? 1 : -1) : 0, needPresent ? (have & kHavePresent ? 1 : -1) : 0,
                      needWorld ? (have & kHaveWorld ? 1 : -1) : 0);
     return have;
 }
 
 inline void SetRevalidate(bool on) { g_revalidate = on; }
+inline void SetReuseDevice(bool on) { g_reuse = on; }
 
-inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr};
+inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice};
 
 }  // namespace impl
 
@@ -298,7 +435,7 @@ inline const Api* Connect(const char* who) {
                          api && api->owner ? api->owner : "another plugin", api ? api->version : 0, kApiVersion);
         return nullptr;
     }
-    ds2::log().Write(owner ? "d3dhub: %s owns the Direct3D hooks" : "d3dhub: %s uses the Direct3D hooks of %s", who, api->owner);
+    ds2::log().Detail(owner ? "d3dhub: %s owns the Direct3D hooks" : "d3dhub: %s uses the Direct3D hooks of %s", who, api->owner);
     return api;
 }
 

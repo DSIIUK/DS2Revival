@@ -208,7 +208,7 @@ void EnterFree() {
     g_atEdge = false;
     QueryPerformanceCounter(&g_freeT);
     g_free = true;
-    ds2::log().Write("photo: free camera on at %.2f %.2f %.2f (node space of the camera), yaw %.0f pitch %.0f deg, held within %.1f m of the party", p[0], p[1], p[2],
+    ds2::log().Detail("photo: free camera on at %.2f %.2f %.2f (node space of the camera), yaw %.0f pitch %.0f deg, held within %.1f m of the party", p[0], p[1], p[2],
                      g_yaw / kDeg, g_pitch / kDeg, FreeRadius());
 }
 
@@ -217,7 +217,7 @@ void LeaveFree() {
     g_free = false;
     g_look = false;
     const float* p = reinterpret_cast<const float*>(g_sp[0]);
-    ds2::log().Write("photo: free camera off (it was at %.2f %.2f %.2f); the party camera comes back", p[0], p[1], p[2]);
+    ds2::log().Detail("photo: free camera off (it was at %.2f %.2f %.2f); the party camera comes back", p[0], p[1], p[2]);
 }
 
 // The main camera, before each engine update while the free camera is on.
@@ -260,7 +260,7 @@ void FreeStep(void* cam) {
         }
         if (p[1] > h[1] + r) p[1] = h[1] + r, edge = true;
         if (p[1] < h[1] - 6.0f) p[1] = h[1] - 6.0f, edge = true;
-        if (edge && !g_atEdge) ds2::log().Write("photo: free camera at the edge of the loaded area (%.1f m from the party): it stops here", d > r ? r : d);
+        if (edge && !g_atEdge) ds2::log().Detail("photo: free camera at the edge of the loaded area (%.1f m from the party): it stops here", d > r ? r : d);
         g_atEdge = edge;
     }
     t[0] = p[0] + sy * cp * 10.0f;
@@ -275,10 +275,10 @@ void LogCamera(const char* when) {
     if (!g_cam || !Readable(g_cam, 0x1f0)) return;
     const float* f = static_cast<const float*>(g_cam);
     const float* u = g_uiCam && Readable(g_uiCam, 0x200) ? static_cast<const float*>(g_uiCam) : nullptr;
-    ds2::log().Write("photo: camera %s: position %.2f %.2f %.2f, target %.2f %.2f %.2f, distance field %.2f, limits %.0f..%.0f %.1f..%.1f%s", when,
+    ds2::log().Detail("photo: camera %s: position %.2f %.2f %.2f, target %.2f %.2f %.2f, distance field %.2f, limits %.0f..%.0f %.1f..%.1f%s", when,
                      f[0x178 / 4], f[0x17C / 4], f[0x180 / 4], f[0x184 / 4], f[0x188 / 4], f[0x18C / 4], f[0x19C / 4], f[g_limitsOff / 4 + 1],
                      f[g_limitsOff / 4], f[g_limitsOff / 4 + 2], f[g_limitsOff / 4 + 3], u ? "" : " (no UI camera)");
-    if (u) ds2::log().Write("photo: UICamera %s: orientation %.3f %.3f %.3f %.3f, +1f0 %.2f", when, u[0x60 / 4], u[0x64 / 4], u[0x68 / 4], u[0x6C / 4], u[0x1F0 / 4]);
+    if (u) ds2::log().Detail("photo: UICamera %s: orientation %.3f %.3f %.3f %.3f, +1f0 %.2f", when, u[0x60 / 4], u[0x64 / 4], u[0x68 / 4], u[0x6C / 4], u[0x1F0 / 4]);
 }
 
 void Enter() {
@@ -466,7 +466,7 @@ void HookWindow() {
     g_orig = reinterpret_cast<WNDPROC>(SetWindowLongA(h, GWL_WNDPROC, reinterpret_cast<LONG>(PhotoProc)));
     if (g_orig) {
         g_wnd = h;
-        ds2::log().Write("photo: keys hooked on window %p", static_cast<void*>(h));
+        ds2::log().Detail("photo: keys hooked on window %p", static_cast<void*>(h));
     }
 }
 
@@ -649,7 +649,7 @@ void Install(const ds2::Ini& ini) {
         g_outlineQuad = reinterpret_cast<OutlineQuad_t>(target);
         if (!ds2::RedirectCall(site, target, reinterpret_cast<DWORD>(&HookOutlineQuad), "photo: hover outline quad (hidden in the picture)")) g_outlineQuad = nullptr;
     }
-    ds2::log().Write("photo: selection rings %s (UIGame +%lX), hover outline %s; HideSelection=%d", o_ringOff ? "found" : "NOT found", o_ringOff, g_outlineQuad ? "found" : "NOT found",
+    ds2::log().Detail("photo: selection rings %s (UIGame +%lX), hover outline %s; HideSelection=%d", o_ringOff ? "found" : "NOT found", o_ringOff, g_outlineQuad ? "found" : "NOT found",
                      g_hideSelection ? 1 : 0);
     // The interface pass (hud.cpp finds it the same way): "mov ecx,[esi+0x4c]" is the radar, "cmp byte [esi+disp32],0" the
     // multiplayer names switch.
@@ -660,7 +660,7 @@ void Install(const ds2::Ini& ini) {
         for (int i = 0x20; i < 0x60 && !o_labels; ++i)
             if (p[i] == 0x80 && p[i + 1] == 0xBE && p[i + 4] == 0 && p[i + 5] == 0 && p[i + 6] == 0) o_labels = *reinterpret_cast<const DWORD*>(p + i + 2);
     }
-    ds2::log().Write("photo: key %d (capture %d), UIShell flag +%lX, UIGame radar +%lX, names +%lX; max zoom x%.1f, pitch %.0f..%.0f", g_keyToggle,
+    ds2::log().Detail("photo: key %d (capture %d), UIShell flag +%lX, UIGame radar +%lX, names +%lX; max zoom x%.1f, pitch %.0f..%.0f", g_keyToggle,
                      g_keyCapture, o_shellVisible, o_radar, o_labels, g_zoom, g_minPitch, g_maxPitch);
     if (!o_shellVisible) {
         ds2::log().Write("SKIP photo: UIShell::SetVisible not as expected - photo mode off");
@@ -703,7 +703,7 @@ void Fov(float gameFov, float aspect, float* out) {
         g_fovV = 2.0f * std::atan(std::tan(gameFov * 0.5f) / aspect) / kDeg;
         g_fovInit = true;
         g_fovT = now;
-        ds2::log().Write("photo: field of view starts at %.1f deg vertical (%.1f horizontal, aspect %.3f)", g_fovV, gameFov / kDeg, aspect);
+        ds2::log().Detail("photo: field of view starts at %.1f deg vertical (%.1f horizontal, aspect %.3f)", g_fovV, gameFov / kDeg, aspect);
     }
     float dt = static_cast<float>(now.QuadPart - g_fovT.QuadPart) / static_cast<float>(freq.QuadPart);
     if (dt > 0.001f) {   // the camera update runs several times per frame
@@ -715,7 +715,7 @@ void Fov(float gameFov, float aspect, float* out) {
         if (g_fovV < g_fovMin) g_fovV = g_fovMin;
         if (g_fovV > g_fovMax) g_fovV = g_fovMax;
         if (std::fabs(g_fovV - old) > 1e-4f && (static_cast<int>(old / 10.0f) != static_cast<int>(g_fovV / 10.0f)))
-            ds2::log().Write("photo: field of view %.0f deg vertical", g_fovV);
+            ds2::log().Detail("photo: field of view %.0f deg vertical", g_fovV);
     }
     float h = 2.0f * std::atan(std::tan(g_fovV * kDeg * 0.5f) * aspect);
     *out = h > 170.0f * kDeg ? 170.0f * kDeg : h;

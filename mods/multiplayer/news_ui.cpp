@@ -66,7 +66,7 @@ char g_banner[512] = "$MSG$DS2 Revival news";   // what the banner's text operan
 
 bool Harness() { return GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0) != 0; }   // a private test instance
 
-void Log(const char* what, const char* detail) { ds2::log().Write("news: %s%s%s", what, detail[0] ? ": " : "", detail); }
+void Log(const char* what, const char* detail) { ds2::log().Detail("news: %s%s%s", what, detail[0] ? ": " : "", detail); }
 
 std::string BaseUrl() {
     char b[320];

@@ -18,6 +18,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(self);
     ds2::Plugin plugin;
     if (!ds2::StartPlugin(self, "DS2Widescreen", plugin)) return TRUE;
+    ds2::SummaryAtExit summary;
     widescreen::photo::Install(ds2::Ini(plugin.ini));   // first: display and camera hook what it needs
     widescreen::InstallDisplay(ds2::Ini(plugin.ini));
     widescreen::InstallCamera(ds2::Ini(plugin.ini));

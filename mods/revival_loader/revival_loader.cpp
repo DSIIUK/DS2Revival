@@ -95,17 +95,15 @@ void LoadFromMainGame() {
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
-    // The log goes to the main game's scripts\logs\DS2Revival.log when this runs in the Steam game's Broken World folder, else (a
-    // Broken World folder on its own) to its own scripts folder.
-    char path[MAX_PATH], own[MAX_PATH], mainScripts[MAX_PATH], ext[32] = ".log";
-    if (GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0))   // test instances: one log each (as plugin.h)
-        sprintf_s(ext, ".%lu.log", GetCurrentProcessId());
+    // The log is the run's shared one (patch.h Log::OpenShared): the main game's scripts\logs\DS2Revival.bw.log when this runs in the
+    // Steam game's Broken World folder (the plugins it loads write the same file), else (a Broken World folder on its own) its own
+    // scripts folder.
+    char own[MAX_PATH], mainScripts[MAX_PATH];
     GetModuleFileNameA(self, own, MAX_PATH);
     if (char* s = std::strrchr(own, '\\')) *s = 0;
     const bool inMainGame = MainScripts(mainScripts, sizeof(mainScripts));
     ds2::RetireOldLogs(own);   // the loader's own old log (the main game's folder is cleaned by its plugins)
-    ds2::LogPathIn(inMainGame ? mainScripts : own, "DS2Revival", ext, path, sizeof(path));
-    ds2::log().Open(path);
+    ds2::log().OpenShared(inMainGame ? mainScripts : own, "DS2Revival", ds2::ExeKind() == ds2::Exe::BrokenWorld && inMainGame);
     ds2::Exe exe = ds2::ExeKind();
     ds2::log().Write("DS2Revival loaded; exe timestamp %08X (%s)", ds2::ExeTimestamp(),
                      exe == ds2::Exe::Steam23 ? "Steam v2.3" : exe == ds2::Exe::BrokenWorld ? "Broken World" : "unknown");

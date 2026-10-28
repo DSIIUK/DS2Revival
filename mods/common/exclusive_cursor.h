@@ -31,6 +31,7 @@ inline const char* ArgValue(const char* cmd, const char* key) {
 
 // Does the game run (or may it run) in its own exclusive fullscreen? mode = the [Display] Mode text.
 inline bool ExclusiveMode(const char* mode, const char* cmd) {
+    if (_stricmp(mode, "fullscreen") == 0) return true;   // Mode=fullscreen puts fullscreen=true on the command line itself
     const char* fs = ArgValue(cmd, "fullscreen=");
     if (fs) {   // the command line wins over the config; anything but false / 0 / no turns fullscreen on
         bool off = !_strnicmp(fs, "false", 5) || !_strnicmp(fs, "no", 2) || *fs == '0';
@@ -39,8 +40,20 @@ inline bool ExclusiveMode(const char* mode, const char* cmd) {
     return _stricmp(mode, "off") == 0;
 }
 
+// Wine / Proton (ntdll exports wine_get_version): there the pointer regression above does not exist - the game's own handling
+// (hide the system pointer, draw the Direct3D device cursor) is what Wine users always ran, and skipping the ShowCursor(FALSE)
+// calls only leaves the desktop's pointer on screen on top of the game's (a Linux/KDE report with Mode=off: "the KDE cursor shows
+// on top of the game's"; that exe also carried the two edits by hand, which Broken World's RestoreMouse now reverts under Wine).
+inline bool UnderWine() {
+    static const bool wine = [] {
+        HMODULE nt = GetModuleHandleA("ntdll.dll");
+        return nt && GetProcAddress(nt, "wine_get_version") != nullptr;
+    }();
+    return wine;
+}
+
 // Does the exclusive-fullscreen pointer fix apply in this run? (wanted = [Display] ExclusiveCursor)
-inline bool Applies(bool wanted, const char* mode, const char* cmd) { return wanted && ExclusiveMode(mode, cmd); }
+inline bool Applies(bool wanted, const char* mode, const char* cmd) { return wanted && !UnderWine() && ExclusiveMode(mode, cmd); }
 
 namespace detail {
 
@@ -83,7 +96,7 @@ inline State ApplySite(const Site& s, DWORD showCursorSlot) {
         return State::Refused;
     }
     if (b(jcc) == 0xEB) {
-        ds2::log().Write("OK   %s @%08lX is already skipped (edited exe)", s.what, jcc);
+        ds2::log().Detail("OK   %s @%08lX is already skipped (edited exe)", s.what, jcc);
         return State::AlreadyDone;
     }
     const BYTE expect[2] = {s.opcode, rel}, patch[2] = {0xEB, rel};

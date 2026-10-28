@@ -36,6 +36,10 @@
 #include <cstdlib>
 #include <cstring>
 
+namespace widescreen {
+bool WideMenusOn();   // display.cpp: [Display] WideMenus (spike)
+}
+
 namespace widescreen::photo {   // photo.cpp: wider limits and its own field of view while photo mode is on
 bool Wanted();
 void NoZoom();
@@ -111,6 +115,7 @@ using FarClip_t = DWORD(__fastcall*)(void* rapi, void* edx, const float* farDist
 FogNearFar_t g_fogNearFar;
 FarClip_t g_farClip;
 void* g_rapi = nullptr;
+constexpr DWORD kRapiFov = 0xE4C;        // the renderer's stored projection FOV (WideMenus: the hero view reads it)
 constexpr DWORD kRapiFarClip = 0x109C;   // the renderer's far clip (written by SetFarClip; part of its signature)
 float g_extra = 0;      // metres the camera is beyond the game's max distance (far clip)
 float g_fogShift = 0;   // metres the max distance was raised by (fog: undoes the mood's camera offset)
@@ -179,8 +184,8 @@ void LogChange(CamState& st, int i, const char* fmt, float base, float now, unsi
     if (l.count > kMaxLogged) return;
     if (std::fabs(l.base - base) > 1e-3f || std::fabs(l.now - now) > 1e-3f) {
         l.base = base, l.now = now;
-        if (l.count++ < kMaxLogged) ds2::log().Write(fmt, base, now, w, h);
-        else ds2::log().Write("camera: camera %p changes too often - further changes of this value are not logged", st.cam);
+        if (l.count++ < kMaxLogged) ds2::log().Detail(fmt, base, now, w, h);
+        else ds2::log().Detail("camera: camera %p changes too often - further changes of this value are not logged", st.cam);
     }
 }
 
@@ -191,7 +196,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     CamState& st = StateOf(cam);
     if (!st.logged) {   // which cameras the game runs through this update (the world's and the interface's 3D views)
         st.logged = true;
-        ds2::log().Write("camera: update hook sees camera %p, viewport %ux%u (%.2f x %.2f of the screen)", cam, w, h, g_viewportNW(cam, nullptr), g_viewportNH(cam, nullptr));
+        ds2::log().Detail("camera: update hook sees camera %p, viewport %ux%u (%.2f x %.2f of the screen)", cam, w, h, g_viewportNW(cam, nullptr), g_viewportNH(cam, nullptr));
     }
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
@@ -247,7 +252,26 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
             }
         }
     }
-    return g_update(cam, edx);
+    DWORD r = g_update(cam, edx);
+    // WideMenus: the front end's own 3D code reads the camera's FOV field again after the update (the hero view fits the character
+    // to it: with the widened value he was 0.56 times too small at 1433x600), while the projection and culling the update just built
+    // keep the widened view. So the field gets the game's value back at once; the next update widens it again.
+    if (full && widescreen::WideMenusOn() && g_fovMode) {
+        float& f = F(cam, o_fov);
+        if (st.fov.valid && f == st.fov.written) {
+            f = st.fov.base;
+            // The renderer remembers the projection's FOV (Rapi +0xE4C, stored by the update's SetProjection: the same offset in the Steam
+            // exe, 0x501128, and in Broken World, whose SetProjection has the identical "mov [esi+0xe4c], eax"); the interface's 3D views
+            // (the front end's hero) save it and draw with it. The renderer is the one SetFarClip was called on (g_rapi, no exe-specific
+            // address), and the field is only changed while it still holds exactly the value the update wrote.
+            auto rapi = static_cast<BYTE*>(g_rapi);
+            if (rapi && !IsBadWritePtr(rapi + kRapiFov, 4)) {
+                float& rf = *reinterpret_cast<float*>(rapi + kRapiFov);
+                if (rf == st.fov.written) rf = st.fov.base;
+            }
+        }
+    }
+    return r;
 }
 
 // "fld dword [ecx+disp32]; ret" (D9 81) or "lea eax,[ecx+disp32]; ret" (8D 81) at an exported getter.
@@ -313,7 +337,7 @@ void InstallCamera(const ds2::Ini& ini) {
         ds2::log().Write("SKIP camera: SiegeCamera getters not as expected - camera options off");
         return;
     }
-    ds2::log().Write("camera: SiegeCamera fov +%lX, pitch +%lX..+%lX, max distance +%lX, position +%lX, target +%lX",
+    ds2::log().Detail("camera: SiegeCamera fov +%lX, pitch +%lX..+%lX, max distance +%lX, position +%lX, target +%lX",
                      o_fov, o_minAz, o_maxAz, o_maxDist, o_camPos, o_targetPos);
     // UICamera::MouseDeltaZ: "fsqrt; fst [ebp-4]; fmul dword [esi+disp32]" = distance x zoom_delta_percentage.
     if (g_zoomStep > 0) {
