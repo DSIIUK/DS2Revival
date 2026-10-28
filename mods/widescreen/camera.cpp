@@ -179,8 +179,8 @@ void LogChange(CamState& st, int i, const char* fmt, float base, float now, unsi
     if (l.count > kMaxLogged) return;
     if (std::fabs(l.base - base) > 1e-3f || std::fabs(l.now - now) > 1e-3f) {
         l.base = base, l.now = now;
-        if (l.count++ < kMaxLogged) ds2::log().Write(fmt, base, now, w, h);
-        else ds2::log().Write("camera: camera %p changes too often - further changes of this value are not logged", st.cam);
+        if (l.count++ < kMaxLogged) ds2::log().Detail(fmt, base, now, w, h);
+        else ds2::log().Detail("camera: camera %p changes too often - further changes of this value are not logged", st.cam);
     }
 }
 
@@ -191,7 +191,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     CamState& st = StateOf(cam);
     if (!st.logged) {   // which cameras the game runs through this update (the world's and the interface's 3D views)
         st.logged = true;
-        ds2::log().Write("camera: update hook sees camera %p, viewport %ux%u (%.2f x %.2f of the screen)", cam, w, h, g_viewportNW(cam, nullptr), g_viewportNH(cam, nullptr));
+        ds2::log().Detail("camera: update hook sees camera %p, viewport %ux%u (%.2f x %.2f of the screen)", cam, w, h, g_viewportNW(cam, nullptr), g_viewportNH(cam, nullptr));
     }
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
@@ -313,7 +313,7 @@ void InstallCamera(const ds2::Ini& ini) {
         ds2::log().Write("SKIP camera: SiegeCamera getters not as expected - camera options off");
         return;
     }
-    ds2::log().Write("camera: SiegeCamera fov +%lX, pitch +%lX..+%lX, max distance +%lX, position +%lX, target +%lX",
+    ds2::log().Detail("camera: SiegeCamera fov +%lX, pitch +%lX..+%lX, max distance +%lX, position +%lX, target +%lX",
                      o_fov, o_minAz, o_maxAz, o_maxDist, o_camPos, o_targetPos);
     // UICamera::MouseDeltaZ: "fsqrt; fst [ebp-4]; fmul dword [esi+disp32]" = distance x zoom_delta_percentage.
     if (g_zoomStep > 0) {

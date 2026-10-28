@@ -734,7 +734,7 @@ void LogMods() {
         auto it = owner.find(path);
         if (it != owner.end()) {
             ++overrides;
-            if (lines++ < 300) ds2::log().Write("    overrides %s from %s", path.c_str(), it->second.c_str());
+            if (lines++ < 300) ds2::log().Detail("    overrides %s from %s", path.c_str(), it->second.c_str());
         }
         owner[path] = who;
     };
@@ -753,7 +753,7 @@ void LogMods() {
                 ds2::log().Write("  tank %s: not a readable DSg2Tank archive - it will be skipped", U8(f.cFileName).c_str());
                 continue;
             }
-            ds2::log().Write("  tank %s: %u files, header priority 0x%X", U8(f.cFileName).c_str(), static_cast<unsigned>(files.size()), prio);
+            ds2::log().Detail("  tank %s: %u files, header priority 0x%X", U8(f.cFileName).c_str(), static_cast<unsigned>(files.size()), prio);
             std::string who = U8(m.name) + " (" + U8(f.cFileName) + ")";
             for (const auto& p : files) note(p, who);
             if (m.protect && !g_bwFiles.empty()) {   // tanks are loaded whole: say what they replace of Broken World's
@@ -774,7 +774,7 @@ void LogMods() {
             std::string who = U8(m.name) + " (loose)";
             for (const auto& r : loose) {
                 std::string p = ResPath(r);
-                if (lines++ < 300) ds2::log().Write("    %s", p.c_str());
+                if (lines++ < 300) ds2::log().Detail("    %s", p.c_str());
                 note(p, who);
             }
         }
@@ -839,7 +839,7 @@ bool __fastcall HookTankOpen(void* tank, void* edx, const char* path, int report
     }
     bool ok = g_tankOpen(tank, edx, path, report, verify);
     if (mod >= 0) {
-        ds2::log().Write("opened %s (%s): %s", path, U8(g_mods[mod].name).c_str(), ok ? "ok" : "FAILED");
+        ds2::log().Detail("opened %s (%s): %s", path, U8(g_mods[mod].name).c_str(), ok ? "ok" : "FAILED");
         if (ok) {
             g_tankMod[tank] = mod;
             return ok;
@@ -862,7 +862,7 @@ void AddLooseFolders(void* master, void* edx) {
             return;
         }
         g_addFileMgr(master, edx, mgr, 0, prio, nullptr);
-        ds2::log().Write("mounted %s of %s (priority 0x%08X)", what, U8(m.name).c_str(), prio);
+        ds2::log().Detail("mounted %s of %s (priority 0x%08X)", what, U8(m.name).c_str(), prio);
     };
     for (size_t i = 0; i < g_mods.size(); ++i) {
         const Mod& m = g_mods[i];
@@ -879,7 +879,7 @@ DWORD __fastcall HookAddFileMgr(void* master, void* edx, void* mgr, int owned, i
     if (it != g_tankMod.end() && !prefix) {
         int header = 0x3fffffff - priority;
         int mine = ModTankPriority(it->second, header);
-        ds2::log().Write("mounted a tank of %s: header priority 0x%X -> 0x%08X (game tanks 0x3FFFxxxx)",
+        ds2::log().Detail("mounted a tank of %s: header priority 0x%X -> 0x%08X (game tanks 0x3FFFxxxx)",
                          U8(g_mods[it->second].name).c_str(), header, mine);
         priority = mine;
     }
@@ -953,6 +953,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(self);
     ds2::Plugin plugin;
     if (!ds2::StartPlugin(self, "DS2ModLoader", plugin)) return TRUE;
+    ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
     if (!ini.Bool("ModLoader", "Enabled", true)) {
         ds2::log().Write("[ModLoader] Enabled=0 - off");

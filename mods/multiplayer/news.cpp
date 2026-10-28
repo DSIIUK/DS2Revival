@@ -73,7 +73,7 @@ Kind KindOf(HINTERNET h) {
 
 HINTERNET WINAPI HookConnect(HINTERNET session, LPCWSTR server, INTERNET_PORT port, DWORD reserved) {
     Kind kind = HostKind(server);
-    if (kind) ds2::log().Write("news: %ls:%u -> %ls:%u%s", server, port, g_host, g_port, g_secure ? " (https)" : "");
+    if (kind) ds2::log().Detail("news: %ls:%u -> %ls:%u%s", server, port, g_host, g_port, g_secure ? " (https)" : "");
     HINTERNET h = g_connect(session, kind ? g_host : server, kind ? g_port : port, reserved);
     Track(h, kind);
     return h;

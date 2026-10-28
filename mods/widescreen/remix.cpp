@@ -125,7 +125,7 @@ HRESULT STDMETHODCALLTYPE HookSetCursorProperties(IDirect3DDevice9* dev, UINT x,
     if (g_cursorLogs++ < 3) {
         D3DSURFACE_DESC d{};
         if (s) s->GetDesc(&d);
-        ds2::log().Write("remix: cursor %ux%u fmt %d hotspot %u,%u -> %s", d.Width, d.Height, static_cast<int>(d.Format), x, y,
+        ds2::log().Detail("remix: cursor %ux%u fmt %d hotspot %u,%u -> %s", d.Width, d.Height, static_cast<int>(d.Format), x, y,
                          fromGame ? "the game's cursor" : "Windows arrow (surface not readable)");
     }
     ApplyCursor();
@@ -154,7 +154,7 @@ HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index
 
 bool Skip() {
     if (!g_offscreen) return false;
-    if (++g_skipped == 1) ds2::log().Write("remix: dropping draws into off-screen render targets (RemixSkipOffscreen)");
+    if (++g_skipped == 1) ds2::log().Detail("remix: dropping draws into off-screen render targets (RemixSkipOffscreen)");
     return true;
 }
 
@@ -223,7 +223,7 @@ void DrawSkyTrigger(IDirect3DDevice9* dev, D3DCOLOR color) {
     sb->Apply();
     sb->Release();
     if (!g_logged) {
-        ds2::log().Write("remix: sky from the clear colour %08lX (draw 0x%08lX)", static_cast<unsigned long>(color),
+        ds2::log().Detail("remix: sky from the clear colour %08lX (draw 0x%08lX)", static_cast<unsigned long>(color),
                          static_cast<unsigned long>(hr));
         g_logged = true;
     }
@@ -245,7 +245,7 @@ void SetMenuLight(IDirect3DDevice9* dev) {
     dev->LightEnable(0, TRUE);
     if (!g_menuLightLogged) {
         g_menuLightLogged = true;
-        ds2::log().Write("remix: front-end light %.2f %.2f %.2f (RemixMenuLight)", g_light.Diffuse.r, g_light.Diffuse.g,
+        ds2::log().Detail("remix: front-end light %.2f %.2f %.2f (RemixMenuLight)", g_light.Diffuse.r, g_light.Diffuse.g,
                          g_light.Diffuse.b);
     }
 }

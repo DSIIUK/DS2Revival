@@ -16,7 +16,7 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'revival_loader': 'DS2Revival', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'revival_loader': 'DS2Revival', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # the plugins of scripts\ in the zip (tools/package.py)
 BW_LOADER = 'DS2Revival'   # the only plugin in "Broken World\scripts" of the zip: it loads RELEASE from the main game's scripts folder
 RELEASE_BUILD = RELEASE + [BW_LOADER]   # what --release builds
@@ -142,6 +142,7 @@ def build_clang(folder, name, sysroot):
 
 INI_TEMPLATE = os.path.join(ROOT, 'mods', 'common', 'DS2Revival.ini')
 INI_HEADER = os.path.join(ROOT, 'mods', 'common', 'revival_ini_text.h')
+INI_HISTORY = os.path.join(ROOT, 'mods', 'common', 'ini_comment_history.txt')
 
 
 def ini_header_text():
@@ -154,8 +155,35 @@ def ini_header_text():
     for line in text.split('\n')[:-1] if text.endswith('\n') else text.split('\n'):
         out.append('    "%s\\n"' % line.replace('\\', '\\\\').replace('"', '\\"').replace('?', '\\?'))
     out[-1] += ';'
+    out.append('// Hashes of the comment blocks earlier versions shipped (mods/common/ini_comment_history.txt, kept by')
+    out.append("// tools/ini_comment_history.py): the plugins refresh only such blocks in a player's file (settings_file.h RefreshComments).")
+    out.append('inline constexpr unsigned long long kShippedCommentRuns[] = {')
+    hashes = sorted(comment_run_hashes())
+    for i in range(0, len(hashes), 4):
+        out.append('    ' + ' '.join('0x%016XULL,' % h for h in hashes[i:i + 4]))
+    out.append('};')
     out.append('}  // namespace ds2')
     return '\n'.join(out) + '\n'
+
+
+def comment_run_hashes():
+    """64-bit FNV-1a of each block of mods/common/ini_comment_history.txt (lines trimmed, each followed by a newline)."""
+    blocks, cur = [], []
+    for l in open(INI_HISTORY, encoding='ascii').read().split('\n') + ['']:
+        if l.startswith('#'):
+            continue
+        if l.strip():
+            cur.append(l.strip())
+        elif cur:
+            blocks.append(cur)
+            cur = []
+    out = set()
+    for b in blocks:
+        h = 1469598103934665603
+        for c in ''.join(l + '\n' for l in b).encode('latin-1'):
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        out.add(h)
+    return out
 
 
 def write_ini_header():

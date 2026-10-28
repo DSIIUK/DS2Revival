@@ -11,8 +11,11 @@
 #include "../common/vreg.h"
 #include <intrin.h>
 #include "cpuid_sites.h"
+#include "bind_tables.h"
 
 namespace {
+
+bool g_slotsBound = false;          // BindSlots succeeded (slots pre-bound + hot VM program devirtualised)
 
 // --- Install paths --------------------------------------------------------------------------------------
 // Broken World finds the base game through AppPath / InstallationDirectory of the DS2 install key ("In order to
@@ -44,6 +47,10 @@ void AcceptSteamParties(const ds2::Ini& ini) {
     if (std::memcmp(reinterpret_cast<const void*>(kBwPartyVersionCheck), kBwPartyVersionCheckBytes,
                     sizeof(kBwPartyVersionCheckBytes)) != 0) {
         ds2::log().Write("SKIP Broken World: party format check not found (different exe?)");
+        return;
+    }
+    if (*reinterpret_cast<const DWORD*>(kBwPartyVersionSlot) == kSteamPartyVersion) {   // BindSlots wrote it already
+        ds2::log().Write("Broken World: party format 0x3e already accepted (BindSlots)");
         return;
     }
     const DWORD zero = 0;
@@ -381,6 +388,10 @@ DWORD Crc32(const BYTE* p, size_t n) {
 
 void FastCpuid(const ds2::Ini& ini) {
     if (!ini.Bool("BrokenWorld", "FastCpuid", true)) return;
+    if (g_slotsBound) {             // the VM is essentially never entered now; the CPUID cache is redundant
+        ds2::log().Write("Broken World: FastCpuid not needed (slots bound, hot VM program devirtualised)");
+        return;
+    }
     int leaf1[4];
     __cpuid(leaf1, 1);
     constexpr size_t kStub = 64, kSites = sizeof(kCpuidSites) / sizeof(kCpuidSites[0]);
@@ -470,7 +481,7 @@ void RestoreMouse(const ds2::Ini& ini) {
     for (const JumpRevert& j : kMouseJumps) {
         auto at = reinterpret_cast<const BYTE*>(j.va);
         if (j.pointerFix && keepPointer) {
-            ds2::log().Write("Broken World: mouse edit @%08lX kept for the exclusive-fullscreen pointer ([Display] ExclusiveCursor)", j.va);
+            ds2::log().Detail("Broken World: mouse edit @%08lX kept for the exclusive-fullscreen pointer ([Display] ExclusiveCursor)", j.va);
             continue;
         }
         if (at[-2] == 0x85 && at[-1] == 0xC0 && at[0] == 0xEB) {   // test eax,eax; jmp (edited)
@@ -490,6 +501,100 @@ void RestoreMouse(const ds2::Ini& ini) {
     ds2::log().Write("Broken World: %d repacker mouse edit(s) undone", restored);
 }
 
+// --- Start-up binding: resolve every SecuROM indirection in memory on the crack players use --------------------
+// Generalises the CPUID fix. At start-up, pre-bind all 2450 lazily bound slots to their real targets and write the
+// 404 constants SecuROM's stubs would have written (tables in bind_tables.h, from tools/bwclean/data - addresses
+// only), and devirtualise the one inline VM program that is >99.9% of all VM entries by restoring its original
+// instructions. Those instructions are recovered at run time from the player's own Steam DungeonSiege2.exe (the base
+// game Broken World runs from, see g_ds2Dir); we ship no Steam code bytes. Each slot is written only when it currently
+// holds its resolver stub or the expected target; otherwise it is skipped and logged (a different crack/version).
+
+// Build the clean copy of a devirtualised function in RWX memory from the player's Steam exe; 0 on any mismatch.
+void* BuildDevirt(const ds2bind::Devirt& d) {
+    char path[MAX_PATH];
+    sprintf_s(path, "%s\\DungeonSiege2.exe", g_ds2Dir);
+    HANDLE fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (fh == INVALID_HANDLE_VALUE) return nullptr;
+    DWORD size = GetFileSize(fh, nullptr), got = 0;
+    BYTE* buf = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0, size ? size : 1));
+    void* result = nullptr;
+    if (buf && ReadFile(fh, buf, size, &got, nullptr) && got >= 0x200) {
+        auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(buf);
+        auto nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(buf + dos->e_lfanew);
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew + sizeof(*nt) <= got &&
+            nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.TimeDateStamp == ds2bind::kSteamTimestamp) {
+            auto sec = IMAGE_FIRST_SECTION(nt);             // the first section is .text
+            if (sec->PointerToRawData + sec->SizeOfRawData <= got) {
+                const BYTE* text = buf + sec->PointerToRawData;
+                DWORD tlen = sec->SizeOfRawData;
+                const BYTE* cont = reinterpret_cast<const BYTE*>(d.cont);      // live crack image (byte-identical engine)
+                const BYTE* prefix = reinterpret_cast<const BYTE*>(d.entry);
+                for (DWORD i = d.stolenLen + d.prefixLen; i + d.tailLen <= tlen; ++i) {
+                    if (std::memcmp(text + i, cont, d.tailLen) != 0) continue;
+                    if (std::memcmp(text + i - d.stolenLen - d.prefixLen, prefix, d.prefixLen) != 0) continue;
+                    DWORD n = d.prefixLen + d.stolenLen + d.tailLen;
+                    BYTE* fn = static_cast<BYTE*>(VirtualAlloc(nullptr, n, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+                    if (fn) {
+                        std::memcpy(fn, prefix, d.prefixLen);
+                        std::memcpy(fn + d.prefixLen, text + i - d.stolenLen, d.stolenLen);
+                        std::memcpy(fn + d.prefixLen + d.stolenLen, cont, d.tailLen);
+                        result = fn;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    return result;
+}
+
+void BindSlots(const ds2::Ini& ini) {
+    if (!ini.Bool("BrokenWorld", "BindSlots", true)) return;
+    auto base = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp != ds2bind::kCrackTimestamp) {
+        ds2::log().Write("SKIP Broken World: BindSlots - exe timestamp %08lX is not the known crack", nt->FileHeader.TimeDateStamp);
+        return;
+    }
+    constexpr DWORD lo = 0x17fc000, hi = 0x1800000;        // the SecuROM slot + constant region of .rld
+    DWORD old;
+    if (!VirtualProtect(reinterpret_cast<void*>(lo), hi - lo, PAGE_EXECUTE_READWRITE, &old)) {
+        ds2::log().Write("SKIP Broken World: BindSlots - VirtualProtect failed (%lu)", GetLastError());
+        return;
+    }
+    int bound = 0, skipped = 0;
+    DWORD firstSkip = 0;
+    for (const ds2bind::Slot& s : ds2bind::kSlots) {
+        DWORD cur = *reinterpret_cast<DWORD*>(s.slot);
+        if (cur == s.stub || cur == s.target) { *reinterpret_cast<DWORD*>(s.slot) = s.target; ++bound; }
+        else { ++skipped; if (!firstSkip) firstSkip = s.slot; }
+    }
+    int consts = 0, cskip = 0;
+    for (const ds2bind::Const& c : ds2bind::kConsts) {
+        DWORD cur = *reinterpret_cast<DWORD*>(c.slot);
+        if (cur == 0 || cur == c.value) { *reinterpret_cast<DWORD*>(c.slot) = c.value; ++consts; }
+        else ++cskip;
+    }
+    int devirt = 0, devirtSkip = 0, devirtFail = 0, devirtDone = 0;
+    for (const ds2bind::Devirt& d : ds2bind::kDevirt) {
+        DWORD cur = *reinterpret_cast<DWORD*>(d.slot);
+        bool stubOrTarget = cur == d.entry || (cur >= 0x1850000 && cur < 0x1876000);
+        if (!stubOrTarget) { ++devirtDone; continue; }    // already a clean copy (e.g. the clean research exe) - leave it
+        void* fn = BuildDevirt(d);
+        if (fn) { *reinterpret_cast<DWORD*>(d.slot) = reinterpret_cast<DWORD>(fn); ++devirt; }
+        else { *reinterpret_cast<DWORD*>(d.slot) = d.entry; ++devirtSkip; ++devirtFail; }   // original inline VM; FastCpuid covers speed
+    }
+    VirtualProtect(reinterpret_cast<void*>(lo), hi - lo, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    int devirtTotal = sizeof(ds2bind::kDevirt) / sizeof(ds2bind::kDevirt[0]);
+    g_slotsBound = skipped * 4 < bound && devirtFail == 0;   // mostly bound and no hot program left on the VM
+    ds2::log().Write("%s Broken World: bound %d/%d slots, %d/%d consts, devirt %d/%d%s%s (first skip @%08X)",
+                     g_slotsBound ? "OK  " : "WARN", bound, bound + skipped, consts, consts + cskip, devirt + devirtDone,
+                     devirtTotal, devirtFail ? " (no Steam v2.3 exe - inline VM kept)" : "",
+                     g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
+}
+
 void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     // Base game = the parent folder, or [BrokenWorld] BaseGame.
     char base[MAX_PATH];
@@ -506,15 +611,16 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
         if (ini.Bool("BrokenWorld", "SystemDllSearch", true) && !ds2::FileExists(own)) {
             sprintf_s(sys, "%s\\system", g_ds2Dir);
             SetDllDirectoryA(sys);
-            ds2::log().Write("Broken World: DLL search includes %s", sys);
+            ds2::log().Detail("Broken World: DLL search includes %s", sys);
         }
     } else {
         ds2::log().Write("Broken World: no Dungeon Siege 2 (Resources/Logic.ds2res) in %s - set [BrokenWorld] BaseGame", base);
     }
     ds2::vreg::Install(ServeInstallPaths, true, true, "install paths");
-    AcceptSteamParties(ini);
-    AcceptSteamContentCrc(ini);
-    FastCpuid(ini);
+    BindSlots(ini);                 // pre-bind every slot + devirtualise the hot VM program (generalises FastCpuid)
+    AcceptSteamParties(ini);        // a no-op after BindSlots (it already wrote 0x3e to the party-format slot)
+    AcceptSteamContentCrc(ini);     // wraps the (now pre-bound) content-CRC slot
+    FastCpuid(ini);                 // fallback: only patches CPUID when BindSlots was skipped (see g_slotsBound)
     RestoreMouse(ini);
 }
 
@@ -525,6 +631,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(self);
     ds2::Plugin plugin;
     if (!ds2::StartPlugin(self, "DS2BrokenWorld", plugin)) return TRUE;
+    ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
     if (plugin.exe == ds2::Exe::BrokenWorld)
         SetupBrokenWorld(ini, plugin);

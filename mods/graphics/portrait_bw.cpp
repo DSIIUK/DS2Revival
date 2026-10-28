@@ -48,7 +48,7 @@ void __cdecl EnterHeadDraw() {
     static bool logged = false;
     if (!logged) {
         logged = true;
-        ds2::log().Write("portrait: HUD portrait head drawn as for an interface width of %d instead of %d (screen %dx%d)", fixed, sw, w, h);
+        ds2::log().Detail("portrait: HUD portrait head drawn as for an interface width of %d instead of %d (screen %dx%d)", fixed, sw, w, h);
     }
 }
 

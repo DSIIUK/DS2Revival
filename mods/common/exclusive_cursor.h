@@ -83,7 +83,7 @@ inline State ApplySite(const Site& s, DWORD showCursorSlot) {
         return State::Refused;
     }
     if (b(jcc) == 0xEB) {
-        ds2::log().Write("OK   %s @%08lX is already skipped (edited exe)", s.what, jcc);
+        ds2::log().Detail("OK   %s @%08lX is already skipped (edited exe)", s.what, jcc);
         return State::AlreadyDone;
     }
     const BYTE expect[2] = {s.opcode, rel}, patch[2] = {0xEB, rel};

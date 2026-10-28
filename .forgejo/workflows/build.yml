@@ -2,7 +2,7 @@
 # testing CI changes) as a workflow artifact, and for every v* tag as a release with DS2Revival.zip and
 # DS2Revival.zip.sha256 attached. Cross-compiled on Linux by tools/ci_build.py: clang-cl + lld-link against
 # the MSVC CRT and Windows SDK fetched by xwin, same flags as mods/build.py with MSVC on Windows.
-# Runner: the project's own self-hosted Forgejo runner (label docker; Docker-in-Docker, no job time limit).
+# Runner: the project's own self-hosted Forgejo runner on git.dsii.uk (label dsii; Docker-in-Docker).
 name: build
 on:
   push:
@@ -12,7 +12,7 @@ on:
 
 jobs:
   build:
-    runs-on: docker
+    runs-on: dsii
     container:
       image: ghcr.io/catthehacker/ubuntu:act-24.04
     steps:

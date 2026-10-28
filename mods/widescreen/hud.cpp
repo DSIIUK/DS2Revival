@@ -5,8 +5,9 @@
 //     window) is told the screen is W/S x H/S (rounded), so the HUD lays itself out for a smaller screen;
 //   - a transparent W/S x H/S "HUD layer" texture becomes render target 0 (cleared on first use in a frame,
 //     separate alpha blending: alpha accumulates as coverage, colour as premultiplied colour) for the parts of
-//     the interface pass (sub_4783cf / BW sub_480348, after the 3D world) that are laid out by the UI shell: the
-//     radar (its first call, +0x19) and UIShell::Draw (sub_7481c0 / BW sub_74cae0) up to Present. The names
+//     the interface pass (sub_4783cf / BW sub_480348, after the 3D world) that are laid out by the UI shell:
+//     UIShell::Draw (sub_7481c0 / BW sub_74cae0) up to Present, and the Tab overlay map (the radar call, +0x19). The round
+//     corner radar is not drawn into the layer: see "the radar at native resolution" below. The names
 //     and health bars above heads, drawn in between from the 3D view, stay on the back buffer at full size;
 //   - our Present (display.cpp) composites that layer over the back buffer S times larger, blended "one, inverse
 //     source alpha". Whole-number scales use nearest-neighbour (crisp pixels, no smoothing). Other scales use
@@ -19,6 +20,7 @@
 // hardware cursor and the names/health bars above heads stay at their native size.
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
+#include "radar/radar_shaders.h"
 #include <d3d9.h>
 #include <cstdlib>
 #include <cmath>
@@ -131,7 +133,7 @@ void __fastcall HookResize(void* shell, void* edx, int w, int h) {
         Layout(w, h, n);
         g_pending = true;
     } else if (g_active || g_pending) {
-        ds2::log().Write("hud: interface at %dx%d (not scaled)", w, h);
+        ds2::log().Detail("hud: interface at %dx%d (not scaled)", w, h);
     }
     g_active = false;
     g_shell = shell;
@@ -145,7 +147,7 @@ void ApplyScale() {
     if (!g_pending || !g_shell) return;
     g_pending = false;
     g_active = true;
-    ds2::log().Write("hud: interface laid out for %dx%d, drawn x%.3f (%s)", g_layerW, g_layerH, g_scale,
+    ds2::log().Detail("hud: interface laid out for %dx%d, drawn x%.3f (%s)", g_layerW, g_layerH, g_scale,
                      g_filter == Filter::Smooth ? "bilinear" : g_whole || g_filter == Filter::Point ? "nearest" : "sharp bilinear");
     g_resize(g_shell, nullptr, g_layerW, g_layerH);
 }
@@ -186,7 +188,7 @@ HRESULT MakeLayer(IDirect3DDevice9* dev) {
     if (!g_layer) hr = dev->CreateTexture(g_layerW, g_layerH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_layer, nullptr);
     if (SUCCEEDED(hr) && !g_layerSurface) hr = g_layer->GetSurfaceLevel(0, &g_layerSurface);
     if (SUCCEEDED(hr) && !g_state) hr = dev->CreateStateBlock(D3DSBT_ALL, &g_state);
-    if (SUCCEEDED(hr) && created) ds2::log().Write("hud: %dx%d layer, composited x%.3f", g_layerW, g_layerH, g_scale);
+    if (SUCCEEDED(hr) && created) ds2::log().Detail("hud: %dx%d layer, composited x%.3f", g_layerW, g_layerH, g_scale);
     return hr;
 }
 
@@ -284,6 +286,193 @@ float* __fastcall HookLabelProject(float* pos, void* edx, float* out) {
     return r;
 }
 
+// ---- the radar at native resolution ----------------------------------------------------------------
+// The radar draws the region's map texture rotated with the camera, from pre-transformed (D3DFVF_XYZRHW) vertices in the
+// interface's layout pixels. Inside the HUD layer those pixels are enlarged afterwards (1.5x at 1080p), so the map texture is
+// sampled on the coarse layout grid and its thin white lines crawl and show a row pattern while the camera turns. While the
+// radar call of the interface pass runs (and the radar is a corner radar), the layer is not bound: the radar draws straight on
+// the back buffer and every XYZRHW draw of its goes through a small vertex shader that multiplies the pixel coordinates by sx/sy,
+// so the map is sampled at the screen's native resolution. The radar's mouse handling and the rest of the interface stay in layout
+// pixels (the radar window's rectangle is untouched); the frame, the buttons and the rest are drawn in the layer as before.
+// Broken World's radar also draws a mask quad with D3DFVF_XYZ vertices (the game computes its position from the layout pixels and the
+// real screen size and transforms it with its own matrices): for those draws the projection matrix gets a clip-space scale about the
+// bottom-right corner of the screen, which keeps the game's own texture and render states in charge.
+bool g_radarSetting = true;     // [Display] RadarNative
+bool g_nativeRadar = false;     // the radar call is running and its draws are scaled
+IDirect3DVertexShader9* g_radarVS[4] = {};
+IDirect3DVertexDeclaration9* g_radarDecl[4] = {};
+bool g_radarVSFailed = false;
+bool g_radarLoggedFvf = false;
+bool g_radarSmooth = true;      // [Display] RadarFilter=smooth: the radar's point-sampled textures are filtered bilinearly (see NativeDraw)
+
+const DWORD* RadarShaderCode(int v) {
+    switch (v) {
+    case 0: return g_radarVS0;
+    case 1: return g_radarVS1;
+    case 2: return g_radarVS2;
+    default: return g_radarVS3;
+    }
+}
+
+void ReleaseRadarShaders() {
+    for (int i = 0; i < 4; ++i) {
+        if (g_radarVS[i]) g_radarVS[i]->Release(), g_radarVS[i] = nullptr;
+        if (g_radarDecl[i]) g_radarDecl[i]->Release(), g_radarDecl[i] = nullptr;
+    }
+    g_radarVSFailed = false;
+}
+
+// The vertex shader and declaration for a vertex format (bit 0: diffuse colour, bit 1: one texture coordinate pair).
+bool EnsureRadarShader(IDirect3DDevice9* dev, int v) {
+    if (g_radarVS[v] && g_radarDecl[v]) return true;
+    if (g_radarVSFailed) return false;
+    D3DVERTEXELEMENT9 el[4];
+    int n = 0;
+    WORD off = 0;
+    el[n++] = {0, off, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0};
+    off += 16;
+    if (v & 1) {
+        el[n++] = {0, off, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0};
+        off += 4;
+    }
+    if (v & 2) {
+        el[n++] = {0, off, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0};
+        off += 8;
+    }
+    el[n] = D3DDECL_END();
+    HRESULT hr = g_radarVS[v] ? S_OK : dev->CreateVertexShader(RadarShaderCode(v), &g_radarVS[v]);
+    if (SUCCEEDED(hr) && !g_radarDecl[v]) hr = dev->CreateVertexDeclaration(el, &g_radarDecl[v]);
+    if (FAILED(hr)) {
+        ds2::log().Write("hud: radar vertex shader failed (0x%08lX), the radar stays in the HUD layer", static_cast<unsigned long>(hr));
+        g_radarVSFailed = true;
+        return false;
+    }
+    return true;
+}
+
+D3DMATRIX Mul(const D3DMATRIX& a, const D3DMATRIX& b) {
+    D3DMATRIX r{};
+    const float* x = &a._11;
+    const float* y = &b._11;
+    float* z = &r._11;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) z[i * 4 + j] = x[i * 4] * y[j] + x[i * 4 + 1] * y[4 + j] + x[i * 4 + 2] * y[8 + j] + x[i * 4 + 3] * y[12 + j];
+    return r;
+}
+
+// Around one draw call of the radar: puts the scaling vertex shader in for a pre-transformed draw (or scales the projection of an
+// untransformed XYZ draw) and the game's state back after.
+struct NativeDraw {
+    IDirect3DDevice9* dev;
+    DWORD fvf = 0;
+    bool on = false;
+    bool shader = false;
+    bool projChanged = false;
+    D3DMATRIX proj{};
+    DWORD minF = 0, magF = 0;
+    bool filtered = false;
+    explicit NativeDraw(IDirect3DDevice9* d) : dev(d) {
+        if (!g_nativeRadar || !g_active) return;
+        if (FAILED(dev->GetFVF(&fvf))) return;
+        const DWORD pos = fvf & D3DFVF_POSITION_MASK;
+        if (pos != D3DFVF_XYZRHW && pos != D3DFVF_XYZ) return;
+        if (fvf & ~(pos | static_cast<DWORD>(D3DFVF_DIFFUSE | D3DFVF_TEX1))) {
+            if (!g_radarLoggedFvf) {
+                g_radarLoggedFvf = true;
+                ds2::log().Write("hud: radar draw with vertex format 0x%lX is left unscaled", static_cast<unsigned long>(fvf));
+            }
+            return;
+        }
+        D3DVIEWPORT9 vp{};
+        if (FAILED(dev->GetViewport(&vp)) || static_cast<int>(vp.Width) != g_fullW || static_cast<int>(vp.Height) != g_fullH) return;   // not the screen (an offscreen map texture)
+        if (pos == D3DFVF_XYZRHW) {
+            int v = ((fvf & D3DFVF_DIFFUSE) ? 1 : 0) | ((fvf & D3DFVF_TEX1) ? 2 : 0);
+            if (!EnsureRadarShader(dev, v)) return;
+            float c[4] = {2.0f * g_sx / static_cast<float>(vp.Width), -2.0f * g_sy / static_cast<float>(vp.Height), 0.0f, 0.0f};
+            dev->SetVertexDeclaration(g_radarDecl[v]);
+            dev->SetVertexShader(g_radarVS[v]);
+            dev->SetVertexShaderConstantF(0, c, 1);
+            shader = true;
+        } else {
+            // clip space: x' = sx * (x + w) - w, y' = sy * (y - w) + w (the screen's bottom-right corner stays where it is); a row-vector
+            // matrix S applied after the projection
+            if (FAILED(dev->GetTransform(D3DTS_PROJECTION, &proj))) return;
+            D3DMATRIX s{};
+            s._11 = g_sx;
+            s._22 = g_sy;
+            s._33 = 1.0f;
+            s._44 = 1.0f;
+            s._41 = g_sx - 1.0f;
+            s._42 = 1.0f - g_sy;
+            D3DMATRIX np = Mul(proj, s);
+            if (FAILED(dev->SetTransform(D3DTS_PROJECTION, &np))) return;
+            projChanged = true;
+        }
+        on = true;
+        // The game draws the map's tiles, the dots and the circle's mask with POINT sampling (its own choice, 1 texel per layout
+        // pixel): rotated, the thin white lines jump from texel to texel. Enlarged to the screen's resolution a bilinear filter turns
+        // that into a soft, steady line (the textures are clamped, the quads' edges blend as before).
+        if ((fvf & D3DFVF_TEX1) && SUCCEEDED(dev->GetSamplerState(0, D3DSAMP_MINFILTER, &minF)) &&
+            SUCCEEDED(dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &magF))) {
+            static int logged = 0;    // which filters the game itself asks for (the first few draws, for the notes)
+            if (logged < 6) {
+                DWORD mipF = 0;
+                dev->GetSamplerState(0, D3DSAMP_MIPFILTER, &mipF);
+                ++logged;
+                ds2::log().Write("hud: radar draw #%d: vertex format 0x%lX, game sampler min=%lu mag=%lu mip=%lu (1 = point, 2 = linear)", logged,
+                                 static_cast<unsigned long>(fvf), static_cast<unsigned long>(minF), static_cast<unsigned long>(magF), static_cast<unsigned long>(mipF));
+            }
+            if (g_radarSmooth && (minF == D3DTEXF_POINT || magF == D3DTEXF_POINT)) {
+                dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+                dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+                filtered = true;
+            }
+        }
+    }
+    ~NativeDraw() {
+        if (!on) return;
+        if (filtered) {
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, minF);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, magF);
+        }
+        if (shader) {
+            dev->SetVertexShader(nullptr);
+            dev->SetFVF(fvf);
+        }
+        if (projChanged) dev->SetTransform(D3DTS_PROJECTION, &proj);
+    }
+};
+
+using DP_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+using DIP_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+using DPUP_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT);
+using DIPUP_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT);
+HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b);
+HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e);
+HRESULT STDMETHODCALLTYPE HookDPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, const void* b, UINT c);
+HRESULT STDMETHODCALLTYPE HookDIPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* d, D3DFORMAT e, const void* f, UINT g);
+ds2::VtableHook g_dpHook(81, reinterpret_cast<void*>(HookDP));
+ds2::VtableHook g_dipHook(82, reinterpret_cast<void*>(HookDIP));
+ds2::VtableHook g_dpupHook(83, reinterpret_cast<void*>(HookDPUP));
+ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
+
+HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b) {
+    NativeDraw nd(dev);
+    return g_dpHook.Original<DP_t>(dev)(dev, t, a, b);
+}
+HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
+    NativeDraw nd(dev);
+    return g_dipHook.Original<DIP_t>(dev)(dev, t, a, b, c, d, e);
+}
+HRESULT STDMETHODCALLTYPE HookDPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, const void* b, UINT c) {
+    NativeDraw nd(dev);
+    return g_dpupHook.Original<DPUP_t>(dev)(dev, t, a, b, c);
+}
+HRESULT STDMETHODCALLTYPE HookDIPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* d, D3DFORMAT e, const void* f, UINT g) {
+    NativeDraw nd(dev);
+    return g_dipupHook.Original<DIPUP_t>(dev)(dev, t, a, b, c, d, e, f, g);
+}
+
 struct LayerVertex {
     float x, y, z, rhw, u, v;
 };
@@ -317,6 +506,9 @@ bool Wanted(const ds2::Ini& ini) {
     if (!(g_setting > 0.0f)) g_setting = 0.0f;
     ini.String("Display", "HudFilter", "sharp", v, sizeof(v));
     g_filter = _stricmp(v, "smooth") == 0 ? Filter::Smooth : _stricmp(v, "point") == 0 ? Filter::Point : Filter::Sharp;
+    g_radarSetting = ini.Bool("Display", "RadarNative", true);
+    ini.String("Display", "RadarFilter", "smooth", v, sizeof(v));
+    g_radarSmooth = _stricmp(v, "point") != 0;
     return !(g_setting > 0.0f && g_setting < 1.001f);   // 1 (or less) = off
 }
 
@@ -374,20 +566,57 @@ void WorldFinished(IDirect3DDevice9*) { ApplyScale(); }
 
 // Hub stage BindInterface / UnbindInterface: the radar of the interface pass is drawn into the HUD layer.
 bool BindInterface(IDirect3DDevice9*) { return BindLayer(); }
-void UnbindInterface() { UnbindLayer(); }
+
+// The radar call of the interface pass (`radar` = the UIRadar, its mode at +4: 0 and 2 are the round corner radar, 3 the
+// Tab overlay map, 1 hidden). The corner radar is drawn straight on the back buffer at native resolution (see above); the
+// overlay map and anything unexpected keep going through the HUD layer.
+bool BindRadar(IDirect3DDevice9* dev, void* radar) {
+    if (g_radarSetting && g_active && !g_failed && !g_layerFailed && !g_radarVSFailed && radar && !g_savedTarget) {
+        int mode = *reinterpret_cast<const int*>(static_cast<const char*>(radar) + 4);
+        if (mode == 0 || mode == 2) {
+            g_nativeRadar = true;
+            return true;
+        }
+    }
+    return BindInterface(dev);
+}
+
+void UnbindInterface() {
+    g_nativeRadar = false;
+    UnbindLayer();
+}
+
+void InstallDrawHooks(IDirect3DDevice9* dev) {
+    g_dpHook.Install(dev);
+    g_dipHook.Install(dev);
+    g_dpupHook.Install(dev);
+    g_dipupHook.Install(dev);
+}
+
+// The game is about to create its next device (front end <-> world): let go of the layer's textures, surfaces and state block now.
+// Every child resource keeps its device alive (Direct3D 9 counts them as references of the device), so releasing them only after
+// the new device exists made two devices (and all their driver memory) live at once.
+void BeforeCreate() { ReleaseLayer(); }
 
 void DeviceCreated(IDirect3DDevice9* dev) {
     ReleaseLayer();
+    ReleaseRadarShaders();
     g_device = dev;
     g_rtHook.Install(dev);
+    if (g_radarSetting) InstallDrawHooks(dev);
     g_layerFailed = false;   // a new device may well manage it; the game lays its interface out again for it
 }
 
-void BeforeReset() { ReleaseLayer(); }
+void BeforeReset() {
+    ReleaseLayer();
+    ReleaseRadarShaders();
+}
 
-// Once per frame (hub Frame stage): put the render-target hook back into the device's current table.
+// Once per frame (hub Frame stage): put the render-target hook (and the radar's draw hooks) back into the device's current table.
 void Revalidate(IDirect3DDevice9* dev) {
-    if (dev && dev == g_device && g_rtHook.Installed()) g_rtHook.Install(dev);
+    if (!dev || dev != g_device) return;
+    if (g_rtHook.Installed()) g_rtHook.Install(dev);
+    if (g_radarSetting && g_dpHook.Installed()) InstallDrawHooks(dev);
 }
 
 // From our Present: if the layer was bound this frame, put the back buffer back and draw the layer over it.
@@ -431,7 +660,7 @@ void AfterPresent(IDirect3DDevice9* dev) {
 void BeforePresent(IDirect3DDevice9* dev) {
     ScaleLoadingFrame(dev);
     if (g_relayout && g_active && g_shell) {   // the layer failed: full-size interface, unscaled mouse
-        ds2::log().Write("hud: interface back to %dx%d", g_fullW, g_fullH);
+        ds2::log().Detail("hud: interface back to %dx%d", g_fullW, g_fullH);
         g_active = false;
         g_relayout = false;
         g_resize(g_shell, nullptr, g_fullW, g_fullH);

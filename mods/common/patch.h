@@ -10,6 +10,8 @@
 #include <share.h>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace ds2 {
 
@@ -89,41 +91,284 @@ inline DWORD FindUnique(const char* pattern) {
     return found;
 }
 
+// ---- The log ---------------------------------------------------------------------------------------------------------------
+// One log file per game start, written by every plugin in the process: <scripts>\logs\DS2Revival.log (DS2Revival.bw.log for
+// the Broken World process, which shares the main game's scripts folder), every line "[time] [plugin] text". Each plugin is its
+// own DLL with its own Log object, so the sharing is done by the file: every plugin opens the same file with FILE_APPEND_DATA
+// only (the system appends each WriteFile at the end atomically, even from several handles and processes) and writes a whole
+// line per call, so lines never tear. The first plugin to start picks the file (OpenShared below); the others find the
+// choice in the process environment (DS2REVIVAL_LOG = "pid|path"; the pid keeps a child process, e.g. Broken World started
+// by the Steam game, from inheriting its parent's file).
+//
+// The last kKeepOldLogs runs are kept: DS2Revival.log is the current run, DS2Revival.1.log the one before, and so on. The
+// rotation happens at the start of the run, by renaming: a file that another running game process still has open (two
+// copies of the game, a second Broken World) cannot be renamed, and then this process writes DS2Revival.<pid>.log instead,
+// so two processes never share or truncate one file. Test instances of the ds2dev harness (DS2DEV_DOCS) always use
+// DS2Revival.<pid>.log and are not rotated (several run at once and the test tools look for their pid).
+//
+// Less noise: the default level writes what helps a player or us diagnose a problem (versions, settings, SKIP / FAIL /
+// errors, one line per feature group, events a player caused). Per-address "OK ... @00XXXXXX" lines, hook counters and other
+// internals are Detail() and only written with [Logging] Detail=1 (on by default in test instances); the patches that did get
+// installed are listed on one summary line per plugin instead (Feature / Installed).
+constexpr int kKeepOldLogs = 3;
+
+// A test instance of the ds2dev harness (DS2DEV_DOCS): its own log file per pid, Detail on. DS2_LOG_AS_PLAYER=1 makes such an
+// instance log the way a player's game does (DS2Revival.log with rotation, Detail per the settings file), to test exactly that.
+inline bool TestInstanceLog() {
+    return GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0) != 0 && GetEnvironmentVariableA("DS2_LOG_AS_PLAYER", nullptr, 0) == 0;
+}
+
+inline std::string LogFileName(const std::string& base, int n) {   // n = 0: the current run, n >= 1: the n-th run back
+    return n ? base + "." + std::to_string(n) + ".log" : base + ".log";
+}
+
+// Files named <prefix>.log, <prefix>.bw.log or <prefix>.<number>.log in `dir`: the per-plugin logs of versions up to 1.3.0.
+// Only these names; a file that is open elsewhere is left (the delete fails harmlessly).
+inline void DeleteLegacyPluginLogs(const std::string& dir) {
+    static const char* const kLegacy[] = {"DS2Multiplayer", "DS2Widescreen", "DS2Graphics", "DS2Fixes", "DS2BrokenWorld", "DS2ModLoader"};
+    for (const char* name : kLegacy) {
+        WIN32_FIND_DATAA f;
+        HANDLE h = FindFirstFileA((dir + "\\" + name + ".*").c_str(), &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            std::string rest = f.cFileName + std::strlen(name);   // ".log", ".bw.log", ".1234.log"
+            bool ours = rest == ".log" || rest == ".bw.log";
+            if (!ours && rest.size() > 5 && rest.compare(rest.size() - 4, 4, ".log") == 0) {
+                std::string mid = rest.substr(1, rest.size() - 5);
+                ours = !mid.empty() && mid.find_first_not_of("0123456789") == std::string::npos;
+            }
+            if (ours && !(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileA((dir + "\\" + f.cFileName).c_str());
+        } while (FindNextFileA(h, &f));
+        FindClose(h);
+    }
+}
+
+// <base>.<pid>.log files of earlier runs that had to avoid a running game (a pid has 2+ digits; 1..kKeepOldLogs are rotated runs).
+inline void DeleteOldPidLogs(const std::string& dir, const std::string& base) {
+    WIN32_FIND_DATAA f;
+    HANDLE h = FindFirstFileA((dir + "\\" + base + ".*.log").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::string mid(f.cFileName + base.size() + 1);
+        if (mid.size() < 5) continue;
+        mid.resize(mid.size() - 4);
+        if (mid.size() >= 2 && mid.find_first_not_of("0123456789") == std::string::npos) DeleteFileA((dir + "\\" + f.cFileName).c_str());
+    } while (FindNextFileA(h, &f));
+    FindClose(h);
+}
+
+// Starts a new run's file: shifts the old runs back by one (the oldest goes) and returns the path of the current file, which
+// no longer exists. If the current file cannot be moved because another running game process has it open, returns "".
+inline std::string RotateLogs(const std::string& dir, const std::string& base) {
+    const std::string cur = dir + "\\" + LogFileName(base, 0);
+    if (GetFileAttributesA(cur.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const std::string park = dir + "\\" + base + "." + std::to_string(GetCurrentProcessId()) + ".new";
+        if (!MoveFileExA(cur.c_str(), park.c_str(), MOVEFILE_REPLACE_EXISTING)) return "";   // still open in another game
+        DeleteFileA((dir + "\\" + LogFileName(base, kKeepOldLogs)).c_str());
+        for (int n = kKeepOldLogs - 1; n >= 1; --n)
+            MoveFileExA((dir + "\\" + LogFileName(base, n)).c_str(), (dir + "\\" + LogFileName(base, n + 1)).c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (!MoveFileExA(park.c_str(), (dir + "\\" + LogFileName(base, 1)).c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileA(park.c_str());
+    }
+    return cur;
+}
+
+// Our own old log files in `dir` (a scripts folder), from before the logs moved to scripts\logs: DS2*.log (also DS2*.bw.log and
+// DS2*.<pid>.log) and ds2dev*.log. Only these names; a file that is open is left (the delete fails harmlessly).
+inline void RetireOldLogs(const char* dir) {
+    static const char* const kPatterns[] = {"DS2*.log", "ds2dev*.log"};
+    for (const char* pattern : kPatterns) {
+        char mask[MAX_PATH];
+        sprintf_s(mask, "%s\\%s", dir, pattern);
+        WIN32_FIND_DATAA f;
+        HANDLE h = FindFirstFileA(mask, &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char file[MAX_PATH];
+            sprintf_s(file, "%s\\%s", dir, f.cFileName);
+            DeleteFileA(file);
+        } while (FindNextFileA(h, &f));
+        FindClose(h);
+    }
+}
+
 class Log {
 public:
-    void Open(const char* path) { file_ = _fsopen(path, "w", _SH_DENYNO); }  // readable while the game runs
+    // A private file of its own (truncated), not the run's shared one: the test harness, the tool kit, test programs.
+    void Open(const char* path) {
+        path_ = path;
+        h_ = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);   // readable while the game runs
+    }
+
+    // The run's shared file in <scriptsDir>\logs (see the comment above); `plugin` tags the lines, `bw` = the Broken World process.
+    // The logs folder is created here; when it is new, the old logs that versions before 1.2.2 kept in the scripts folder itself
+    // are deleted (RetireOldLogs), so the scripts folder holds only plugins. If the folder cannot be created the log stays in the
+    // scripts folder.
+    void OpenShared(const char* scriptsDir, const char* plugin, bool bw) {
+        lstrcpynA(tag_, plugin, sizeof(tag_));
+        const bool testInstance = TestInstanceLog();
+        std::string dir = std::string(scriptsDir) + "\\logs";
+        if (CreateDirectoryA(dir.c_str(), nullptr)) RetireOldLogs(scriptsDir);
+        if (GetFileAttributesA(dir.c_str()) == INVALID_FILE_ATTRIBUTES) dir = scriptsDir;
+        const std::string base = bw ? "DS2Revival.bw" : "DS2Revival";
+        const DWORD pid = GetCurrentProcessId();
+        char mutexName[64], pidText[16], chosen[2 * MAX_PATH] = {};
+        sprintf_s(mutexName, "Local\\DS2RevivalLog.%lu", pid);
+        sprintf_s(pidText, "%lu|", pid);
+        HANDLE lock = CreateMutexA(nullptr, FALSE, mutexName);   // the plugins start one after the other; this makes sure of it
+        if (lock) WaitForSingleObject(lock, 10000);
+        std::string path;
+        if (GetEnvironmentVariableA("DS2REVIVAL_LOG", chosen, sizeof(chosen)) && std::strncmp(chosen, pidText, std::strlen(pidText)) == 0) {
+            path = chosen + std::strlen(pidText);   // a plugin of this process chose already
+            const size_t slash = path.rfind('\\');
+            if (slash == std::string::npos || _stricmp(path.substr(0, slash).c_str(), dir.c_str()) != 0) path.clear();   // it is in another scripts folder
+            else h_ = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+        if (path.empty()) {
+            const std::string pidName = dir + "\\DS2Revival." + std::to_string(pid) + ".log";
+            if (testInstance) {
+                path = pidName;
+            } else {
+                path = RotateLogs(dir, base);
+                if (path.empty()) path = pidName;   // another running game has DS2Revival.log
+                else {
+                    DeleteLegacyPluginLogs(dir);
+                    DeleteOldPidLogs(dir, base);
+                }
+            }
+            h_ = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, path == pidName ? OPEN_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h_ == INVALID_HANDLE_VALUE && path != pidName) {   // another process created the main name in the meantime
+                path = pidName;
+                h_ = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            }
+            first_ = true;
+            SetEnvironmentVariableA("DS2REVIVAL_LOG", (std::string(pidText) + path).c_str());
+        }
+        if (lock) {
+            ReleaseMutex(lock);
+            CloseHandle(lock);
+        }
+        path_ = path;
+        detail_ = testInstance;   // the plugin sets the real value from [Logging] Detail once it has found its settings
+    }
+
     // A log never grows without bound: after kMaxBytes (a line that repeats every frame would fill the disk in a long
     // session: a 66 MB DS2Widescreen.log was seen after a two-hour game) one closing line is written and the rest is
-    // dropped. The ds2dev test harness raises the limit (SetLimit) for its traces.
+    // dropped (per plugin, so one noisy plugin cannot hide the others). The ds2dev test harness raises the limit (SetLimit)
+    // for its traces.
     void SetLimit(long bytes) { limit_ = bytes; }
+    // [Logging] Detail=1: the per-address and per-event lines (Detail) are written too.
+    void SetDetail(bool on) { detail_ = on; }
+    bool detail() const { return detail_; }
+    const std::string& path() const { return path_; }   // the file this log writes to (tests)
+
     void Write(const char* fmt, ...) {
-        if (!file_ || full_) return;
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        int n = std::fprintf(file_, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
         va_list ap;
         va_start(ap, fmt);
-        int m = std::vfprintf(file_, fmt, ap);
+        Emit(fmt, ap);
         va_end(ap);
-        std::fputc('\n', file_);
-        written_ += (n > 0 ? n : 0) + (m > 0 ? m : 0) + 1;
-        if (written_ >= limit_) {
-            full_ = true;
-            std::fprintf(file_, "[%02d:%02d:%02d.%03d] log limit of %ld bytes reached: further lines are not written\n", t.wHour, t.wMinute,
-                         t.wSecond, t.wMilliseconds, limit_);
+    }
+    // Like Write, only with [Logging] Detail=1.
+    void Detail(const char* fmt, ...) {
+        if (!detail_) return;
+        va_list ap;
+        va_start(ap, fmt);
+        Emit(fmt, ap);
+        va_end(ap);
+    }
+
+    // Like Write for the first plugin that opened this run's file; the others stay quiet (unless Detail is on). For facts that are
+    // the same in every plugin of the process (which settings file, ...), so the shared log says them once.
+    void Once(const char* fmt, ...) {
+        if (!first_ && !detail_) return;
+        va_list ap;
+        va_start(ap, fmt);
+        Emit(fmt, ap);
+        va_end(ap);
+    }
+
+    // A patch / hook that is in place. With Detail the caller already wrote its "OK ... @address" line; without, the name goes
+    // on the plugin's summary line (Installed). After the summary (hooks that are put in later, e.g. when the Direct3D device
+    // exists) it gets a line of its own. The same name twice in a row counts once more ("x3").
+    void Feature(const char* what) {
+        if (summarized_) {
+            Write("installed: %s", what);
+            return;
         }
-        std::fflush(file_);
+        if (!features_.empty() && features_.back().first == what) ++features_.back().second;
+        else features_.emplace_back(what, 1);
+    }
+    // The one summary line of the patches Feature collected; a plugin calls it when its start-up is done.
+    void Installed() {
+        summarized_ = true;
+        if (features_.empty()) return;
+        std::string list;
+        int total = 0;
+        for (const auto& f : features_) {
+            list += (list.empty() ? "" : "; ") + f.first;
+            if (f.second > 1) list += " x" + std::to_string(f.second);
+            total += f.second;
+        }
+        features_.clear();
+        Write("installed %d patch(es): %s", total, list.c_str());
     }
 
 private:
-    FILE* file_ = nullptr;
-    long written_ = 0, limit_ = 4 * 1024 * 1024;
-    bool full_ = false;
+    void Emit(const char* fmt, va_list ap) {
+        if (h_ == INVALID_HANDLE_VALUE || full_) return;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char head[96];
+        int n = sprintf_s(head, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+        if (tag_[0]) n += sprintf_s(head + n, sizeof(head) - n, "[%s] ", tag_);
+        va_list again;
+        va_copy(again, ap);
+        const int m = _vscprintf(fmt, ap);
+        std::string line(head, n);
+        if (m > 0) {
+            line.resize(n + m);
+            vsnprintf(&line[n], m + 1, fmt, again);
+        }
+        va_end(again);
+        line += '\n';
+        Put(line.data(), line.size());
+        written_ += static_cast<long>(line.size());
+        if (written_ >= limit_) {
+            full_ = true;
+            char last[200];
+            const int len = sprintf_s(last, "[%02d:%02d:%02d.%03d] %s%slog limit of %ld bytes reached: further lines are not written\n", t.wHour,
+                                      t.wMinute, t.wSecond, t.wMilliseconds, tag_[0] ? "[" : "", tag_, limit_);
+            Put(last, len);
+        }
+    }
+    void Put(const char* s, size_t size) {
+        DWORD done;
+        WriteFile(h_, s, static_cast<DWORD>(size), &done, nullptr);   // one call per line: appended whole
+    }
+
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+    std::string path_;
+    char tag_[32] = {};
+    long written_ = 0, limit_ = 2 * 1024 * 1024;
+    bool full_ = false, detail_ = false, summarized_ = false, first_ = false;
+    std::vector<std::pair<std::string, int>> features_;
 };
 
 inline Log& log() {
     static Log instance;
     return instance;
+}
+
+// Put in DllMain right after StartPlugin succeeded: whichever way the start-up function returns, the plugin's summary line
+// (Log::Installed) is written then.
+struct SummaryAtExit {
+    ~SummaryAtExit() { log().Installed(); }
+};
+
+// A patch / hook went in at `addr`: its "OK" line with Detail, else a name on the plugin's summary line.
+inline void LogOk(const char* what, DWORD addr) {
+    if (log().detail()) log().Write("OK   %s @%08X", what, addr);
+    else log().Feature(what);
 }
 
 // Overwrite code at `addr` after checking it still holds `expect`.
@@ -141,7 +386,7 @@ inline bool PatchBytes(DWORD addr, const void* expect, const void* bytes, size_t
     std::memcpy(p, bytes, len);
     VirtualProtect(p, len, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, len);
-    log().Write("OK   %s @%08X", what, addr);
+    LogOk(what, addr);
     return true;
 }
 
@@ -212,7 +457,8 @@ inline void* HookIat(DWORD iatSlot, void* replacement, const char* what) {
     void* original = *slot;
     *slot = replacement;
     VirtualProtect(slot, sizeof(void*), old, &old);
-    log().Write("OK   IAT %s @%08X (was %p)", what, iatSlot, original);
+    if (log().detail()) log().Write("OK   IAT %s @%08X (was %p)", what, iatSlot, original);
+    else log().Feature(what);
     return original;
 }
 
@@ -269,26 +515,6 @@ inline void SiblingPath(HMODULE self, const char* ext, char* out, size_t cap) {
     char* dot = std::strrchr(out, '.');
     if (dot) *dot = '\0';
     strncat_s(out, cap, ext, _TRUNCATE);
-}
-
-// Our own old log files in `dir` (a scripts folder), from before the logs moved to scripts\logs: DS2*.log (also DS2*.bw.log and
-// DS2*.<pid>.log) and ds2dev*.log. Only these names; a file that is open is left (the delete fails harmlessly).
-inline void RetireOldLogs(const char* dir) {
-    static const char* const kPatterns[] = {"DS2*.log", "ds2dev*.log"};
-    for (const char* pattern : kPatterns) {
-        char mask[MAX_PATH];
-        sprintf_s(mask, "%s\\%s", dir, pattern);
-        WIN32_FIND_DATAA f;
-        HANDLE h = FindFirstFileA(mask, &f);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            char file[MAX_PATH];
-            sprintf_s(file, "%s\\%s", dir, f.cFileName);
-            DeleteFileA(file);
-        } while (FindNextFileA(h, &f));
-        FindClose(h);
-    }
 }
 
 // Where a plugin's log goes: <scriptsDir>\logs\<name><ext> (ext = ".log", ".bw.log", ".<pid>.log"...). The logs folder is created

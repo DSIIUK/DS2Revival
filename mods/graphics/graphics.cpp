@@ -50,7 +50,7 @@ HRESULT STDMETHODCALLTYPE HookSetSamplerState(IDirect3DDevice9* dev, DWORD sampl
     static unsigned calls = 0;   // diagnostics: a driver that swaps the device's table after creation would silence this hook
     ++calls;
     if (calls == 1 || calls == 5000 || calls == 100000 || calls == 1000000 || calls == 10000000)
-        ds2::log().Write("graphics: SetSamplerState hook call #%u", calls);
+        ds2::log().Detail("graphics: SetSamplerState hook call #%u", calls);
     auto real = g_samplerHook.Original<SetSamplerState_t>(dev);
     if (g_lodBias != 0.0f && !g_bypass && type == D3DSAMP_MIPFILTER && value != D3DTEXF_NONE) {
         DWORD bias;   // the state takes the float's bits
@@ -202,7 +202,7 @@ void __cdecl FixPortraitRect(int* r) {
     r[3] = r[1] + 64;
     if (!g_portraitLogged) {
         g_portraitLogged = true;
-        ds2::log().Write("graphics: HUD portrait grab for %dx%d moved to %d,%d", w, h, r[0], r[1]);
+        ds2::log().Detail("graphics: HUD portrait grab for %dx%d moved to %d,%d", w, h, r[0], r[1]);
     }
 }
 

@@ -78,6 +78,7 @@ What is in it (every setting is explained in DS2Revival.ini, next to DungeonSieg
   Handy      Plugins can be switched off in DS2Revival.ini ([Plugins]); updating = dragging the new files over the
              old ones; the sign-up form and the minimum-spec warning are skipped; mods can say which game they are for.
   Roadmap and what is planned next: https://dsii.uk/roadmap
+  Source code and releases: https://git.dsii.uk/dsii/DS2Revival
 
 Every fix is a separate plugin in the scripts folder and works on its own. All are on by default;
 delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) to turn it off.
@@ -159,8 +160,8 @@ Mods override the game, Broken World's content and its patches. When two mods ch
 loaded later wins: mods load in folder-name order, or in the order of an optional Mods\\load_order.txt (one
 folder name per line, later lines win; "-Name" turns a mod off; folders not listed load after the listed
 ones). Inside one mod, its loose files win over its archives. Folders starting with "_" or "." are ignored.
-Maps in Mods appear in the map list like the game's own. scripts\\logs\\DS2ModLoader.log lists every mod, its files,
-which mod overrides which, and what the game mounted; broken archives are skipped (and logged), never fatal.
+Maps in Mods appear in the map list like the game's own. scripts\\logs\\DS2Revival.log (the lines tagged [DS2ModLoader]) lists every mod, its archives, which
+mod overrides which, and what the game mounted (with [Logging] Detail=1 in DS2Revival.ini: every file too); broken archives are skipped (and logged), never fatal.
 Note: a plain copy of one of the game's own archives in Mods is ignored by the game (it is already loaded);
 put only the changed files in a mod, as loose files or in a new archive.
 
@@ -172,7 +173,7 @@ Which game a mod is for: Broken World loads the main Mods folder first, then its
     wins over the main folder's mods there.
   - Without Games=, Broken World protects its own changes: a loose file of a main-folder mod (or a glTF file's
     converted result) that has the same path as a file in Broken World's own archives (x*.ds2res - the
-    expansion changed it) is skipped, each one named in DS2ModLoader.log. Games=both says "this mod is
+    expansion changed it) is skipped, each one named in DS2Revival.log. Games=both says "this mod is
     meant for both" and loads everything. Archives (.ds2res/.ds2map) are loaded whole or not at all.
   - Files and archives straight in Mods (no folder) have no modinfo.ini: they load in both games, with the
     protection above for glTF files. Put such a mod into a folder to give it a modinfo.ini.
@@ -190,7 +191,7 @@ keeps one plugin out of Broken World (1 = both games, 0 = off, ds2 = Dungeon Sie
 If you do not own Broken World, the folder does nothing: the game is only started as Broken World when
 Broken World\\DungeonSiege2.exe exists. You can delete the folder.
 Updating from an older version: older archives put full copies of the plugins into Broken World\\scripts. Delete the .asi
-files there except DS2Revival.asi; while they exist they run instead of the main folder's plugins (scripts\\logs\\DS2Revival.log
+files there except DS2Revival.asi; while they exist they run instead of the main folder's plugins (scripts\\logs\\DS2Revival.bw.log
 in the main Dungeon Siege 2 folder says so).
 A Broken World folder on its own (not inside the Dungeon Siege 2 folder): drag version.dll and the scripts folder of this
 archive into the Broken World folder, the plugins work on their own there, and ignore the archive's "Broken World" folder.
@@ -198,8 +199,8 @@ archive into the Broken World folder, the plugins work on their own there, and i
 Linux / Steam Deck (Proton): the plugins load through version.dll (the ASI loader). Wine and Valve's Proton may prefer their
 own built-in version.dll, in which case nothing of this loads. In Steam, open the game's Properties, Launch Options and enter
   WINEDLLOVERRIDES="version=n,b" %command%
-(n,b = prefer the native version.dll in the game folder). The plugin logs appear in the game folder
-(steamapps/common/Dungeon Siege 2/scripts/logs/<plugin>.log); if there are none, the override is not applied. Broken World is
+(n,b = prefer the native version.dll in the game folder). The plugins' log appears in the game folder
+(steamapps/common/Dungeon Siege 2/scripts/logs/DS2Revival.log); if there is none, the override is not applied. Broken World is
 started by the game folder's launcher as on Windows (hold Shift for the original game) and needs the same launch option.
 Multiplayer under Proton uses our DirectPlay replacement (DS2Revival.ini [Network] DirectPlay=auto picks it, because Proton's built-in
 DirectPlay cannot host).
@@ -226,7 +227,9 @@ Version" line at the end of the file keeps count). A value you chose yourself st
 default file back, delete DS2Revival.ini: it is created again at the next start.
 Versions 1.2.0 and 1.2.1 kept the file in the scripts folder; the first start of this version moves it next to DungeonSiege2.exe.
 
-Logs: the plugins write their log files (DS2Widescreen.log, DS2Multiplayer.log, ...) to scripts\\logs. Please send them when you report a problem.
+Logs: all plugins write one log file per game start, scripts\\logs\\DS2Revival.log (DS2Revival.bw.log for Broken World), each line
+tagged with the plugin; the last three runs are kept (DS2Revival.1.log, ...). Please send DS2Revival.log (and .bw.log) when you
+report a problem. [Logging] Detail=1 in DS2Revival.ini makes it much longer (every patch address) - only when asked.
 """
 
 

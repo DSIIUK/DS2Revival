@@ -539,8 +539,8 @@ bool ConvertSource(const Context& cx, const std::wstring& modName, const Source&
                      U8(target).c_str(), animation ? "animation" : res.skinned ? "skinned mesh" : "static mesh",
                      static_cast<unsigned>(res.textures.size()), static_cast<unsigned>(animation ? 1 : res.anims.size()),
                      GetTickCount64() - t0);
-    for (size_t i = 1; i < files.size(); ++i) ds2::log().Write("    + %s", U8(files[i].first).c_str());
-    for (const auto& w : res.warnings) ds2::log().Write("    note: %s", w.c_str());
+    for (size_t i = 1; i < files.size(); ++i) ds2::log().Detail("    + %s", U8(files[i].first).c_str());
+    for (const auto& w : res.warnings) ds2::log().Detail("    note: %s", w.c_str());
     return true;
 }
 
@@ -617,7 +617,7 @@ std::vector<std::string> Prepare(const std::vector<ModInfo>& mods, const std::ve
             ds2::log().Write("glTF: no naming key (art\\namingkey*.nnk) found in the game's tanks - glTF files skipped");
             return result;
         }
-        ds2::log().Write("glTF: naming key from %s (%u folders)", nk.source.c_str(), static_cast<unsigned>(nk.tree.size()));
+        ds2::log().Detail("glTF: naming key from %s (%u folders)", nk.source.c_str(), static_cast<unsigned>(nk.tree.size()));
     }
     char header[96];
     sprintf_s(header, "%s %08x", kCacheVersion, nk.hash);

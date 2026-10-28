@@ -39,6 +39,7 @@
 namespace widescreen::hud {
 bool Wanted(const ds2::Ini& ini);
 bool Install();
+void BeforeCreate();
 void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void BeforePresent(IDirect3DDevice9* dev);
@@ -46,6 +47,7 @@ void Revalidate(IDirect3DDevice9* dev);
 void AfterPresent(IDirect3DDevice9* dev);
 void WorldFinished(IDirect3DDevice9* dev);
 bool BindInterface(IDirect3DDevice9* dev);
+bool BindRadar(IDirect3DDevice9* dev, void* radar);
 void UnbindInterface();
 }  // namespace widescreen::hud
 
@@ -66,6 +68,11 @@ namespace {
 enum class Mode { Off, Window, Borderless };
 Mode g_mode = Mode::Borderless;
 enum class MenuScale { Smooth, Sharp, Integer };
+// [Display] MenuBars: what fills the side bars around the menus (prototype). black = nothing; blur = the menu picture covering the
+// whole screen, strongly blurred and dark; blurlight = lighter blur, less dark; mirror = the picture mirrored outwards, dark.
+enum class MenuBars { Black, Blur, BlurLight, Mirror };
+MenuBars g_bars = MenuBars::Blur;
+bool g_barsFailed = false;
 bool g_remix = false;   // RTX Remix profile (RemixProfile)
 MenuScale g_menuScale = MenuScale::Sharp;
 int g_width = 0, g_height = 0;   // requested resolution (0 = desktop)
@@ -185,6 +192,7 @@ void UpdateMonitor(HWND h) {
 IDirect3DDevice9* g_bigDevice = nullptr;   // the device whose back buffer we enlarged (null: none)
 UINT g_gameW = 0, g_gameH = 0;              // the back-buffer size that device's game asked for
 IDirect3DSurface9* g_upscaled = nullptr;    // nearest-neighbour upscale of the game's corner
+IDirect3DTexture9* g_upscaledTex = nullptr; // the same surface as a texture (only with MenuBars: the mirror look samples it)
 UINT g_upW = 0, g_upH = 0;
 bool g_scaleFailed = false;
 // The game's own picture, kept across our scaling: the scaled frame is written over the back buffer's corner, and the
@@ -193,9 +201,41 @@ bool g_scaleFailed = false;
 IDirect3DSurface9* g_corner = nullptr;
 bool g_cornerValid = false;
 
+// MenuBars resources (default pool: released before every Reset and new device with the rest).
+constexpr int kMaxBlurLevels = 4;
+struct BlurLevel {
+    IDirect3DTexture9* tex = nullptr;
+    IDirect3DSurface9* surf = nullptr;
+    UINT w = 0, h = 0;
+};
+BlurLevel g_level[kMaxBlurLevels];   // the picture halved again and again (linear StretchRect = a 2x2 box each step)
+int g_levelCount = 0;
+UINT g_levelCropW = 0, g_levelCropH = 0;
+IDirect3DStateBlock9* g_barState = nullptr;
+IDirect3DQuery9 *g_qDisjoint = nullptr, *g_qStart = nullptr, *g_qEnd = nullptr, *g_qFreq = nullptr;   // DS2_MENUBARS_STATS only
+
+void ReleaseBars() {
+    for (BlurLevel& l : g_level) {
+        if (l.surf) l.surf->Release();
+        if (l.tex) l.tex->Release();
+        l = BlurLevel();
+    }
+    g_levelCount = 0;
+    g_levelCropW = g_levelCropH = 0;
+    if (g_barState) g_barState->Release();
+    g_barState = nullptr;
+}
+
 void ReleaseUpscaled() {
+    ReleaseBars();
+    for (IDirect3DQuery9** q : {&g_qDisjoint, &g_qStart, &g_qEnd, &g_qFreq}) {   // (not in ReleaseBars: DrawBars calls that mid-measurement)
+        if (*q) (*q)->Release();
+        *q = nullptr;
+    }
     if (g_upscaled) g_upscaled->Release();
     g_upscaled = nullptr;
+    if (g_upscaledTex) g_upscaledTex->Release();
+    g_upscaledTex = nullptr;
     if (g_corner) g_corner->Release();
     g_corner = nullptr;
     g_cornerValid = false;
@@ -205,14 +245,245 @@ void ReleaseUpscaled() {
 // Enlarge this back buffer? Only for the windowed, single-sampled devices the game makes smaller than the monitor
 // (the 800x600 front end) and that fit inside it; the world's device already has the monitor's size.
 bool WantBigBackBuffer(const D3DPRESENT_PARAMETERS* pp) {
-    return g_mode == Mode::Borderless && g_menuScale != MenuScale::Smooth && !g_scaleFailed && pp && pp->Windowed &&
-           pp->MultiSampleType == D3DMULTISAMPLE_NONE && pp->BackBufferWidth > 0 && pp->BackBufferHeight > 0 &&
+    return g_mode == Mode::Borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black) && !g_scaleFailed && pp &&
+           pp->Windowed && pp->MultiSampleType == D3DMULTISAMPLE_NONE && pp->BackBufferWidth > 0 && pp->BackBufferHeight > 0 &&
            MonW() > 0 && pp->BackBufferWidth <= static_cast<UINT>(MonW()) && pp->BackBufferHeight <= static_cast<UINT>(MonH()) &&
            (pp->BackBufferWidth < static_cast<UINT>(MonW()) || pp->BackBufferHeight < static_cast<UINT>(MonH()));
 }
 
+const char* MenuScaleName() {
+    return g_menuScale == MenuScale::Integer ? "integer" : g_menuScale == MenuScale::Smooth ? "smooth" : "sharp";
+}
+
+// A render target that is also a texture (default pool): the texture keeps one reference, the level-0 surface another.
+bool CreateRenderTexture(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT fmt, IDirect3DTexture9** tex, IDirect3DSurface9** surf) {
+    if (FAILED(dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, tex, nullptr))) return false;
+    if (FAILED((*tex)->GetSurfaceLevel(0, surf))) {
+        (*tex)->Release();
+        *tex = nullptr;
+        return false;
+    }
+    return true;
+}
+
+// ---- MenuBars: the side bars filled with the menu picture ---------------------------------------------------------------
+struct BarVertex {
+    float x, y, z, rhw;
+    DWORD color;
+    float u, v;
+};
+
+struct BarLook {
+    float brightness;   // modulates the picture
+    int levels;         // 0 = no blur (mirror); else the number of halvings (blur radius ~ 2^levels source pixels)
+};
+BarLook LookOf(MenuBars b) {
+    switch (b) {
+        case MenuBars::Blur: return {0.40f, 4};
+        case MenuBars::BlurLight: return {0.62f, 2};
+        default: return {0.45f, 0};
+    }
+}
+
+// The four rectangles around the fitted menu rectangle, covered by one textured draw. Blur: the cropped picture (aspect-fill:
+// the monitor's aspect, centred, top/bottom cropped on a wide screen) in its smallest level over the whole back buffer.
+// Mirror: the upscaled menu picture, mirrored (address mode) beyond its own edges.
+bool DrawBars(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc, const RECT& d) {
+    const BarLook look = LookOf(g_bars);
+    const float mw = static_cast<float>(desc.Width), mh = static_cast<float>(desc.Height);
+    const float dw = static_cast<float>(d.right - d.left), dh = static_cast<float>(d.bottom - d.top);
+    IDirect3DTexture9* tex = nullptr;
+    if (look.levels > 0) {
+        if (!g_cornerValid || !g_corner) return false;
+        // aspect-fill crop in the game's picture
+        LONG cw = static_cast<LONG>(g_gameW), ch = static_cast<LONG>(g_gameH);
+        if (static_cast<LONGLONG>(desc.Width) * g_gameH > static_cast<LONGLONG>(desc.Height) * g_gameW) {
+            ch = static_cast<LONG>(static_cast<LONGLONG>(g_gameW) * desc.Height / desc.Width);
+        } else {
+            cw = static_cast<LONG>(static_cast<LONGLONG>(g_gameH) * desc.Width / desc.Height);
+        }
+        if (ch < 2) ch = 2;
+        if (cw < 2) cw = 2;
+        RECT crop{(static_cast<LONG>(g_gameW) - cw) / 2, (static_cast<LONG>(g_gameH) - ch) / 2, 0, 0};
+        crop.right = crop.left + cw;
+        crop.bottom = crop.top + ch;
+        if (g_levelCount != look.levels || g_levelCropW != static_cast<UINT>(cw) || g_levelCropH != static_cast<UINT>(ch)) {
+            ReleaseBars();
+            for (int i = 0; i < look.levels; ++i) {
+                BlurLevel& l = g_level[i];
+                l.w = static_cast<UINT>(cw) >> (i + 1);
+                l.h = static_cast<UINT>(ch) >> (i + 1);
+                if (l.w < 2) l.w = 2;
+                if (l.h < 2) l.h = 2;
+                if (!CreateRenderTexture(dev, l.w, l.h, desc.Format, &l.tex, &l.surf)) return false;
+                g_levelCount = i + 1;
+            }
+            g_levelCropW = cw;
+            g_levelCropH = ch;
+        }
+        if (FAILED(dev->StretchRect(g_corner, &crop, g_level[0].surf, nullptr, D3DTEXF_LINEAR))) return false;
+        for (int i = 1; i < look.levels; ++i)
+            if (FAILED(dev->StretchRect(g_level[i - 1].surf, nullptr, g_level[i].surf, nullptr, D3DTEXF_LINEAR))) return false;
+        tex = g_level[look.levels - 1].tex;
+    } else {
+        tex = g_upscaledTex;
+        if (!tex) return false;
+    }
+    if (!g_barState && FAILED(dev->CreateStateBlock(D3DSBT_ALL, &g_barState))) return false;
+
+    // (x, y) in back-buffer pixels -> texture coordinates
+    auto vertex = [&](float x, float y) {
+        BarVertex v{x - 0.5f, y - 0.5f, 0.0f, 1.0f, 0, 0, 0};
+        const DWORD g = static_cast<DWORD>(look.brightness * 255.0f + 0.5f);
+        v.color = D3DCOLOR_XRGB(g, g, g);
+        if (look.levels > 0) {
+            v.u = x / mw;
+            v.v = y / mh;
+        } else {
+            v.u = (x - d.left) / dw;
+            v.v = (y - d.top) / dh;
+        }
+        return v;
+    };
+    const RECT parts[4] = {{0, 0, static_cast<LONG>(desc.Width), d.top},
+                           {0, d.bottom, static_cast<LONG>(desc.Width), static_cast<LONG>(desc.Height)},
+                           {0, d.top, d.left, d.bottom},
+                           {d.right, d.top, static_cast<LONG>(desc.Width), d.bottom}};
+    BarVertex verts[24];
+    int n = 0;
+    for (const RECT& r : parts) {
+        if (r.right <= r.left || r.bottom <= r.top) continue;
+        const float x0 = static_cast<float>(r.left), y0 = static_cast<float>(r.top), x1 = static_cast<float>(r.right),
+                    y1 = static_cast<float>(r.bottom);
+        verts[n++] = vertex(x0, y0);
+        verts[n++] = vertex(x1, y0);
+        verts[n++] = vertex(x0, y1);
+        verts[n++] = vertex(x1, y0);
+        verts[n++] = vertex(x1, y1);
+        verts[n++] = vertex(x0, y1);
+    }
+    if (n == 0) return true;
+
+    IDirect3DSurface9* target = nullptr;
+    dev->GetRenderTarget(0, &target);
+    D3DVIEWPORT9 oldVp{};
+    dev->GetViewport(&oldVp);
+    g_barState->Capture();
+    if (target != bb) dev->SetRenderTarget(0, bb);
+    const D3DTEXTUREADDRESS address = look.levels > 0 ? D3DTADDRESS_CLAMP : D3DTADDRESS_MIRROR;
+    dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    dev->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
+    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+    dev->SetRenderState(D3DRS_SPECULARENABLE, FALSE);
+    dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+    dev->SetVertexShader(nullptr);
+    dev->SetPixelShader(nullptr);
+    dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    dev->SetTexture(0, tex);
+    dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, address);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, address);
+    dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+    D3DVIEWPORT9 vp{0, 0, desc.Width, desc.Height, 0.0f, 1.0f};
+    dev->SetViewport(&vp);
+    bool ok = false;
+    if (SUCCEEDED(dev->BeginScene())) {
+        ok = SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, n / 3, verts, sizeof(BarVertex)));
+        dev->EndScene();
+    }
+    g_barState->Apply();
+    dev->SetViewport(&oldVp);
+    if (target) {
+        if (target != bb) dev->SetRenderTarget(0, target);
+        target->Release();
+    }
+    return ok;
+}
+
+// Cost of the bars, logged once after 300 frames when the environment variable DS2_MENUBARS_STATS is set: CPU time of the calls and
+// GPU time between two timestamp queries around them (the queries are polled right away, which stalls the CPU - measurement only).
+struct BarStats {
+    int frames = 0;
+    double cpuMs = 0, gpuMs = 0;
+    int gpuSamples = 0;
+    bool done = false;
+    int enabled = -1;
+};
+BarStats g_stats;
+
+bool MakeQuery(IDirect3DDevice9* dev, D3DQUERYTYPE type, IDirect3DQuery9** q) { return *q || SUCCEEDED(dev->CreateQuery(type, q)); }
+
+template <typename T>
+bool PollQuery(IDirect3DQuery9* q, T* out) {
+    for (int i = 0; i < 2000000; ++i) {
+        HRESULT hr = q->GetData(out, sizeof(T), D3DGETDATA_FLUSH);
+        if (hr == S_OK) return true;
+        if (FAILED(hr)) return false;
+    }
+    return false;
+}
+
+bool DrawBarsMeasured(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc, const RECT& d) {
+    if (g_stats.enabled < 0) {
+        char v[8] = "";
+        g_stats.enabled = GetEnvironmentVariableA("DS2_MENUBARS_STATS", v, sizeof(v)) > 0 ? (v[0] == 'c' ? 2 : 1) : 0;   // "cpu": no GPU queries
+    }
+    if (!g_stats.enabled || g_stats.done) return DrawBars(dev, bb, desc, d);
+    bool gpu = g_stats.enabled == 1 && MakeQuery(dev, D3DQUERYTYPE_TIMESTAMPDISJOINT, &g_qDisjoint) && MakeQuery(dev, D3DQUERYTYPE_TIMESTAMP, &g_qStart) &&
+               MakeQuery(dev, D3DQUERYTYPE_TIMESTAMP, &g_qEnd) && MakeQuery(dev, D3DQUERYTYPE_TIMESTAMPFREQ, &g_qFreq);
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    if (gpu) {
+        g_qDisjoint->Issue(D3DISSUE_BEGIN);
+        g_qFreq->Issue(D3DISSUE_END);
+        g_qStart->Issue(D3DISSUE_END);
+    }
+    QueryPerformanceCounter(&t0);
+    bool ok = DrawBars(dev, bb, desc, d);
+    QueryPerformanceCounter(&t1);
+    g_stats.cpuMs += (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
+    if (gpu) {
+        g_qEnd->Issue(D3DISSUE_END);
+        g_qDisjoint->Issue(D3DISSUE_END);
+        BOOL disjoint = TRUE;
+        UINT64 a = 0, b = 0, freq = 0;
+        if (PollQuery(g_qDisjoint, &disjoint) && !disjoint && PollQuery(g_qStart, &a) && PollQuery(g_qEnd, &b) && PollQuery(g_qFreq, &freq) &&
+            freq) {
+            g_stats.gpuMs += static_cast<double>(b - a) * 1000.0 / static_cast<double>(freq);
+            ++g_stats.gpuSamples;
+        }
+    }
+    if (++g_stats.frames >= 300) {
+        g_stats.done = true;
+        ds2::log().Detail("display: MenuBars stats over %d frames: CPU %.3f ms/frame, GPU %.3f ms/frame (%d timestamp samples)", g_stats.frames,
+                         g_stats.cpuMs / g_stats.frames, g_stats.gpuSamples ? g_stats.gpuMs / g_stats.gpuSamples : -1.0, g_stats.gpuSamples);
+    }
+    return ok;
+}
+
 // The game's corner -> (nearest-neighbour, whole multiple) g_upscaled -> the fitted rectangle of the back buffer
-// (linear for sharp: a downscale by less than one step; a 1:1 copy for integer), black around it.
+// (linear for sharp: a downscale by less than one step; a 1:1 copy for integer), the bars around it.
+// smooth (with MenuBars only): one step, a plain linear enlargement like the driver's stretch.
 bool ScaleMenuFrame(IDirect3DDevice9* dev) {
     RECT d = DestRect();
     UINT dw = d.right - d.left, dh = d.bottom - d.top;
@@ -223,16 +494,21 @@ bool ScaleMenuFrame(IDirect3DDevice9* dev) {
     bb->GetDesc(&desc);
     UINT k = (dw + g_gameW - 1) / g_gameW, kh = (dh + g_gameH - 1) / g_gameH;
     if (kh > k) k = kh;
-    if (k < 1) k = 1;
+    if (k < 1 || g_menuScale == MenuScale::Smooth) k = 1;
     UINT uw = g_gameW * k, uh = g_gameH * k;
     HRESULT hr = S_OK;
-    if (!g_upscaled || g_upW != uw || g_upH != uh) {
+    const bool barsWanted = g_bars != MenuBars::Black && !g_barsFailed;
+    if (!g_upscaled || g_upW != uw || g_upH != uh || (barsWanted && !g_upscaledTex)) {
         ReleaseUpscaled();
-        hr = dev->CreateRenderTarget(uw, uh, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_upscaled, nullptr);
+        if (barsWanted) {
+            hr = CreateRenderTexture(dev, uw, uh, desc.Format, &g_upscaledTex, &g_upscaled) ? S_OK : E_FAIL;
+        } else {
+            hr = dev->CreateRenderTarget(uw, uh, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_upscaled, nullptr);
+        }
         if (SUCCEEDED(hr)) {
             g_upW = uw, g_upH = uh;
-            ds2::log().Write("display: menus %ux%u -> %ux%u (nearest) -> %ux%u (%s)", g_gameW, g_gameH, uw, uh, dw, dh,
-                             g_menuScale == MenuScale::Integer ? "integer" : "sharp");
+            ds2::log().Detail("display: menus %ux%u -> %ux%u (nearest) -> %ux%u (%s%s)", g_gameW, g_gameH, uw, uh, dw, dh, MenuScaleName(),
+                             barsWanted ? ", MenuBars" : "");
         }
     }
     RECT src{0, 0, static_cast<LONG>(g_gameW), static_cast<LONG>(g_gameH)};
@@ -242,12 +518,21 @@ bool ScaleMenuFrame(IDirect3DDevice9* dev) {
     if (SUCCEEDED(hr)) g_cornerValid = true;
     if (SUCCEEDED(hr)) hr = dev->StretchRect(bb, &src, g_upscaled, nullptr, D3DTEXF_POINT);
     if (SUCCEEDED(hr)) hr = dev->StretchRect(g_upscaled, nullptr, bb, &d, (uw == dw && uh == dh) ? D3DTEXF_POINT : D3DTEXF_LINEAR);
-    // Black around the fitted rectangle (the game's corner may reach outside it). After the copy: if that fails,
-    // the corner is still intact for the fallback.
+    // Around the fitted rectangle (the game's corner may reach outside it): the picture-filled bars, else black. After the copy: if
+    // that fails, the corner is still intact for the fallback.
     LONG bw = static_cast<LONG>(desc.Width), bh = static_cast<LONG>(desc.Height);
+    bool filled = false;
+    if (SUCCEEDED(hr) && barsWanted && (d.left > 0 || d.top > 0 || d.right < bw || d.bottom < bh)) {
+        filled = DrawBarsMeasured(dev, bb, desc, d);
+        if (!filled) {
+            ds2::log().Write("display: MenuBars failed, bars stay black");
+            g_barsFailed = true;
+            ReleaseBars();
+        }
+    }
     const RECT around[4] = {{0, 0, bw, d.top}, {0, d.bottom, bw, bh}, {0, d.top, d.left, d.bottom}, {d.right, d.top, bw, d.bottom}};
     for (const RECT& r : around)
-        if (SUCCEEDED(hr) && r.right > r.left && r.bottom > r.top) hr = dev->ColorFill(bb, &r, D3DCOLOR_XRGB(0, 0, 0));
+        if (SUCCEEDED(hr) && !filled && r.right > r.left && r.bottom > r.top) hr = dev->ColorFill(bb, &r, D3DCOLOR_XRGB(0, 0, 0));
     bb->Release();
     if (FAILED(hr)) {
         ds2::log().Write("display: menu scaling failed (0x%08lX), using the driver's stretch", static_cast<unsigned long>(hr));
@@ -307,12 +592,13 @@ void NoteBackBuffer(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool
         g_gameW = pp->BackBufferWidth;
         g_gameH = pp->BackBufferHeight;
         ds2::log().Write("display: %ux%u device gets a %dx%d back buffer (MenuScale=%s)", g_gameW, g_gameH, MonW(), MonH(),
-                         g_menuScale == MenuScale::Integer ? "integer" : "sharp");
+                         MenuScaleName());
     }
 }
 
 void OnBeforeCreate() {
     ReleaseUpscaled();   // the game replaces its device (front end <-> world)
+    if (g_hudOn) widescreen::hud::BeforeCreate();
     g_bigDevice = nullptr;
 }
 
@@ -407,7 +693,7 @@ HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR title, DWORD style,
 
 void SetVirtualSize(int w, int h) {
     if (w <= 0 || h <= 0) return;
-    if (g_vw != w || g_vh != h) ds2::log().Write("display: game size %dx%d", w, h);
+    if (g_vw != w || g_vh != h) ds2::log().Detail("display: game size %dx%d", w, h);
     g_vw = w;
     g_vh = h;
 }
@@ -513,7 +799,7 @@ void CursorStatsSet(POINT set) {
     QueryPerformanceCounter(&now);
     if (c.sets && (now.QuadPart - c.windowStart.QuadPart) > c.freq.QuadPart) {
         unsigned n = c.exact + c.stale + c.moved;
-        ds2::log().Write("cursor: %u recentres, %u reads in %.1f s; read after a recentre: %u exact, %u still the old "
+        ds2::log().Detail("cursor: %u recentres, %u reads in %.1f s; read after a recentre: %u exact, %u still the old "
                          "position, %u elsewhere (avg %.1f px, max %.0f px off); avg %.0f us after the recentre",
                          c.sets, c.gets,
                          static_cast<double>(now.QuadPart - c.windowStart.QuadPart) / static_cast<double>(c.freq.QuadPart),
@@ -530,7 +816,7 @@ void CursorStatsSet(POINT set) {
 
 // With LogCursor: every wheel message the window receives (a notch is 120; smooth-scrolling wheels send less).
 void LogWheel(UINT, WPARAM wp) {
-    if (g_cs.on) ds2::log().Write("cursor: wheel %d", static_cast<int>(static_cast<short>(HIWORD(wp))));
+    if (g_cs.on) ds2::log().Detail("cursor: wheel %d", static_cast<int>(static_cast<short>(HIWORD(wp))));
 }
 
 BOOL WINAPI HookGetCursorPos(LPPOINT p) {
@@ -623,7 +909,7 @@ void BuildCommandLine() {
         strcat_s(extra, cap);
     }
     sprintf_s(g_cmdline, "%s%s", orig, extra);
-    ds2::log().Write("display: command line +%s", extra[0] ? extra : " (nothing: set on the command line)");
+    ds2::log().Detail("display: command line +%s", extra[0] ? extra : " (nothing: set on the command line)");
 }
 
 // ---- device reset: retry instead of dying ----------------------------------------------------------
@@ -728,7 +1014,7 @@ void InstallDisplay(const ds2::Ini& ini) {
         if (ds2::excursor::Applies(true, mode, GetCommandLineA()))
             ds2::log().Write("display: exclusive fullscreen pointer: %d of 2 sites skipped", ds2::excursor::Apply());
         else
-            ds2::log().Write("display: exclusive fullscreen pointer: not needed (Mode=%s, the game runs windowed)", mode);
+            ds2::log().Detail("display: exclusive fullscreen pointer: not needed (Mode=%s, the game runs windowed)", mode);
     }
     DWORD bb = ds2::FindUnique(kBackBufferFailPattern);
     if (ini.Bool("Display", "RetryDeviceReset", true) && bb) {
@@ -756,31 +1042,47 @@ void InstallDisplay(const ds2::Ini& ini) {
     // quality is DS2Graphics'.
     char menuScale[16];
     g_revalidate = ini.Bool("Display", "RevalidateHooks", true);
+    const bool reuseDevice = ini.Bool("Display", "ReuseDevice", false);   // the hub resets one device instead of replacing it (d3dhub.h)
     ini.String("Display", "MenuScale", "sharp", menuScale, sizeof(menuScale));
     g_menuScale = _stricmp(menuScale, "smooth") == 0    ? MenuScale::Smooth
                   : _stricmp(menuScale, "integer") == 0 ? MenuScale::Integer
                                                         : MenuScale::Sharp;
+    char menuBars[16];
+    ini.String("Display", "MenuBars", "blur", menuBars, sizeof(menuBars));
+    g_bars = _stricmp(menuBars, "blur") == 0        ? MenuBars::Blur
+             : _stricmp(menuBars, "blurlight") == 0 ? MenuBars::BlurLight
+             : _stricmp(menuBars, "mirror") == 0    ? MenuBars::Mirror
+                                                    : MenuBars::Black;
     char renderer[16];
     ini.String("Graphics", "Renderer", "auto", renderer, sizeof(renderer), "Display");
     bool remix = g_remix = ds2::RemixProfile(renderer);
     if (remix) {
         g_menuScale = MenuScale::Smooth;
+        g_bars = MenuBars::Black;
         ds2::log().Write("display: RTX Remix profile (Renderer): MenuScale=smooth, HudScale=1; Direct3D hooks only for RemixSky/RemixSkipOffscreen");
     }
     bool borderless = g_mode == Mode::Borderless;
-    bool menus = borderless && g_menuScale != MenuScale::Smooth;
+    bool menus = borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black);
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
     bool hud = !remix && borderless && widescreen::hud::Wanted(ini);
     bool photo = !remix && widescreen::photo::Wanted();
-    if (menus || hud || photo || remixHooks || borderless) {
+    if (menus || hud || photo || remixHooks || borderless || reuseDevice) {
         const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
         if (hub) {
             if (!g_revalidate) hub->SetRevalidate(false);
+            if (reuseDevice) {
+                if (ds2::d3dhub::HasReuse(hub)) {
+                    hub->SetReuseDevice(true);
+                    ds2::log().Write("display: ReuseDevice=1 - the game's device is reset and handed out again instead of being replaced");
+                } else {
+                    ds2::log().Write("SKIP display: ReuseDevice (the Direct3D hub of %s is older and has no device reuse)", hub->owner ? hub->owner : "another plugin");
+                }
+            }
             ds2::d3dhub::Callbacks cb;
             cb.name = "DS2Widescreen display";
             cb.priority = ds2::d3dhub::kPrioHud;
             if (menus) cb.AdjustParams = OnAdjustParams;
-            if (menus || hud || remixHooks) {
+            if (menus || hud || remixHooks || reuseDevice) {
                 cb.BeforeCreate = OnBeforeCreate;
                 cb.BeforeReset = OnBeforeReset;
                 cb.Created = OnCreated;
@@ -788,13 +1090,14 @@ void InstallDisplay(const ds2::Ini& ini) {
             }
             if (hud) cb.Frame = OnFrame;
             if (borderless) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
-            DWORD haveMain = (menus || hud || remixHooks || borderless) ? hub->Register(&cb) : 0;   // photo mode registers its own below
+            DWORD haveMain = (menus || hud || remixHooks || borderless || reuseDevice) ? hub->Register(&cb) : 0;   // photo mode registers its own below
             if (hud) {
                 ds2::d3dhub::Callbacks h;
                 h.name = "DS2Widescreen HUD scale";
                 h.priority = ds2::d3dhub::kPrioHud;
                 h.WorldFinished = widescreen::hud::WorldFinished;
                 h.BindInterface = widescreen::hud::BindInterface;
+                h.BindRadar = widescreen::hud::BindRadar;
                 h.UnbindInterface = widescreen::hud::UnbindInterface;
                 DWORD have = hub->Register(&h) | (haveMain & ds2::d3dhub::kHavePresent);   // (the composite is the display callback's Present)
                 const DWORD need = ds2::d3dhub::kHaveDevice | ds2::d3dhub::kHavePresent | ds2::d3dhub::kHaveWorld;

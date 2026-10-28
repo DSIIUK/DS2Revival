@@ -2,7 +2,7 @@
 
 Plugins that bring Dungeon Siege II (Steam v2.3) and its expansion Broken World back to life on modern Windows:
 online and LAN multiplayer through a GameSpy-replacement server, borderless widescreen, and fixes. Player
-download and install guide: <https://dsii.uk>.
+download and install guide: <https://dsii.uk>. Source code and releases: <https://git.dsii.uk/dsii/DS2Revival>.
 
 | Folder | Plugin | What it does |
 |---|---|---|
@@ -34,7 +34,7 @@ the pinned Ultimate ASI Loader release (SHA-256 checked), builds the five plugin
 
 ## CI and releases
 
-`.forgejo/workflows/build.yml` runs `tools/ci_build.py` on Codeberg's hosted runners: every push to `main`
+`.forgejo/workflows/build.yml` runs `tools/ci_build.py` on the project's own CI runner: every push to `main`
 uploads the zip as a workflow artifact, and every `v*` tag publishes a release with `DS2Revival.zip` and
 `DS2Revival.zip.sha256` attached (`tools/ci_release.py`).
 
