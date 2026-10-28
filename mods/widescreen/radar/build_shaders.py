@@ -40,6 +40,20 @@ def main():
                 out.append('    ' + ', '.join('0x%08x' % w for w in words[i:i + 8]) + ',')
             out.append('};')
             print('variant %d (%s) %d bytes' % (idx, '+'.join(defs) or 'position only', len(data)))
+        out.append('')
+        # the pixel shader of HudRender=native (ui_ps.hlsl): sharp bilinear sampling, ps_2_0
+        obj = os.path.join(tmp, 'ps.cso')
+        r = subprocess.run([fxc, '/nologo', '/T', 'ps_2_0', '/E', 'UiPS', '/O3', '/Fo', obj, os.path.join(HERE, 'ui_ps.hlsl')],
+                           capture_output=True, text=True, cwd=HERE)
+        if r.returncode:
+            sys.exit('ui_ps failed:\n%s%s' % (r.stdout, r.stderr))
+        data = open(obj, 'rb').read()
+        words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
+        out.append('static const unsigned long g_uiPSCode[] = {')
+        for i in range(0, len(words), 8):
+            out.append('    ' + ', '.join('0x%08x' % w for w in words[i:i + 8]) + ',')
+        out.append('};')
+        print('ui pixel shader %d bytes' % len(data))
     open(os.path.join(HERE, 'radar_shaders.h'), 'w', newline='\n').write('\n'.join(out) + '\n')
     print('wrote radar_shaders.h')
 

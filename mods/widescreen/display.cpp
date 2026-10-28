@@ -1373,10 +1373,10 @@ void InstallDisplay(const ds2::Ini& ini) {
     widescreen::hud::SetWideMenus(g_wideMenus);
     bool menus = borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black);
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
-    bool hud = !remix && hudMode && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
+    bool hud = !remix && (hudMode || ini.Bool("HudDev", "HudTestWindowed", false)) && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
     bool photo = !remix && widescreen::photo::Wanted();
     // Mode=window: the game's windowed world must have an interface the size of its screen (shellsync.cpp; the Wine/Proton case)
-    const bool shellSync = !remix && g_mode == Mode::Window && widescreen::shellsync::Install();
+    const bool shellSync = !remix && g_mode == Mode::Window && !ini.Bool("HudDev", "HudTestWindowed", false) && widescreen::shellsync::Install();
     if (menus || hud || photo || remixHooks || borderless || reuseDevice || shellSync) {
         const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
         if (hub) {

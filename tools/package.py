@@ -311,6 +311,10 @@ def build(with_controller=False):
     os.makedirs(os.path.join(DIST, 'tools'))
     shutil.copy(os.path.join(ROOT, 'tools', 'ds2_unlock.py'), os.path.join(DIST, 'tools'))
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
+    # The fonts of [Display] HudText (scripts\\fonts): Ringbearer with the complete contents of its original archive (its
+    # licence allows free distribution only that way), Cinzel with its SIL Open Font License.
+    for face in ('Ringbearer', 'Cinzel'):
+        shutil.copytree(os.path.join(ROOT, 'mods', 'widescreen', 'fonts', face), os.path.join(DIST, 'scripts', 'fonts', face))
     if with_controller:   # opt-in preview: a folder beside scripts\, never loaded until the player copies it in
         opt = os.path.join(DIST, 'Optional - controller')
         os.makedirs(opt)

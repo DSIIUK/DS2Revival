@@ -32,11 +32,39 @@ namespace widescreen {
 void WorldSize(int* w, int* h);
 bool Borderless();
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);   // display.cpp (WideMenus)
+namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
+bool Wanted(const ds2::Ini& ini);
+int Mode(int override_);
+bool Install();
+IDirect3DBaseTexture9* Swap(IDirect3DDevice9* dev, float scale, int mode);
+void Release();
+}
 }
 
 namespace {
 
 enum class Filter { Sharp, Smooth, Point };
+
+// [Display] HudRender=layer|native: how the interface is drawn at HudScale > 1 (see "the interface at native resolution" below).
+// HudNativeFilter picks the texture sampling of native mode: sharp (sharp bilinear), linear (plain bilinear), point, game (what the
+// game asked for). A test harness can change both while the game runs: the control block below (its address is logged at start-up;
+// ds2dev `poke` writes it between two frames). -1 = the setting stands.
+enum class NFilter { Sharp, Linear, Point, Game };
+struct Ctl {
+    volatile int render;      // -1 = setting, 0 = layer, 1 = native
+    volatile int filter;      // -1 = setting, else NFilter
+    volatile int survey;      // 1 = log every draw of the next frame
+    volatile int biasX, biasY;   // native: pixel bias in 1/100 of a screen pixel added after scaling (-9999 = default)
+    volatile int cmd;         // 1 = write the bias to the log
+    volatile int text;        // -1 = setting, else NFilter: sampling of the textures the game filters itself (fonts)
+    volatile int ttf;         // -1 = setting, else the HudText atlas source: 0 game, 1 win, 2 ttf, 3 b1, 4 b2, 5 ofl (hudtext.cpp)
+};
+Ctl g_ctl = {-1, -1, 0, -9999, -9999, 0, -1, -1};
+NFilter g_ntextSetting = NFilter::Game;   // HudNativeTextFilter
+bool g_inUI = false;                   // UIShell::Draw is running in HudRender=native mode
+bool g_surveyFrame = false;            // this frame's draws are logged (Ctl::survey)
+bool g_renderSetting = false;          // HudRender=native
+NFilter g_nfilterSetting = NFilter::Sharp;
 float g_setting = 0;      // [Display] HudScale: 0 = auto
 Filter g_filter = Filter::Sharp;
 float g_scale = 1;        // the scale in use while the HUD is scaled (world size / layout size)
@@ -125,13 +153,14 @@ void Layout(int w, int h, float s) {
 using Resize_t = void(__fastcall*)(void* shell, void* edx, int w, int h);
 Resize_t g_resize;
 bool g_wideMenus = false;   // WideMenus (below)
+bool g_testWindowed = false;   // [Display] HudTestWindowed=1 (test only): HudScale also in Mode=window, so a capture is at the game's own size on any desktop
 int WideShift(void* shell, int* uiW, int* winW, int* winH);
 
 void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     int mw = 0, mh = 0;
     widescreen::WorldSize(&mw, &mh);
     float n = ScaleFor(mh);
-    bool world = widescreen::Borderless() && w == mw && h == mh && n > 1.0f && !g_failed && !g_layerFailed;
+    bool world = (widescreen::Borderless() || g_testWindowed) && w == mw && h == mh && n > 1.0f && !g_failed && !g_layerFailed;
     // The game lays the interface out for the window size when it enters the world, and then shows its loading screen
     // through drawing code of its own (not the UIShell::Draw hooked below: no layer, no composite). With the divided size
     // that screen would be drawn small in the corner, so the division waits for the first frame of the world (ApplyScale).
@@ -420,6 +449,8 @@ void UnbindLayer() {
     g_device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
 }
 
+bool NativeUI();
+
 void __fastcall HookDraw(void* shell, void* edx) {
     int ui = 0, w = 0, h = 0, dx = WideShift(shell, &ui, &w, &h);
     if (dx && g_device && !g_failed) {
@@ -432,8 +463,21 @@ void __fastcall HookDraw(void* shell, void* edx) {
         g_uiH = h;
         g_wideOn = true;
     }
+    if (g_ctl.survey && g_active) {
+        g_ctl.survey = 0;
+        g_surveyFrame = true;
+        ds2::log().Write("survey: frame begin, %s, layout %dx%d, scale %.3f", NativeUI() ? "native" : "layer", g_layerW, g_layerH, g_scale);
+    }
+    if (NativeUI()) {
+        g_inUI = true;   // like the bound layer: until Present (the tip boxes, chat and the "game paused" text are drawn after UIShell::Draw)
+        if (g_surveyFrame) ds2::log().Write("survey: UIShell::Draw begin");
+        g_draw(shell, edx);
+        if (g_surveyFrame) ds2::log().Write("survey: UIShell::Draw end");
+        return;
+    }
     BindLayer();   // stays bound until Present
     g_draw(shell, edx);
+    if (g_surveyFrame) ds2::log().Write("survey: UIShell::Draw end (layer)");
 }
 
 // Item labels (UIItemOverlay, run from the interface pass before the radar) are UI windows: the game projects each
@@ -466,11 +510,19 @@ float* __fastcall HookLabelProject(float* pos, void* edx, float* out) {
 // bottom-right corner of the screen, which keeps the game's own texture and render states in charge.
 bool g_radarSetting = true;     // [Display] RadarNative
 bool g_nativeRadar = false;     // the radar call is running and its draws are scaled
+bool g_overlayMap = false;      // ...and it is the Tab overlay map (HudRender=native)
+void SurveyDraw(IDirect3DDevice9* dev, const char* api, D3DPRIMITIVETYPE t, UINT prims, const void* up, UINT stride);
 IDirect3DVertexShader9* g_radarVS[4] = {};
 IDirect3DVertexDeclaration9* g_radarDecl[4] = {};
 bool g_radarVSFailed = false;
 bool g_radarLoggedFvf = false;
 bool g_radarSmooth = true;      // [Display] RadarFilter=smooth: the radar's point-sampled textures are filtered bilinearly (see NativeDraw)
+
+// HudRender=native in force: the interface draws straight on the back buffer (UIShell::Draw, scaled by the draw hooks).
+bool NativeUI() {
+    int r = g_ctl.render >= 0 ? g_ctl.render : (g_renderSetting ? 1 : 0);
+    return r != 0 && g_active && !g_failed && !g_layerFailed && !g_radarVSFailed;
+}
 
 const DWORD* RadarShaderCode(int v) {
     switch (v) {
@@ -481,7 +533,18 @@ const DWORD* RadarShaderCode(int v) {
     }
 }
 
+IDirect3DPixelShader9* g_uiPS = nullptr;   // HudRender=native, sharp bilinear (ui_ps.hlsl)
+bool g_uiPSFailed = false;
+// The pixel shift (screen pixels) added to the scaled interface vertices: see the notes at "the interface at native resolution".
+// The game's interface quads sit half a pixel up and left of the pixel grid (x = n - 0.5, the Direct3D 9 texel convention), so a layout
+// pixel n covers the scaled pixel centres s * n .. s * (n + 1) - 1 when the scaled vertices are moved by 0.5 * (s - 1). (Measured at
+// HudScale 2: shifts 0.25 to 0.75 give the layer's picture, 0 and 1 land the quad edges exactly on pixel centres.)
+float kUiBiasX() { return 0.5f * (g_sx - 1.0f); }
+float kUiBiasY() { return 0.5f * (g_sy - 1.0f); }
+
 void ReleaseRadarShaders() {
+    if (g_uiPS) g_uiPS->Release(), g_uiPS = nullptr;
+    g_uiPSFailed = false;
     for (int i = 0; i < 4; ++i) {
         if (g_radarVS[i]) g_radarVS[i]->Release(), g_radarVS[i] = nullptr;
         if (g_radarDecl[i]) g_radarDecl[i]->Release(), g_radarDecl[i] = nullptr;
@@ -538,29 +601,65 @@ struct NativeDraw {
     D3DMATRIX proj{};
     DWORD minF = 0, magF = 0;
     bool filtered = false;
+    bool ui = false;           // an interface draw of HudRender=native (not the radar)
+    bool vpChanged = false;
+    D3DVIEWPORT9 savedVp{};
+    bool ps = false;
+    IDirect3DBaseTexture9* swapFrom = nullptr;   // HudText=truetype: the font atlas the large one replaces for this draw
     explicit NativeDraw(IDirect3DDevice9* d) : dev(d) {
-        if (!g_nativeRadar || !g_active) return;
+        if ((!g_nativeRadar && !g_inUI) || !g_active) return;
+        ui = !g_nativeRadar;
         if (FAILED(dev->GetFVF(&fvf))) return;
         const DWORD pos = fvf & D3DFVF_POSITION_MASK;
         if (pos != D3DFVF_XYZRHW && pos != D3DFVF_XYZ) return;
         if (fvf & ~(pos | static_cast<DWORD>(D3DFVF_DIFFUSE | D3DFVF_TEX1))) {
             if (!g_radarLoggedFvf) {
                 g_radarLoggedFvf = true;
-                ds2::log().Write("hud: radar draw with vertex format 0x%lX is left unscaled", static_cast<unsigned long>(fvf));
+                ds2::log().Write("hud: radar/interface draw with vertex format 0x%lX is left unscaled", static_cast<unsigned long>(fvf));
             }
             return;
         }
         D3DVIEWPORT9 vp{};
-        if (FAILED(dev->GetViewport(&vp)) || static_cast<int>(vp.Width) != g_fullW || static_cast<int>(vp.Height) != g_fullH) return;   // not the screen (an offscreen map texture)
+        if (FAILED(dev->GetViewport(&vp))) return;
+        const bool full = static_cast<int>(vp.Width) == g_fullW && static_cast<int>(vp.Height) == g_fullH;
+        // The interface may set its viewport to the layout size (UIShell's screen): clip to the whole screen instead while it draws.
+        const bool layout = ui && static_cast<int>(vp.Width) == g_layerW && static_cast<int>(vp.Height) == g_layerH;
+        if (!full && !layout) return;   // not the screen (an offscreen map texture)
+        {   // The overlay map renders into its 512x512 texture with the screen-sized viewport still set (the game's own choice, clipped by
+            // the target): a viewport larger than the render target means an offscreen pass, which keeps the game's pixels.
+            IDirect3DSurface9* rt = nullptr;
+            if (SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
+                D3DSURFACE_DESC rd{};
+                rt->GetDesc(&rd);
+                rt->Release();
+                if (rd.Width < vp.X + vp.Width || rd.Height < vp.Y + vp.Height) return;
+            }
+        }
+        if (layout) {
+            savedVp = vp;
+            D3DVIEWPORT9 nv{vp.X, vp.Y, static_cast<DWORD>(g_fullW), static_cast<DWORD>(g_fullH), vp.MinZ, vp.MaxZ};
+            dev->SetViewport(&nv);
+            vpChanged = true;
+        }
         if (pos == D3DFVF_XYZRHW) {
             int v = ((fvf & D3DFVF_DIFFUSE) ? 1 : 0) | ((fvf & D3DFVF_TEX1) ? 2 : 0);
             if (!EnsureRadarShader(dev, v)) return;
-            float c[4] = {2.0f * g_sx / static_cast<float>(vp.Width), -2.0f * g_sy / static_cast<float>(vp.Height), 0.0f, 0.0f};
+            const float W = static_cast<float>(g_fullW), H = static_cast<float>(g_fullH);
+            float bx = 0, by = 0;   // pixel shift after the scaling (ui only), see kUiBias
+            if (ui) {
+                bx = (g_ctl.biasX != -9999 ? g_ctl.biasX / 100.0f : kUiBiasX());
+                by = (g_ctl.biasY != -9999 ? g_ctl.biasY / 100.0f : kUiBiasY());
+            }
+            float c[4] = {2.0f * g_sx / W, -2.0f * g_sy / H, 2.0f * bx / W, -2.0f * by / H};
             dev->SetVertexDeclaration(g_radarDecl[v]);
             dev->SetVertexShader(g_radarVS[v]);
             dev->SetVertexShaderConstantF(0, c, 1);
             shader = true;
         } else {
+            // Untransformed draws of the interface itself (HudRender=native; the Tab overlay map's quad is one) are laid out in clip space
+            // already and fill the same part of the bigger viewport as they did of the layer: nothing to scale (only the corner radar's
+            // Broken World mask needs the correction).
+            if (ui || g_overlayMap) return;
             // clip space: x' = sx * (x + w) - w, y' = sy * (y - w) + w (the screen's bottom-right corner stays where it is); a row-vector
             // matrix S applied after the projection
             if (FAILED(dev->GetTransform(D3DTS_PROJECTION, &proj))) return;
@@ -579,6 +678,13 @@ struct NativeDraw {
         // The game draws the map's tiles, the dots and the circle's mask with POINT sampling (its own choice, 1 texel per layout
         // pixel): rotated, the thin white lines jump from texel to texel. Enlarged to the screen's resolution a bilinear filter turns
         // that into a soft, steady line (the textures are clamped, the quads' edges blend as before).
+        if (ui) {
+            if (fvf & D3DFVF_TEX1) {
+                if (const int tm = widescreen::hudtext::Mode(g_ctl.ttf)) swapFrom = widescreen::hudtext::Swap(dev, g_scale, tm);
+                UiSampling();
+            }
+            return;
+        }
         if ((fvf & D3DFVF_TEX1) && SUCCEEDED(dev->GetSamplerState(0, D3DSAMP_MINFILTER, &minF)) &&
             SUCCEEDED(dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &magF))) {
             static int logged = 0;    // which filters the game itself asks for (the first few draws, for the notes)
@@ -596,8 +702,73 @@ struct NativeDraw {
             }
         }
     }
+    // The texture sampling of an interface draw (HudNativeFilter): the game asks for point sampling; the sharp bilinear pixel shader
+    // reproduces the game's fixed-function stage (texture * vertex colour, or the texture alone), the others only change the filter.
+    void UiSampling() {
+        if (FAILED(dev->GetSamplerState(0, D3DSAMP_MINFILTER, &minF)) || FAILED(dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &magF))) return;
+        // Art is what the game point-samples (DXT interface textures); text is what it already filters itself (the font atlases).
+        const bool art = magF == D3DTEXF_POINT;
+        NFilter f = art ? (g_ctl.filter >= 0 ? static_cast<NFilter>(g_ctl.filter) : g_nfilterSetting)
+                        : (g_ctl.text >= 0 ? static_cast<NFilter>(g_ctl.text) : g_ntextSetting);
+        if (f == NFilter::Point || f == NFilter::Game) return;
+        {
+            if (f == NFilter::Sharp && TrySharp()) return;
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            filtered = true;
+        }
+    }
+    bool TrySharp() {
+        DWORD cop = 0, ca1 = 0, ca2 = 0, aop = 0, aa1 = 0, aa2 = 0;
+        dev->GetTextureStageState(0, D3DTSS_COLOROP, &cop);
+        dev->GetTextureStageState(0, D3DTSS_COLORARG1, &ca1);
+        dev->GetTextureStageState(0, D3DTSS_COLORARG2, &ca2);
+        dev->GetTextureStageState(0, D3DTSS_ALPHAOP, &aop);
+        dev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &aa1);
+        dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &aa2);
+        float only = -1;   // 0: texture * diffuse, 1: texture alone
+        if (cop == D3DTOP_MODULATE && aop == D3DTOP_MODULATE && ca1 == D3DTA_TEXTURE && ca2 == D3DTA_DIFFUSE && aa1 == D3DTA_TEXTURE && aa2 == D3DTA_DIFFUSE) only = 0;
+        else if (cop == D3DTOP_SELECTARG1 && aop == D3DTOP_SELECTARG1 && ca1 == D3DTA_TEXTURE && aa1 == D3DTA_TEXTURE) only = 1;
+        if (only < 0) return false;
+        IDirect3DPixelShader9* cur = nullptr;
+        dev->GetPixelShader(&cur);
+        if (cur) {
+            cur->Release();
+            return false;
+        }
+        IDirect3DBaseTexture9* base = nullptr;
+        if (FAILED(dev->GetTexture(0, &base)) || !base) return false;
+        D3DSURFACE_DESC desc{};
+        bool ok = base->GetType() == D3DRTYPE_TEXTURE && SUCCEEDED(static_cast<IDirect3DTexture9*>(base)->GetLevelDesc(0, &desc));
+        base->Release();
+        if (!ok || !desc.Width || !desc.Height) return false;
+        if (!g_uiPS && FAILED(dev->CreatePixelShader(g_uiPSCode, &g_uiPS))) {
+            if (!g_uiPSFailed) ds2::log().Write("hud: native interface pixel shader failed, plain bilinear instead");
+            g_uiPSFailed = true;
+            return false;
+        }
+        const float w = static_cast<float>(desc.Width), h = static_cast<float>(desc.Height);
+        const float c0[4] = {w, h, 1.0f / w, 1.0f / h};
+        const float c1[4] = {g_sx, g_sy, only, 0.0f};
+        dev->SetPixelShader(g_uiPS);
+        dev->SetPixelShaderConstantF(0, c0, 1);
+        dev->SetPixelShaderConstantF(1, c1, 1);
+        const float c2[4] = {std::max(0.0f, 0.5f - 0.5f / g_sx), std::max(0.0f, 0.5f - 0.5f / g_sy), 0.0f, 0.0f};
+        dev->SetPixelShaderConstantF(2, c2, 1);
+        dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        filtered = true;
+        ps = true;
+        return true;
+    }
     ~NativeDraw() {
+        if (vpChanged) dev->SetViewport(&savedVp);
         if (!on) return;
+        if (swapFrom) {
+            dev->SetTexture(0, swapFrom);
+            swapFrom->Release();
+        }
+        if (ps) dev->SetPixelShader(nullptr);
         if (filtered) {
             dev->SetSamplerState(0, D3DSAMP_MINFILTER, minF);
             dev->SetSamplerState(0, D3DSAMP_MAGFILTER, magF);
@@ -625,20 +796,95 @@ ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
 
 HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b) {
     if (g_wideOn && g_savedTarget && g_dimCount < kMaxDims && t == D3DPT_TRIANGLESTRIP && b == 2) NoteQuad(dev, a);   // wide front end: full-layout dims
+    if (g_surveyFrame) SurveyDraw(dev, "DP", t, b, nullptr, 0);
     NativeDraw nd(dev);
     return g_dpHook.Original<DP_t>(dev)(dev, t, a, b);
 }
 HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
+    if (g_surveyFrame) SurveyDraw(dev, "DIP", t, e, nullptr, 0);
     NativeDraw nd(dev);
     return g_dipHook.Original<DIP_t>(dev)(dev, t, a, b, c, d, e);
 }
 HRESULT STDMETHODCALLTYPE HookDPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, const void* b, UINT c) {
+    if (g_surveyFrame) SurveyDraw(dev, "DPUP", t, a, b, c);
     NativeDraw nd(dev);
     return g_dpupHook.Original<DPUP_t>(dev)(dev, t, a, b, c);
 }
 HRESULT STDMETHODCALLTYPE HookDIPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* d, D3DFORMAT e, const void* f, UINT g) {
+    if (g_surveyFrame) SurveyDraw(dev, "DIPUP", t, c, f, g);
     NativeDraw nd(dev);
     return g_dipupHook.Original<DIPUP_t>(dev)(dev, t, a, b, c, d, e, f, g);
+}
+
+// ---- survey (diagnostics, driven through the control block; see Ctl) ------------------------------------------------
+const char* PrimName(D3DPRIMITIVETYPE t) {
+    switch (t) {
+    case D3DPT_POINTLIST: return "points";
+    case D3DPT_LINELIST: return "lines";
+    case D3DPT_LINESTRIP: return "linestrip";
+    case D3DPT_TRIANGLELIST: return "tris";
+    case D3DPT_TRIANGLESTRIP: return "strip";
+    default: return "fan";
+    }
+}
+
+void SurveyDraw(IDirect3DDevice9* dev, const char* api, D3DPRIMITIVETYPE t, UINT prims, const void* up, UINT stride) {
+    DWORD fvf = 0, rs[8] = {}, ts[8] = {}, ss[5] = {};
+    dev->GetFVF(&fvf);
+    static const D3DRENDERSTATETYPE rsList[] = {D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_ALPHATESTENABLE,
+                                                D3DRS_SCISSORTESTENABLE, D3DRS_ZENABLE, D3DRS_STENCILENABLE, D3DRS_CULLMODE};
+    for (int i = 0; i < 8; ++i) dev->GetRenderState(rsList[i], &rs[i]);
+    static const D3DTEXTURESTAGESTATETYPE tsList[] = {D3DTSS_COLOROP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_ALPHAOP,
+                                                      D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS};
+    for (int i = 0; i < 8; ++i) dev->GetTextureStageState(0, tsList[i], &ts[i]);
+    static const D3DSAMPLERSTATETYPE ssList[] = {D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV};
+    for (int i = 0; i < 5; ++i) dev->GetSamplerState(0, ssList[i], &ss[i]);
+    D3DVIEWPORT9 vp{};
+    dev->GetViewport(&vp);
+    RECT sc{};
+    dev->GetScissorRect(&sc);
+    UINT tw = 0, th = 0;
+    D3DFORMAT tf = D3DFMT_UNKNOWN;
+    DWORD tex = 0;
+    IDirect3DBaseTexture9* base = nullptr;
+    if (SUCCEEDED(dev->GetTexture(0, &base)) && base) {
+        tex = 1;
+        if (base->GetType() == D3DRTYPE_TEXTURE) {
+            D3DSURFACE_DESC d{};
+            if (SUCCEEDED(static_cast<IDirect3DTexture9*>(base)->GetLevelDesc(0, &d))) {
+                tw = d.Width;
+                th = d.Height;
+                tf = d.Format;
+                tex = (d.Usage & D3DUSAGE_RENDERTARGET) ? 3 : 2;
+            }
+        }
+        base->Release();
+    }
+    IDirect3DSurface9* rt = nullptr;
+    UINT rw = 0, rh = 0;
+    if (SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
+        D3DSURFACE_DESC d{};
+        rt->GetDesc(&d);
+        rw = d.Width;
+        rh = d.Height;
+        rt->Release();
+    }
+    IDirect3DVertexShader9* vs = nullptr;
+    IDirect3DPixelShader9* ps = nullptr;
+    dev->GetVertexShader(&vs);
+    dev->GetPixelShader(&ps);
+    char v0[128] = "";
+    if (up && stride >= 8) {
+        const float* f = static_cast<const float*>(up);
+        std::snprintf(v0, sizeof(v0), " v0=(%.2f,%.2f)", f[0], f[1]);
+    }
+    ds2::log().Write("survey: %s %s %u prims fvf=%lX stride=%u%s | rt %ux%u vp %lu,%lu %lux%lu | blend %lu %lu>%lu atest %lu scissor %lu (%ld,%ld,%ld,%ld) z %lu stencil %lu cull %lu | tex %lu %ux%u fmt %u | "
+                     "stage0 c %lu(%lu,%lu) a %lu(%lu,%lu) tci %lX ttf %lu | samp min %lu mag %lu mip %lu u %lu v %lu | vs %p ps %p inUI %d",
+                     api, PrimName(t), prims, static_cast<unsigned long>(fvf), stride, v0, rw, rh, vp.X, vp.Y, vp.Width, vp.Height, rs[0], rs[1], rs[2], rs[3], rs[4],
+                     sc.left, sc.top, sc.right, sc.bottom, rs[5], rs[6], rs[7], tex, tw, th, static_cast<unsigned>(tf), ts[0], ts[1], ts[2], ts[3], ts[4], ts[5],
+                     ts[6], ts[7], ss[0], ss[1], ss[2], ss[3], ss[4], static_cast<void*>(vs), static_cast<void*>(ps), g_inUI ? 1 : 0);
+    if (vs) vs->Release();
+    if (ps) ps->Release();
 }
 
 struct LayerVertex {
@@ -682,6 +928,16 @@ bool Wanted(const ds2::Ini& ini) {
     g_radarSetting = ini.Bool("Display", "RadarNative", true);
     ini.String("Display", "RadarFilter", "smooth", v, sizeof(v));
     g_radarSmooth = _stricmp(v, "point") != 0;
+    ini.String("Display", "HudRender", "native", v, sizeof(v));   // native by default since 1.4.3 (the TrueType text needs it)
+    g_renderSetting = _stricmp(v, "native") == 0;
+    widescreen::hudtext::Wanted(ini);
+    g_testWindowed = ini.Bool("HudDev", "HudTestWindowed", false);
+    ini.String("HudDev", "HudNativeFilter", "sharp", v, sizeof(v));
+    g_nfilterSetting = _stricmp(v, "linear") == 0 ? NFilter::Linear : _stricmp(v, "point") == 0 ? NFilter::Point
+                     : _stricmp(v, "game") == 0 ? NFilter::Game : NFilter::Sharp;
+    ini.String("HudDev", "HudNativeTextFilter", "game", v, sizeof(v));
+    g_ntextSetting = _stricmp(v, "sharp") == 0 ? NFilter::Sharp : _stricmp(v, "point") == 0 ? NFilter::Point
+                   : _stricmp(v, "linear") == 0 ? NFilter::Linear : NFilter::Game;
     return !(g_setting > 0.0f && g_setting < 1.001f);   // 1 (or less) = off
 }
 
@@ -690,6 +946,7 @@ bool Wanted(const ds2::Ini& ini) {
 // them. False = not installed (the callbacks do nothing without the shell hooks).
 bool Install() {
     InstallBwPortraitShift();   // Broken World only; the UI shell is about to shrink
+    ds2::log().Write("hud: control block @%p (render %d, filter %d)", static_cast<void*>(&g_ctl), g_renderSetting ? 1 : 0, static_cast<int>(g_nfilterSetting));
     struct Site {
         const char* pattern;
         const char* what;
@@ -731,6 +988,7 @@ bool Install() {
             return false;
         }
     }
+    if (g_renderSetting) widescreen::hudtext::Install();   // HudText=truetype (spike): the hook is harmless, the atlases are made only when asked for
     return true;
 }
 
@@ -744,6 +1002,17 @@ bool BindInterface(IDirect3DDevice9*) { return BindLayer(); }
 // Tab overlay map, 1 hidden). The corner radar is drawn straight on the back buffer at native resolution (see above); the
 // overlay map and anything unexpected keep going through the HUD layer.
 bool BindRadar(IDirect3DDevice9* dev, void* radar) {
+    if (g_ctl.survey && g_active) {   // the survey frame starts with the radar call (which runs before UIShell::Draw)
+        g_ctl.survey = 0;
+        g_surveyFrame = true;
+        ds2::log().Write("survey: frame begin at the radar call (mode %d), %s, layout %dx%d, scale %.3f", radar ? *reinterpret_cast<const int*>(static_cast<const char*>(radar) + 4) : -1,
+                         NativeUI() ? "native" : "layer", g_layerW, g_layerH, g_scale);
+    }
+    if (NativeUI() && radar && !g_savedTarget) {   // HudRender=native: the whole interface goes straight to the back buffer, the overlay map too
+        g_nativeRadar = true;
+        g_overlayMap = *reinterpret_cast<const int*>(static_cast<const char*>(radar) + 4) == 3;
+        return true;
+    }
     if (g_radarSetting && g_active && !g_failed && !g_layerFailed && !g_radarVSFailed && radar && !g_savedTarget) {
         int mode = *reinterpret_cast<const int*>(static_cast<const char*>(radar) + 4);
         if (mode == 0 || mode == 2) {
@@ -756,6 +1025,7 @@ bool BindRadar(IDirect3DDevice9* dev, void* radar) {
 
 void UnbindInterface() {
     g_nativeRadar = false;
+    g_overlayMap = false;
     UnbindLayer();
 }
 
@@ -775,16 +1045,18 @@ void BeforeCreate() {
 }
 
 void DeviceCreated(IDirect3DDevice9* dev) {
+    widescreen::hudtext::Release();
     ReleaseLayer();
     ReleaseRadarShaders();
     g_device = dev;
     g_rtHook.Install(dev);
-    if (g_radarSetting) InstallDrawHooks(dev);
+    if (g_radarSetting || g_renderSetting) InstallDrawHooks(dev);
     else if (g_wideMenus) g_dpHook.Install(dev);   // the wide front end only needs the strip draw (full-layout dims)
     g_layerFailed = false;   // a new device may well manage it; the game lays its interface out again for it
 }
 
 void BeforeReset() {
+    widescreen::hudtext::Release();
     ReleaseLayer();
     ReleaseRadarShaders();
 }
@@ -793,7 +1065,7 @@ void BeforeReset() {
 void Revalidate(IDirect3DDevice9* dev) {
     if (!dev || dev != g_device) return;
     if (g_rtHook.Installed()) g_rtHook.Install(dev);
-    if (g_radarSetting && g_dpHook.Installed()) InstallDrawHooks(dev);
+    if ((g_radarSetting || g_renderSetting) && g_dpHook.Installed()) InstallDrawHooks(dev);
     else if (g_dpHook.Installed()) g_dpHook.Install(dev);
 }
 
@@ -904,6 +1176,11 @@ void DrawSideDims(IDirect3DDevice9* dev, const D3DSURFACE_DESC& desc) {
 }
 
 void BeforePresent(IDirect3DDevice9* dev) {
+    g_inUI = false;
+    if (g_surveyFrame) {
+        g_surveyFrame = false;
+        ds2::log().Write("survey: frame end");
+    }
     ScaleLoadingFrame(dev);
     if (g_relayout && g_active && g_shell) {   // the layer failed: full-size interface, unscaled mouse
         ds2::log().Detail("hud: interface back to %dx%d", g_fullW, g_fullH);

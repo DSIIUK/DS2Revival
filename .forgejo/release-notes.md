@@ -10,7 +10,15 @@ Broken World owners: put the expansion in the `Broken World` folder as before; o
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: more frames per second, and SSAO together with anti-aliasing.**
+**{tag}: crisp interface text.** When the interface is scaled up (`HudScale` above 1: 1080p and higher), its headings and labels
+are now drawn from the original Ringbearer TrueType font at your screen's full resolution instead of an enlarged 800x600 bitmap,
+and the body text with a sharper upscale of the game's own letters. The layout does not change. The interface itself is now drawn
+straight onto the screen at full resolution (`[Display] HudRender=native`). To go back: `HudText=game` (the game's own text) or
+`HudRender=layer` (the interface as in 1.4.2). `HudText=ofl` uses Cinzel, an open-licence lookalike, instead of Ringbearer.
+The fonts are in `scripts\fonts`: Ringbearer by Pete Klassen, included free of charge with the complete contents of its original
+archive as its licence asks, and Cinzel by Natanael Gama (SIL Open Font License).
+
+**1.4.2: more frames per second, and SSAO together with anti-aliasing.**
 - **6-15% more frames per second** (measured on an NVIDIA PC with Windows' own Direct3D 9: +6% on Greilyn Beach,
   +11% in the Act 1 town; similar on an AMD PC with DXVK). Three costs in every frame are gone: the game read one setting
   from the Windows registry for every party member in every frame (now kept for a second, `[Fixes] ConfigReadCache=1`); two of our

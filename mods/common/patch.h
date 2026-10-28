@@ -475,6 +475,7 @@ inline void* HookImport(const char* dll, const char* func, void* replacement, co
 class Ini {
 public:
     explicit Ini(const char* path) { lstrcpynA(path_, path, MAX_PATH); }
+    const char* Path() const { return path_; }   // the settings file (relative file names in it are from its folder)
     // legacySection: where the key used to live; a value there is the default for the new place (older files keep working).
     int Int(const char* section, const char* key, int def, const char* legacySection = nullptr) const {
         if (legacySection) def = Int(legacySection, key, def);
