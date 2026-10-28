@@ -717,6 +717,23 @@ void OnFrame(IDirect3DDevice9* dev) {
 
 bool g_revalidate = true;   // [Display] RevalidateHooks=0 turns the per-frame check off (diagnostics; all plugins)
 
+// The d3d9.dll in the process is DXVK's: its data names its "dxvk.conf" (Microsoft's has no such string; DXVK's exports are the same
+// names as Microsoft's).
+bool DxvkD3d9() {
+    auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleA("d3d9.dll"));
+    if (!base) return false;
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
+    static const char kMark[] = "dxvk.conf";
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++s) {
+        if (!(s->Characteristics & IMAGE_SCN_MEM_READ) || (s->Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const BYTE* p = base + s->VirtualAddress;
+        for (DWORD k = 0; k + sizeof(kMark) - 1 <= s->Misc.VirtualSize; ++k)
+            if (p[k] == 'd' && std::memcmp(p + k, kMark, sizeof(kMark) - 1) == 0) return true;
+    }
+    return false;
+}
+
 void LogWheel(UINT msg, WPARAM wp);
 
 LRESULT CALLBACK DisplayWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1297,7 +1314,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     // quality is DS2Graphics'.
     char menuScale[16];
     g_revalidate = ini.Bool("Display", "RevalidateHooks", true);
-    const bool reuseDevice = ini.Bool("Display", "ReuseDevice", false);   // the hub resets one device instead of replacing it (d3dhub.h)
+    bool reuseDevice = ini.Bool("Display", "ReuseDevice", false);   // the hub resets one device instead of replacing it (d3dhub.h)
     ini.String("Display", "MenuScale", "sharp", menuScale, sizeof(menuScale));
     g_menuScale = _stricmp(menuScale, "smooth") == 0    ? MenuScale::Smooth
                   : _stricmp(menuScale, "integer") == 0 ? MenuScale::Integer
@@ -1322,6 +1339,16 @@ void InstallDisplay(const ds2::Ini& ini) {
         g_menuScale = MenuScale::Smooth;
         g_bars = MenuBars::Black;
         ds2::log().Write("display: RTX Remix profile (Renderer): MenuScale=smooth, HudScale=1; Direct3D hooks only for RemixSky/RemixSkipOffscreen");
+    }
+    // DXVK in exclusive fullscreen: DXVK puts its window procedure in front of the game window for a fullscreen device and takes it
+    // out when the device goes, but only if nothing came after it; then it forgets the window. Something always comes after it (NVIDIA's
+    // driver; photo mode in 1.4.0), so when the game replaces its fullscreen device (Broken World after the new game's opening cutscene,
+    // leaving the world) DXVK's new procedure and the one after the old one call each other for every message: the game crashes with a
+    // stack overflow. Reproduced without DS2Widescreen (Broken World, DXVK, the game's own fullscreen, an NVIDIA test PC). One device that is
+    // only Reset (ReuseDevice) never gets there: on by itself in that case.
+    if (!reuseDevice && !remix && (g_mode == Mode::Fullscreen || g_mode == Mode::Off) && DxvkD3d9()) {
+        reuseDevice = true;
+        ds2::log().Write("display: ReuseDevice on - DXVK's d3d9.dll in exclusive fullscreen (DXVK loses the game window when the game replaces a fullscreen device)");
     }
     bool borderless = g_mode == Mode::Borderless;
     const bool fullscreen = g_mode == Mode::Fullscreen;
