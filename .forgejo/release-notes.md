@@ -10,7 +10,17 @@ Broken World owners: put the expansion in the `Broken World` folder as before; o
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} is a hotfix for 1.4.0:** Broken World could crash right after the opening cutscene of a new game when the game ran in
+**{tag}: more frames per second, and SSAO together with anti-aliasing.**
+- **6-15% more frames per second** (measured on an NVIDIA PC with Windows' own Direct3D 9: +6% on Greilyn Beach,
+  +11% in the Act 1 town; similar on an AMD PC with DXVK). Three costs in every frame are gone: the game read one setting
+  from the Windows registry for every party member in every frame (now kept for a second, `[Fixes] ConfigReadCache=1`); two of our
+  plugins re-installed each other's Direct3D hooks in every frame; and our hook checks asked Windows about memory every frame
+  (now cached). Found with a new function-level profiler of the game's main thread.
+- **SSAO works with MSAA.** The experimental ambient occlusion (`[Graphics] SSAO=on`, still off by default) used to switch itself off
+  with multisampling, which is part of the default anti-aliasing. It now gets a single-sampled depth: resolved by the driver on AMD
+  and DXVK, or drawn a second time on NVIDIA (about 0.5 ms per frame at 1080p).
+
+**1.4.1 was a hotfix for 1.4.0:** Broken World could crash right after the opening cutscene of a new game when the game ran in
 exclusive fullscreen (`Mode=fullscreen` or `Mode=off`) with DXVK (`d3d9.dll` from DXVK in the game folder; every Linux / Steam Deck
 player has it through Proton). The game window's message handlers ended up calling each other in a circle until the game ran out
 of stack. DXVK's window handling loses track of the window when the game replaces its fullscreen device, and photo mode's key

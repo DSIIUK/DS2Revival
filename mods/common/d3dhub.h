@@ -89,6 +89,11 @@ inline bool g_revalidate = true;
 inline IDirect3DDevice9* g_device = nullptr;   // the device the game created last
 // ReuseDevice: the device we keep alive with a reference of our own, and what it was created with.
 inline bool g_reuse = false;
+// TEST ONLY (DS2_SINGLE_THREAD_DEVICE=1, no setting): the game asks for D3DCREATE_MULTITHREADED (behavior flags 0x46); with the flag Direct3D 9 / DXVK take a
+// lock around every device call, 10-20% of the main thread (docs/analysis/main-thread-profile.md). The flag is only safe to drop with the texture-fill
+// marshalling of DS2Fixes (texfill.cpp), which the same variable turns on: one game thread locks textures while the main thread draws
+// (docs/analysis/single-thread-device.md).
+inline const bool g_singleThread = GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0) != 0;
 struct Kept {
     IDirect3DDevice9* dev = nullptr;
     IDirect3D9* d3d = nullptr;
@@ -263,7 +268,11 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
     }
     bool adjusted = false;
     HRESULT hr = WithAdjustedParams(
-        pp, [&](D3DPRESENT_PARAMETERS* p) { return g_createDeviceHook.Original<CreateDevice_t>(d3d)(d3d, adapter, type, focus, flags, p, out); },
+        pp,
+        [&](D3DPRESENT_PARAMETERS* p) {
+            const DWORD behavior = g_singleThread ? flags & ~static_cast<DWORD>(D3DCREATE_MULTITHREADED) : flags;
+            return g_createDeviceHook.Original<CreateDevice_t>(d3d)(d3d, adapter, type, focus, behavior, p, out);
+        },
         &adjusted);
     if (SUCCEEDED(hr) && out && *out) {
         g_device = *out;

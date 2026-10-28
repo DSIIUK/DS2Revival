@@ -311,14 +311,43 @@ constexpr BYTE kUploadPrologue[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x
 // The SSE2 copy loop inside the routine (2 x prefetchnta, 4 x movdqu, first movntdq): found in both exes.
 constexpr char kUploadLoop[] = "0F 18 86 80 00 00 00 0F 18 86 A0 00 00 00 F3 0F 6F 0E F3 0F 6F 56 10 F3 0F 6F 5E 20 F3 0F 6F 66 30 66 0F E7 0F";
 
-// True when `bytes` bytes starting at `p` can be read.
+// True when `bytes` bytes starting at `p` can be read. The regions found by VirtualQuery are remembered for a quarter of a second (eight
+// of them: the arrays come from a handful of heap regions and the stack): the check is asked for thousands of arrays per second, and a
+// VirtualQuery per call was 0.6-2% of the main thread in the profile (docs/analysis/main-thread-profile.md).
 bool ReadableRange(const BYTE* p, size_t bytes) {
+    struct Region {
+        const BYTE *lo, *hi;
+    };
+    static Region cache[8];
+    static unsigned next;
+    static DWORD cacheTick;
+    const DWORD now = GetTickCount();
+    if (now - cacheTick >= 250) {
+        std::memset(cache, 0, sizeof(cache));
+        cacheTick = now;
+    }
+    for (const Region& r : cache)
+        if (r.hi && p >= r.lo && p + bytes <= r.hi) return true;
+    // VirtualQuery describes the pages from the one that holds the address upward: a query at p alone only covers addresses above p. Ask from
+    // the start of the 64 KB block below p first; when that region reaches past the range, the whole block is remembered.
+    MEMORY_BASIC_INFORMATION w;
+    const BYTE* block = reinterpret_cast<const BYTE*>(reinterpret_cast<DWORD>(p) & ~0xFFFFu);
+    if (VirtualQuery(block, &w, sizeof(w)) && w.State == MEM_COMMIT && !(w.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+        static_cast<const BYTE*>(w.BaseAddress) + w.RegionSize >= p + bytes) {
+        cache[next++ % 8] = {block, static_cast<const BYTE*>(w.BaseAddress) + w.RegionSize};
+        return true;
+    }
+    const BYTE* lo = nullptr;
     while (bytes) {
         MEMORY_BASIC_INFORMATION m;
         if (!VirtualQuery(p, &m, sizeof(m)) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
         const BYTE* end = static_cast<const BYTE*>(m.BaseAddress) + m.RegionSize;
+        if (!lo) lo = static_cast<const BYTE*>(m.BaseAddress);
         size_t got = static_cast<size_t>(end - p);
-        if (got >= bytes) return true;
+        if (got >= bytes) {
+            cache[next++ % 8] = {lo, end};
+            return true;
+        }
         bytes -= got;
         p = end;
     }
@@ -362,6 +391,60 @@ void InstallSafeVertexUpload() {
     }
     g_upload = static_cast<UploadFn>(ds2::Detour(start, kUploadPrologue, sizeof(kUploadPrologue),
                                                   reinterpret_cast<void*>(SafeVertexUpload), "vertex upload (no read past the source array)"));
+}
+
+// --- The per-frame registry read of "recon_controls" ------------------------------------------------------------------------
+// The party members' per-frame update (Steam sub_8605cb, also sub_462b67 / sub_463fe7 on input) reads the bool setting "recon_controls"
+// through the game's config reader (sub_40aa7b, __thiscall: this = the settings store, key, out, default; returns whether a value was
+// found). The store asks its sources in turn, two of them registry keys that do not hold the value, so every read is two RegOpenKeyEx calls
+// (NtOpenKeyEx: 1.4-2.2% of the main thread in the profile). The answer is kept for a second; a write to the registry through the exe's own
+// import drops it at once, so a setting changed that way is seen in the next frame. Steam v2.3 only: the Broken World exe reaches the
+// reader through a thunk table and is left alone.
+using ConfigBool_t = char(__fastcall*)(void* self, void* edx, const char* key, char* out, const char* def);
+using RegSetValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
+ConfigBool_t g_configBool;
+RegSetValueExA_t g_RegSetValueExA;
+volatile LONG g_registryWrites;
+// push ebp; mov ebp,esp; push esi; mov esi,[ebp+0Ch]; push esi; push [ebp+8]
+constexpr BYTE kConfigBoolPrologue[] = {0x55, 0x8B, 0xEC, 0x56, 0x8B, 0x75, 0x0C, 0x56, 0xFF, 0x75, 0x08};
+constexpr char kConfigBoolPattern[] = "55 8B EC 56 8B 75 0C 56 FF 75 08 E8 ?? ?? ?? ?? 84 C0 75 0B 8B 45 10 8A 00 88 06 32 C0 EB 02 B0 01 5E 5D C2 0C 00";
+struct ReconCache {
+    void* self;
+    DWORD tick;
+    LONG writes;
+    bool valid, found;
+    char value;
+} g_recon;
+
+LSTATUS WINAPI HookRegSetValueExA(HKEY key, LPCSTR name, DWORD res, DWORD type, const BYTE* data, DWORD size) {
+    InterlockedIncrement(&g_registryWrites);
+    return g_RegSetValueExA(key, name, res, type, data, size);
+}
+
+char __fastcall CachedConfigBool(void* self, void* edx, const char* key, char* out, const char* def) {
+    if (std::strcmp(key, "recon_controls") != 0) return g_configBool(self, edx, key, out, def);
+    const DWORD now = GetTickCount();
+    if (g_recon.valid && g_recon.self == self && g_recon.writes == g_registryWrites && now - g_recon.tick < 1000) {
+        *out = g_recon.found ? g_recon.value : *def;   // (no value: the caller's default, which may differ between callers)
+        return g_recon.found;
+    }
+    const char found = g_configBool(self, edx, key, out, def);
+    g_recon = {self, now, g_registryWrites, true, found != 0, *out};
+    return found;
+}
+
+void InstallConfigCache() {
+    if (ds2::ExeKind() != ds2::Exe::Steam23) return;
+    DWORD site = ds2::FindUnique(kConfigBoolPattern);
+    if (!site) {
+        ds2::log().Write("SKIP config read cache: the reader was not found");
+        return;
+    }
+    g_RegSetValueExA = static_cast<RegSetValueExA_t>(
+        ds2::HookImport("ADVAPI32.dll", "RegSetValueExA", reinterpret_cast<void*>(HookRegSetValueExA), "RegSetValueExA (config read cache)"));
+    if (!g_RegSetValueExA) return;   // no way to see a settings change: leave the reads alone
+    g_configBool = static_cast<ConfigBool_t>(ds2::Detour(site, kConfigBoolPrologue, sizeof(kConfigBoolPrologue),
+                                                          reinterpret_cast<void*>(CachedConfigBool), "config read cache (recon_controls)"));
 }
 
 // --- "Your hardware configuration is below minimum specification" at the first start ---------------------------------
@@ -1333,6 +1416,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     }
     if (ini.Bool("Fixes", "SteadyCameraDrag", true)) InstallSteadyMouseLook();
     if (ini.Bool("Fixes", "SafeVertexUpload", true)) InstallSafeVertexUpload();
+    if (ini.Bool("Fixes", "ConfigReadCache", true)) InstallConfigCache();
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true))
         g_MessageBoxW = static_cast<MessageBoxW_t>(ds2::HookImport(
             "USER32.dll", "MessageBoxW", reinterpret_cast<void*>(HookMessageBoxW), "MessageBoxW (no below-minimum-specification box)"));

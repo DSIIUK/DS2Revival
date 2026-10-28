@@ -13,6 +13,11 @@
 // world-finished point the target is resolved (StretchRect) into the real back buffer - or into the SMAA/sharpening input - and
 // the real back buffer and depth are bound again, so everything after (interface layer, photo mode, Present) sees an ordinary
 // single-sampled device. Any failure falls back to SMAA for that frame / device.
+//
+// SSAO with MSAA: the occlusion needs a single-sampled depth, which a multisampled depth buffer cannot give (Direct3D 9 cannot read it).
+// Two ways, chosen per device (ChooseDepthSource): the RESZ resolve where the driver offers it (AMD, Intel, DXVK), else every world draw
+// that writes depth - and the world's depth clears - is repeated into the INTZ depth (NVIDIA). The multisampled world is resolved into the
+// real back buffer at the world-finished point first; the occlusion is then applied to the resolved picture, as without MSAA.
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -63,6 +68,26 @@ IDirect3DVertexShader9* g_fullVS = nullptr;
 IDirect3DPixelShader9 *g_aoPS = nullptr, *g_blurPS = nullptr, *g_applyPS = nullptr, *g_debugPS = nullptr;
 bool g_ssaoFailed = false;
 const D3DFORMAT kIntz = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
+const D3DFORMAT kResz = static_cast<D3DFORMAT>(MAKEFOURCC('R', 'E', 'S', 'Z'));
+D3DFORMAT g_depthOrigFormat = D3DFMT_UNKNOWN;   // the format of the depth buffer the INTZ texture replaced (the multisampled twin uses it)
+// SSAO with MSAA: where the single-sampled depth comes from while the world is drawn into the multisampled targets.
+//   Resz: the multisampled depth is resolved into the INTZ texture with the RESZ vendor call (AMD, Intel, DXVK);
+//   Replay: every world draw that writes depth is drawn a second time into the INTZ depth (NVIDIA: no way to read a multisampled depth).
+enum class DepthSource { None, Resz, Replay };
+DepthSource g_msDepth = DepthSource::None;
+IDirect3DSurface9* g_twinRt = nullptr;          // (experiment) a smaller colour target for the repeated draws
+const DWORD kReszCode = 0x7FA05000;             // D3DRS_POINTSIZE value that triggers the RESZ resolve
+int g_twinDraws = 0, g_twinClears = 0;          // this frame's repeated draws / clears (logged for the first frames)
+long long g_twinTicks = 0;                      // this frame's CPU time in the repeats (QueryPerformanceCounter ticks)
+struct TwinTimer {
+    LARGE_INTEGER t0;
+    TwinTimer() { QueryPerformanceCounter(&t0); }
+    ~TwinTimer() {
+        LARGE_INTEGER t1;
+        QueryPerformanceCounter(&t1);
+        g_twinTicks += t1.QuadPart - t0.QuadPart;
+    }
+};
 
 template <class T>
 void Release(T*& p) {
@@ -131,8 +156,9 @@ void ReleaseMs(bool unbind) {
         if (g_ms.depth) g_worldDev->SetDepthStencilSurface(g_ms.depth);
         g_internal = false;
     }
-    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth);
+    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth), Release(g_twinRt);
     g_ms.samples = 0;
+    g_msDepth = DepthSource::None;
     g_rtMs = false;
     g_dsDefault = false;
     g_phase = Phase::Idle;
@@ -172,6 +198,7 @@ void SwapInReadableDepth(IDirect3DDevice9* dev) {
         g_ssaoFailed = true;
         return;
     }
+    g_depthOrigFormat = d.Format;
     ds2::log().Write("post: depth buffer %ux%u replaced by a readable INTZ texture", d.Width, d.Height);
 }
 
@@ -300,6 +327,30 @@ int SupportedSamples(IDirect3DDevice9* dev, D3DFORMAT color, D3DFORMAT depth, in
     return found;
 }
 
+// SSAO with MSAA: how the single-sampled depth is made. RESZ where the driver offers it (checked with CheckDeviceFormat), else the replay of
+// the depth-writing draws. DS2_SSAO_DEPTH=resz|replay forces one (testing).
+DepthSource ChooseDepthSource(IDirect3DDevice9* dev, D3DFORMAT adapterFormat) {
+    if (g_ssao == Ssao::Off || g_ssaoFailed || !g_depth) return DepthSource::None;
+    char forceBuf[16] = {};
+    const char* force = GetEnvironmentVariableA("DS2_SSAO_DEPTH", forceBuf, sizeof(forceBuf)) ? forceBuf : nullptr;
+    bool resz = false;
+    IDirect3D9* d3d = nullptr;
+    D3DDEVICE_CREATION_PARAMETERS cp{};
+    D3DADAPTER_IDENTIFIER9 id{};
+    if (SUCCEEDED(dev->GetDirect3D(&d3d)) && d3d) {
+        if (SUCCEEDED(dev->GetCreationParameters(&cp))) {
+            resz = SUCCEEDED(d3d->CheckDeviceFormat(cp.AdapterOrdinal, cp.DeviceType, adapterFormat, D3DUSAGE_RENDERTARGET, D3DRTYPE_SURFACE, kResz));
+            d3d->GetAdapterIdentifier(cp.AdapterOrdinal, 0, &id);
+        }
+        d3d->Release();
+    }
+    if (force && !_stricmp(force, "replay")) resz = false;
+    else if (force && !_stricmp(force, "resz")) resz = true;
+    ds2::log().Write("post: SSAO with MSAA: depth by %s (RESZ %s; %s)", resz ? "RESZ resolve" : "replaying the depth-writing draws",
+                     resz ? "offered" : "not offered", id.Description);
+    return resz ? DepthSource::Resz : DepthSource::Replay;
+}
+
 bool MsFail(const char* what, HRESULT hr) {
     ds2::log().Write("post: MSAA %s (0x%08lX), SMAA instead", what, static_cast<unsigned long>(hr));
     g_msFailed = true;
@@ -326,14 +377,16 @@ bool EnsureMs(IDirect3DDevice9* dev) {
         Release(bb), Release(depth);
         return MsFail("not needed, the device is multisampled already", D3DERR_INVALIDCALL);
     }
-    int n = SupportedSamples(dev, bd.Format, dd.Format, g_msaa);
+    // (the INTZ depth the device runs with for SSAO cannot be multisampled: its twin has the format of the buffer it replaced)
+    const D3DFORMAT dsFormat = g_depth ? g_depthOrigFormat : dd.Format;
+    int n = SupportedSamples(dev, bd.Format, dsFormat, g_msaa);
     if (n < 2) {
         Release(bb), Release(depth);
         return MsFail("is not supported by the graphics card for this format", D3DERR_NOTAVAILABLE);
     }
     auto type = static_cast<D3DMULTISAMPLE_TYPE>(n);
     hr = dev->CreateRenderTarget(bd.Width, bd.Height, bd.Format, type, 0, FALSE, &g_ms.rt, nullptr);
-    if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width, dd.Height, dd.Format, type, 0, FALSE, &g_ms.ds, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width, dd.Height, dsFormat, type, 0, FALSE, &g_ms.ds, nullptr);
     if (FAILED(hr)) {
         Release(bb), Release(depth);
         return MsFail("render target / depth surface could not be created", hr);
@@ -343,7 +396,14 @@ bool EnsureMs(IDirect3DDevice9* dev) {
     g_ms.samples = n;
     ds2::log().Write("post: MSAA %dx%s: render target %ux%u (format %d), depth %ux%u (format %d)", n,
                      n != g_msaa ? " (the card's best below the requested count)" : "", bd.Width, bd.Height, static_cast<int>(bd.Format),
-                     dd.Width, dd.Height, static_cast<int>(dd.Format));
+                     dd.Width, dd.Height, static_cast<int>(dsFormat));
+    g_msDepth = ChooseDepthSource(dev, bd.Format);
+    char rtBuf[24] = {};
+    unsigned tw = 0, th = 0;
+    if (g_msDepth == DepthSource::Replay && GetEnvironmentVariableA("DS2_SSAO_TWIN_RT", rtBuf, sizeof(rtBuf)) && sscanf_s(rtBuf, "%ux%u", &tw, &th) == 2) {
+        HRESULT hrt = dev->CreateRenderTarget(tw, th, bd.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_twinRt, nullptr);
+        ds2::log().Write("post: experiment: replay colour target %ux%u = 0x%08lX", tw, th, static_cast<unsigned long>(hrt));
+    }
     return true;
 }
 
@@ -367,6 +427,82 @@ void LeaveMs(IDirect3DDevice9* dev, bool resolveToBackBuffer) {
     if (resolveToBackBuffer) dev->StretchRect(g_ms.rt, nullptr, g_ms.bb, nullptr, D3DTEXF_NONE);
     SwapTargets(dev, g_ms.bb, g_ms.depth);
     g_rtMs = false;
+}
+
+// ---- SSAO with MSAA: the single-sampled depth ----------------------------------------------------------------------------------
+// RESZ (AMD, Intel, DXVK): with the multisampled depth bound, a dummy point and the magic POINTSIZE make the driver resolve it into the
+// texture on sampler 0. Called at the world-finished point before the multisampled targets are left; the game's state is restored.
+void ResolveDepthResz(IDirect3DDevice9* dev) {
+    static const float point[3] = {0, 0, 0};
+    g_state->Capture();
+    dev->SetVertexShader(nullptr);
+    dev->SetPixelShader(nullptr);
+    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    dev->SetFVF(D3DFVF_XYZ);
+    dev->SetTexture(0, g_depth);
+    dev->DrawPrimitiveUP(D3DPT_POINTLIST, 1, point, sizeof(point));
+    dev->SetRenderState(D3DRS_POINTSIZE, kReszCode);
+    dev->SetTexture(0, nullptr);
+    g_state->Apply();
+}
+
+// Replay: a draw that writes depth (and the world's depth clears) is repeated into the INTZ depth - single-sampled, with the back buffer
+// as a colour target that is not written - right after the game drew it into the multisampled targets. The game's state is the same for
+// both; only the targets (and their viewport / scissor rectangle, which a target change resets) and the colour mask differ.
+bool TwinActive(IDirect3DDevice9* dev) {
+    return g_msDepth == DepthSource::Replay && g_phase == Phase::World && g_rtMs && g_dsDefault && dev == g_worldDev && !g_internal;
+}
+
+void TwinTargets(IDirect3DDevice9* dev, bool twin, const D3DVIEWPORT9& vp, const RECT& scissor) {
+    g_internal = true;
+    if (twin) {
+        dev->SetRenderTarget(0, g_twinRt ? g_twinRt : g_ms.bb);
+        dev->SetDepthStencilSurface(g_depthS);
+    } else {
+        dev->SetRenderTarget(0, g_ms.rt);
+        dev->SetDepthStencilSurface(g_ms.ds);
+    }
+    dev->SetViewport(&vp);
+    dev->SetScissorRect(&scissor);
+    g_internal = false;
+}
+
+template <class Draw>
+void TwinDraw(IDirect3DDevice9* dev, Draw draw) {
+    TwinTimer timer;
+    DWORD zEnable = 0, zWrite = 0, colorMask = 0;
+    dev->GetRenderState(D3DRS_ZENABLE, &zEnable);
+    dev->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
+    if (!zEnable || !zWrite) return;
+    dev->GetRenderState(D3DRS_COLORWRITEENABLE, &colorMask);
+    D3DVIEWPORT9 vp{};
+    RECT scissor{};
+    dev->GetViewport(&vp);
+    dev->GetScissorRect(&scissor);
+    TwinTargets(dev, true, vp, scissor);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    draw();
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, colorMask);
+    TwinTargets(dev, false, vp, scissor);
+    ++g_twinDraws;
+}
+
+void TwinClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, float z, DWORD stencil) {
+    TwinTimer timer;
+    D3DVIEWPORT9 vp{};
+    RECT scissor{};
+    dev->GetViewport(&vp);
+    dev->GetScissorRect(&scissor);
+    TwinTargets(dev, true, vp, scissor);
+    g_clearHook.Original<Clear_t>(dev)(dev, count, rects, flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL), 0, z, stencil);
+    TwinTargets(dev, false, vp, scissor);
+    ++g_twinClears;
 }
 
 HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface) {
@@ -398,25 +534,37 @@ HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDir
 // where the scene is anti-aliased - before any of the interface exists, so text stays sharp.
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
     if (g_menuArmed) g_menuPending = true;
-    return g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev)(dev, t, base, minIdx, numVerts, startIdx, count);
+    auto real = g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev);
+    HRESULT hr = real(dev, t, base, minIdx, numVerts, startIdx, count);
+    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, base, minIdx, numVerts, startIdx, count); });
+    return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride) {
     if (g_menuArmed) g_menuPending = true;
-    return g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev)(dev, t, minIdx, numVerts, count, idx, f, v, stride);
+    auto real = g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev);
+    HRESULT hr = real(dev, t, minIdx, numVerts, count, idx, f, v, stride);
+    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, minIdx, numVerts, count, idx, f, v, stride); });
+    return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count) {
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
     }
-    return g_dpHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT)>(dev)(dev, t, start, count);
+    auto real = g_dpHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT)>(dev);
+    HRESULT hr = real(dev, t, start, count);
+    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, start, count); });
+    return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride) {
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
     }
-    return g_dpuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT)>(dev)(dev, t, count, v, stride);
+    auto real = g_dpuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT)>(dev);
+    HRESULT hr = real(dev, t, count, v, stride);
+    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, count, v, stride); });
+    return hr;
 }
 
 // The first depth clear of a world frame, while the real back buffer and depth are bound: the world is drawn multisampled
@@ -450,7 +598,9 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
         }
         Release(rt), Release(ds);
     }
-    return g_clearHook.Original<Clear_t>(dev)(dev, count, rects, flags, color, z, stencil);
+    HRESULT hr = g_clearHook.Original<Clear_t>(dev)(dev, count, rects, flags, color, z, stencil);
+    if ((flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) && TwinActive(dev)) TwinClear(dev, count, rects, flags, z, stencil);
+    return hr;
 }
 
 }  // namespace
@@ -496,10 +646,6 @@ bool Wanted(const ds2::Ini& ini) {
     ini.String("Graphics", "SSAO", "off", v, sizeof(v), "Display");
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : Ssao::Off;
-    if (g_msaa && g_ssao != Ssao::Off) {   // SSAO reads the single-sampled depth buffer, which MSAA leaves empty
-        ds2::log().Write("post: SSAO is off while MSAA is on (SSAO needs the single-sampled depth)");
-        g_ssao = Ssao::Off;
-    }
     char f[16];
     ini.String("Graphics", "SSAORadius", "1.5", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
@@ -520,7 +666,7 @@ void InstallMsHooks(IDirect3DDevice9* dev) {
         g_setDsHook.Install(dev);
     }
     if (g_msaa || g_menuAa) g_clearHook.Install(dev);
-    if (g_menuAa) {
+    if (g_menuAa || (g_msaa && g_ssao != Ssao::Off)) {   // (SSAO with MSAA: the draws that may be repeated into the depth twin)
         g_dpHook.Install(dev);
         g_dipHook.Install(dev);
         g_dpuHook.Install(dev);
@@ -647,18 +793,49 @@ void WorldDone(IDirect3DDevice9* dev) {
     g_worldDev = dev;   // a device that runs the interface pass is a world device (not the front end)
     g_menuArmed = g_menuPending = false;
     // MSAA: the world was drawn into the multisampled twins. From here on, the real back buffer and depth are the game's again.
-    const bool ms = g_msaa && g_phase == Phase::World && g_rtMs && g_ms.rt && g_ms.bb;
+    bool ms = g_msaa && g_phase == Phase::World && g_rtMs && g_ms.rt && g_ms.bb;
     if (g_msaa) g_phase = Phase::Done;   // (our own passes below name the real back buffer: they must not be redirected)
-    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed) {
+    // SSAO: with MSAA the world is resolved into the real back buffer first (the occlusion is applied to the resolved picture; SMAA follows),
+    // and the single-sampled depth is made while the multisampled depth is still bound.
+    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed && (!ms || g_msDepth != DepthSource::None)) {
         IDirect3DSurface9* target = nullptr;
-        if (SUCCEEDED(dev->GetRenderTarget(0, &target))) {
+        if (ms) {
+            target = g_ms.bb;
+            target->AddRef();
+        } else if (FAILED(dev->GetRenderTarget(0, &target))) {
+            target = nullptr;
+        }
+        if (target) {
             D3DSURFACE_DESC d{};
             target->GetDesc(&d);
-            if (CreateShared(dev) && CreateTargets(dev, d.Width, d.Height, d.Format) && CreateSsao(dev, d.Width, d.Height))
+            if (CreateShared(dev) && CreateTargets(dev, d.Width, d.Height, d.Format) && CreateSsao(dev, d.Width, d.Height)) {
+                if (ms) {
+                    static int logged = 0, frames = 0, drawsMax = 0;
+                    static long long drawsSum = 0, ticksSum = 0;
+                    ++frames;
+                    drawsSum += g_twinDraws;
+                    ticksSum += g_twinTicks;
+                    if (g_twinDraws > drawsMax) drawsMax = g_twinDraws;
+                    if (logged++ < 3)
+                        ds2::log().Write("post: SSAO with MSAA (%s): %d depth draws and %d clears repeated this frame",
+                                         g_msDepth == DepthSource::Resz ? "RESZ" : "replay", g_twinDraws, g_twinClears);
+                    else if (g_msDepth == DepthSource::Replay && frames % 3000 == 0) {   // (a long session's draw count, for the soak tests)
+                        LARGE_INTEGER freq;
+                        QueryPerformanceFrequency(&freq);
+                        ds2::log().Write("post: SSAO replay: %d frames, %lld repeated draws per frame on average (%d at most), %.3f ms CPU per frame in the repeats",
+                                         frames, drawsSum / frames, drawsMax, 1000.0 * ticksSum / freq.QuadPart / frames);
+                    }
+                    if (g_msDepth == DepthSource::Resz) ResolveDepthResz(dev);
+                    LeaveMs(dev, true);
+                    ms = false;
+                }
                 RunSsao(dev, target, d);
+            }
             target->Release();
         }
     }
+    g_twinDraws = g_twinClears = 0;
+    g_twinTicks = 0;
     bool sharpen = g_sharpen > 0;
     const bool smaa = g_enabled || (g_msaa && !ms);   // MSAA that is not active (first frame, refused, failed) falls back to SMAA
     if ((!smaa && !sharpen) || g_failed) {
