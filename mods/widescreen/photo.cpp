@@ -449,25 +449,26 @@ LRESULT CALLBACK PhotoProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return CallWindowProcA(g_orig, h, msg, wp, lp);
 }
 
-BOOL CALLBACK FindGameWindow(HWND h, LPARAM out) {
-    char cls[64];
-    if (GetClassNameA(h, cls, sizeof(cls)) && _strnicmp(cls, "gpgwndclass_", 12) == 0) {
-        *reinterpret_cast<HWND*>(out) = h;
-        return FALSE;
-    }
-    return TRUE;
-}
+// The key procedure goes in front of the game's window procedure when the window is created, before any Direct3D device exists.
+// Not later: an exclusive-fullscreen device (Mode=fullscreen / off) puts Direct3D's own procedure in front of the window and, when the
+// device is released, takes it out again only if it is still the first one. Subclassed while that procedure was in front, PhotoProc
+// passed every message to it; the next fullscreen device (Broken World makes one after the new game's opening cutscene) then put
+// Direct3D's procedure in front of PhotoProc again, the two called each other for every message and the game crashed with a stack
+// overflow (1.4.0).
+using CreateWindowExA_t = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+CreateWindowExA_t g_CreateWindowExA = nullptr;
 
-void HookWindow() {
-    if (g_wnd) return;
-    HWND h = nullptr;
-    EnumThreadWindows(GetCurrentThreadId(), FindGameWindow, reinterpret_cast<LPARAM>(&h));
-    if (!h) return;
-    g_orig = reinterpret_cast<WNDPROC>(SetWindowLongA(h, GWL_WNDPROC, reinterpret_cast<LONG>(PhotoProc)));
-    if (g_orig) {
-        g_wnd = h;
-        ds2::log().Detail("photo: keys hooked on window %p", static_cast<void*>(h));
+HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR title, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu,
+                                HINSTANCE inst, LPVOID param) {
+    HWND wnd = g_CreateWindowExA(ex, cls, title, style, x, y, w, h, parent, menu, inst, param);
+    if (wnd && !parent && !g_wnd && reinterpret_cast<ULONG_PTR>(cls) > 0xFFFF && _strnicmp(cls, "gpgwndclass_", 12) == 0) {
+        g_orig = reinterpret_cast<WNDPROC>(SetWindowLongA(wnd, GWL_WNDPROC, reinterpret_cast<LONG>(PhotoProc)));
+        if (g_orig) {
+            g_wnd = wnd;
+            ds2::log().Detail("photo: keys hooked on window %p", static_cast<void*>(wnd));
+        }
     }
+    return wnd;
 }
 
 // ---- capture ---------------------------------------------------------------------------------------------
@@ -666,6 +667,12 @@ void Install(const ds2::Ini& ini) {
         ds2::log().Write("SKIP photo: UIShell::SetVisible not as expected - photo mode off");
         return;
     }
+    g_CreateWindowExA = static_cast<CreateWindowExA_t>(
+        ds2::HookImport("USER32.dll", "CreateWindowExA", reinterpret_cast<void*>(HookCreateWindowExA), "photo: CreateWindowExA (keys)"));
+    if (!g_CreateWindowExA) {
+        ds2::log().Write("SKIP photo: CreateWindowExA could not be hooked - photo mode off");
+        return;
+    }
     g_wanted = true;
 }
 
@@ -674,7 +681,6 @@ void OnUpdate(void* cam, DWORD fovOff, DWORD limitsOff) {
     if (!g_wanted) return;
     g_fovOff = fovOff;
     g_limitsOff = limitsOff;
-    if (!g_wnd) HookWindow();
     if (!g_on) return;
     if (!InteractiveGame()) {   // the game ended, a cutscene began, the player left to the menu
         Leave("the game is no longer interactive");

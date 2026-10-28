@@ -10,7 +10,16 @@ Broken World owners: put the expansion in the `Broken World` folder as before; o
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} brings wider menus, a Broken World that runs about 1.5 times faster, a steady minimap, a real exclusive-fullscreen mode (`Mode=fullscreen`), and fixes for "alive but dead", the T-posed first frame and window freezes.**
+**{tag} is a hotfix for 1.4.0:** Broken World could crash right after the opening cutscene of a new game when the game ran in
+exclusive fullscreen (`Mode=fullscreen` or `Mode=off`) with DXVK (`d3d9.dll` from DXVK in the game folder; every Linux / Steam Deck
+player has it through Proton). The game window's message handlers ended up calling each other in a circle until the game ran out
+of stack. DXVK's window handling loses track of the window when the game replaces its fullscreen device, and photo mode's key
+handler (since 1.4.0 attached too late) or another program's handler closed the circle; we reproduced it without our display plugin
+too. Photo mode now attaches when the window is created, and with DXVK in exclusive fullscreen the plugin keeps one Direct3D
+device and resets it instead of letting the game replace it (`ReuseDevice`, switched on by itself in that case). Borderless, the
+default, was not affected. Everything below is what 1.4 brought.
+
+**1.4 brought wider menus, a Broken World that runs about 1.5 times faster, a steady minimap, a real exclusive-fullscreen mode (`Mode=fullscreen`), and fixes for "alive but dead", the T-posed first frame and window freezes.**
 
 ## Picture and display
 - **Wider menus** (`[Display] WideMenus=1`, on by default). Dungeon Siege II's menus used to be a 4:3 picture with bars. Now the
@@ -44,10 +53,12 @@ Windows 11 with Smart App Control on may refuse the new plugin files at first: s
   unmodified game (the wide menus and bars are borderless-only). Measured on a 3440x1440 165 Hz Radeon RX 7900 XTX PC (Steam single
   player, the same spot, uncapped): fullscreen 391 frames/s, every one shown, Windows reports "Independent Flip", the slowest 1%
   of frames at 335 frames/s; the same spot in the default borderless window 269 presented, 157 shown, "Composed", slowest 1% 70.
-- **Why borderless is not as smooth as fullscreen (and what costs frames).** A borderless window is composed by Windows: the
-  desktop compositor copies every frame, shows at most one per screen refresh and now and then misses one (a hitch about every 20
-  frames at 165 Hz); the game's own fullscreen bypasses that. That is a Windows trait of every windowed game, not a plugin cost
-  (our code in the frame is about 0.05 ms). Separately, a wide screen shows more of the world than a 4:3 one (`[Camera] FOV=auto`),
+- **Why borderless is not as smooth as fullscreen (and what costs frames).** Dungeon Siege II hands its frames to Windows the old
+  Direct3D 9 way (a "copy" swap chain). In a window Windows has to compose that: the desktop compositor copies every frame, shows at
+  most one per screen refresh and now and then misses one (a hitch about every 20 frames at 165 Hz); the game's own fullscreen
+  bypasses that. Modern games use the "flip" model, which Windows can put on the screen directly even in a borderless window, so
+  they do not have this problem; for Direct3D 9 that needs Direct3D 9Ex, which we are working on. None of it is our code (about
+  0.05 ms of the frame). Separately, a wide screen shows more of the world than a 4:3 one (`[Camera] FOV=auto`),
   which is about twice the draw calls and so a lower frame rate in every mode; `FOV=game` brings back the original view and speed.
   Pick borderless for convenience (alt-tab, overlays, second monitor), `Mode=fullscreen` for the best frame rate and smoothness.
 - **No more freezes when the window is moved or resized, or the display changes.** The game waited without a limit for Direct3D to
