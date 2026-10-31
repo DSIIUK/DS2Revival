@@ -815,13 +815,13 @@ void LogWheel(UINT msg, WPARAM wp);
 // a Win-key shortcut) is never seen. Fix: when the application is activated or deactivated, give the game the key-up for every modifier the
 // system says is not held, through its own window procedure (no addresses, so the same for the Steam and the Broken World exe).
 void ReleaseStaleModifiers(HWND h) {
-    static const struct { int vk; UINT up; LPARAM lp; } kMods[] = {
+    static const struct { int vk; UINT up; DWORD lp; } kMods[] = {
         {VK_SHIFT, WM_KEYUP, 0xC0000001 | (0x2A << 16)},
         {VK_CONTROL, WM_KEYUP, 0xC0000001 | (0x1D << 16)},
         {VK_MENU, WM_SYSKEYUP, 0xC0000001 | (0x38 << 16)},
     };
     for (const auto& m : kMods)
-        if (!(GetAsyncKeyState(m.vk) & 0x8000)) CallWindowProcA(g_origProc, h, m.up, m.vk, m.lp);
+        if (!(GetAsyncKeyState(m.vk) & 0x8000)) CallWindowProcA(g_origProc, h, m.up, m.vk, static_cast<LPARAM>(m.lp));
 }
 
 LRESULT CALLBACK DisplayWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
