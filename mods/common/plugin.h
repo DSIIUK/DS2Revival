@@ -11,8 +11,9 @@
 // from the main scripts folder, DS2Revival.<pid>.log in a ds2dev test instance or while another game holds the main name); the
 // last three runs are kept as DS2Revival.1.log ... .3.log (patch.h Log::OpenShared). The scripts folder itself holds only plugins.
 // Broken World (its own exe in a "Broken World" subfolder of the game) runs the same plugin files: "Broken World\scripts"
-// holds only DS2Revival.asi (mods/revival_loader), which loads the release plugins from the main game's scripts folder
-// into the Broken World process. Such a plugin reads the main game's settings file (the main game folder's, one file for both
+// holds no plugin: the ASI loader of the Broken World folder loads the release plugins from the main game's scripts folder
+// into the Broken World process ("Broken World\version.ini", LoadExtraPlugins, mods/common/bw_version.ini; a plugin file that
+// is not there is skipped silently). Such a plugin reads the main game's settings file (the main game folder's, one file for both
 // games), and deleting it there turns it off for both games. A Broken World folder on its own keeps the file in its folder. Older installs (and a Broken World folder on its own) hold full copies of the plugins in the Broken
 // World folder; those copies follow the base game's scripts folder when it exists (they stay off when the same .asi was
 // deleted there), else they stand alone. A plugin never starts when a module of the same name is already loaded.
@@ -197,7 +198,7 @@ inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared =
     }
     strcpy_s(p.baseDir, exeDir);
     if (char* s = std::strrchr(p.baseDir, '\\')) *s = 0;
-    if (!InExeFolder(self)) {   // loaded by DS2Revival.asi from the main game's scripts folder: this is the main set (no twin to check)
+    if (!InExeFolder(self)) {   // loaded by Broken World's version.ini from the main game's scripts folder: this is the main set (no twin to check)
         if (shared) {
             std::vector<std::string> others;
             std::string bwScripts = std::string(exeDir) + "\\scripts";

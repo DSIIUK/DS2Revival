@@ -9,9 +9,10 @@ usage:
                                                      extracting the zip there would
 
 The zip holds version.dll (Ultimate ASI Loader) and the plugins in scripts\\ (each works on its own; deleting one turns it
-off), a "Broken World" folder with version.dll and only scripts\\DS2Revival.asi (mods/revival_loader: it loads the main
-scripts folder's plugins into the Broken World process - one set of plugins for both games; harmless without the expansion:
-DS2BrokenWorld starts Broken World only when Broken World\\DungeonSiege2.exe exists), a readme. It does NOT hold DS2Revival.ini: a
+off), a "Broken World" folder with version.dll and version.ini (mods/common/bw_version.ini: its LoadExtraPlugins line makes the
+ASI loader load the main scripts folder's plugins into the Broken World process - one set of plugins for both games, no plugin
+file of its own; harmless without the expansion: DS2BrokenWorld starts Broken World only when Broken World\\DungeonSiege2.exe
+exists), a readme. It does NOT hold DS2Revival.ini: a
 drag-and-drop update would overwrite the player's settings. The plugins create DS2Revival.ini next to DungeonSiege2.exe on their first start
 from the default text compiled into them (mods/common/DS2Revival.ini is the one source; mods/build.py generates a header
 from it), move the values of older per-plugin inis (DS2Multiplayer.ini, ...) into it and rename those to .old, and add the
@@ -33,11 +34,12 @@ def release_plugins():
     spec = importlib.util.spec_from_file_location('ds2_mods_build', os.path.join(ROOT, 'mods', 'build.py'))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return list(mod.RELEASE), mod.BW_LOADER
+    return list(mod.RELEASE)
 
 
-PLUGINS, BW_LOADER = release_plugins()
+PLUGINS = release_plugins()
 BW_FOLDER = 'Broken World'
+BW_INI = os.path.join(ROOT, 'mods', 'common', 'bw_version.ini')   # ships as "Broken World\version.ini" (the loader's settings)
 README_NAME = 'DS2Revival README.txt'   # not README.txt: extracted into the game folder it must not replace a file of the game
 
 README = """Dungeon Siege II revival (Steam v2.3, and Broken World)
@@ -50,7 +52,7 @@ an update never overwrites them. Nothing of the game is modified.
 Windows 11 with Smart App Control turned On may refuse the unsigned plugin files until Windows trusts them: the game then starts
 without the plugins (no Multiplayer button, no scripts\\logs\\DS2Revival.log). See "If Windows blocks the plugins" at the end.
 
-To remove everything, delete version.dll and the scripts folder (also in the "Broken World" folder if you use it).
+To remove everything, delete version.dll and the scripts folder (also version.dll and version.ini in the "Broken World" folder if you use it).
 To turn one plugin off, delete its .asi file from the scripts folder.
 
 Use it with the unmodified game: it is not meant to be combined with mods that replace DungeonSiege2.exe or
@@ -200,9 +202,9 @@ Which game a mod is for: Broken World loads the main Mods folder first, then its
     protection above for glTF files. Put such a mod into a folder to give it a modinfo.ini.
   Multiplayer: a skipped file does not count for the game's content check (a loose .gas file does when it loads).
 
-Broken World (optional): the archive also puts version.dll and one small plugin, DS2Revival.asi, into a "Broken World"
-folder (inside your Dungeon Siege 2 folder, next to scripts). Broken World runs the same plugins as the main game: DS2Revival.asi
-loads them from the main scripts folder, so there is nothing extra to install and one plugin set to update. If you own the
+Broken World (optional): the archive also puts version.dll and a small settings file, version.ini, into a "Broken World"
+folder (inside your Dungeon Siege 2 folder, next to scripts). Broken World runs the same plugins as the main game: version.ini
+tells the loader to load them from the main scripts folder, so there is nothing extra to install and one plugin set to update. If you own the
 expansion, put its files in that folder; starting the game then starts Broken World, hold Shift while it starts for the
 original game. No registry patch is needed. From the expansion's folder only these are used:
   DungeonSiege2.exe, system_detail.gas, system\\EBUEula.dll, Resources\\x*.ds2res, Maps\\x*.ds2map
@@ -212,8 +214,10 @@ keeps one plugin out of Broken World (1 = both games, 0 = off, ds2 = Dungeon Sie
 If you do not own Broken World, the folder does nothing: the game is only started as Broken World when
 Broken World\\DungeonSiege2.exe exists. You can delete the folder.
 Updating from an older version: older archives put full copies of the plugins into Broken World\\scripts. Delete the .asi
-files there except DS2Revival.asi; while they exist they run instead of the main folder's plugins (scripts\\logs\\DS2Revival.bw.log
-in the main Dungeon Siege 2 folder says so).
+files there; while they exist they would run twice or instead of the main folder's plugins (the first start through the main game
+renames them to .asi.old; scripts\\logs\\DS2Revival.bw.log in the main Dungeon Siege 2 folder says so). Versions 1.2 to 1.4.2 also
+put a small DS2Revival.asi there that loaded the main folder's plugins. It is no longer needed; the first start through the main
+game renames it to DS2Revival.asi.old (only that exact released file; deleting it yourself is fine, and it does no harm if it stays).
 A Broken World folder on its own (not inside the Dungeon Siege 2 folder): drag version.dll and the scripts folder of this
 archive into the Broken World folder, the plugins work on their own there, and ignore the archive's "Broken World" folder.
 
@@ -281,8 +285,7 @@ def copy_crlf(src, folder, name=None):
 CONTROLLER_README = """DS2Revival controller support (preview, optional)
 
 Not installed by default. To try it: close the game, then copy DS2Controller.asi and DS2Controller.ini from this folder
-into the game's scripts folder. Broken World loads it from there too (Broken World\\scripts\\DS2Revival.asi runs the main
-folder's plugins) and reads the same DS2Controller.ini. Start the game from
+into the game's scripts folder. Broken World loads it from there too (Broken World\\version.ini lists it) and reads the same DS2Controller.ini. Start the game from
 Steam and use an Xbox, PlayStation (4/5), Switch Pro or other standard pad; with Steam Input choose a Gamepad layout (not
 a keyboard/mouse or desktop one), or switch Steam Input off for the game. The button prompts follow the pad you hold and show only
 while the pad is in use. Delete DS2Controller.asi to remove it. The pad never steers a mouse pointer: menus use a focus
@@ -292,9 +295,11 @@ Contains SDL3 (zlib licence), see THIRD-PARTY-NOTICES.txt.
 
 
 def add_loader_and_plugins(folder, plugins):
-    """version.dll and scripts\\<plugins>.asi in folder (the game folder, and the Broken World folder)."""
-    os.makedirs(os.path.join(folder, 'scripts'))
+    """version.dll and scripts\\<plugins>.asi in folder (the game folder; the Broken World folder gets no plugins)."""
+    os.makedirs(folder, exist_ok=True)
     shutil.copy(LOADER, os.path.join(folder, 'version.dll'))
+    if plugins:
+        os.makedirs(os.path.join(folder, 'scripts'))
     for p in plugins:
         shutil.copy(os.path.join(MODS, p + '.asi'), os.path.join(folder, 'scripts'))
 
@@ -304,8 +309,9 @@ def build(with_controller=False):
         shutil.rmtree(DIST)
     os.makedirs(DIST)
     add_loader_and_plugins(DIST, PLUGINS)                         # the game folder: version.dll + scripts\*.asi
-    # Broken World: the loader and DS2Revival.asi, which loads the main folder's plugins into the Broken World process
-    add_loader_and_plugins(os.path.join(DIST, BW_FOLDER), [BW_LOADER])
+    # Broken World: the loader and its version.ini (LoadExtraPlugins), which loads the main folder's plugins into the Broken World process
+    add_loader_and_plugins(os.path.join(DIST, BW_FOLDER), [])
+    copy_crlf(BW_INI, os.path.join(DIST, BW_FOLDER), 'version.ini')
     with open(os.path.join(DIST, README_NAME), 'w', newline='\r\n') as f:
         f.write(README)
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)

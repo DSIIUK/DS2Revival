@@ -6,6 +6,10 @@
 // which we hand to it as the (virtual) DS2 install directory - no registry script needed.
 // The Steam exe starts it automatically when that folder exists ([BrokenWorld] Launch=auto; hold Shift
 // while starting, or set Launch=off, for the original game).
+#include "../common/patch.h"
+#include <winternl.h>   // NTSTATUS for bcrypt.h
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include "../common/exclusive_cursor.h"
 #include "../common/plugin.h"
 #include "../common/vreg.h"
@@ -272,14 +276,81 @@ using LaunchGetCommandLineA_t = LPSTR(WINAPI*)();
 LaunchGetCommandLineA_t g_launchGetCommandLineA;
 char g_bwExe[MAX_PATH];
 
-// One plugin set for both games: when Broken World\scripts holds DS2Revival.asi (it loads the main scripts folder's plugins into
-// Broken World), full copies of the plugins from an older install there would run instead of the main folder's (an older version
-// next to newer ones). The Steam game renames them to .asi.old just before it starts Broken World, when nothing of Broken World is
-// loaded yet (a direct start of the Broken World exe only logs them, see mods/revival_loader). The old .ini and .log files stay.
+// One plugin set for both games: Broken World's ASI loader loads the main game's plugins ("Broken World\version.ini",
+// LoadExtraPlugins=..\scripts\DS2....asi, see mods/common/bw_version.ini). Full copies of the plugins from an older install in
+// Broken World\scripts would load a second time or run instead of the main folder's (an older version next to newer ones). The
+// Steam game renames them to .asi.old just before it starts Broken World, when nothing of Broken World is loaded yet (a direct start
+// of the Broken World exe leaves them: a plugin that finds another module of its name loaded stays off, mods/common/plugin.h).
+// The old .ini and .log files stay.
+bool BwUsesMainPlugins(const char* bwDir) {
+    char ini[MAX_PATH], list[2048];
+    sprintf_s(ini, "%s\\version.ini", bwDir);
+    if (!ds2::FileExists(ini)) return false;
+    GetPrivateProfileStringA("GlobalSets", "LoadExtraPlugins", "", list, sizeof(list), ini);
+    _strlwr_s(list);
+    return std::strstr(list, "..\\scripts\\ds2") != nullptr;
+}
+
+// SHA-256 of a file (Windows CNG) as lower-case hex in `out` (65 bytes); false when the file cannot be read.
+bool FileSha256(const char* path, char* out) {
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+              BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
+    static BYTE buf[65536];
+    for (DWORD n = 0; ok && ReadFile(f, buf, sizeof(buf), &n, nullptr) && n;) ok = BCryptHashData(hash, buf, n, 0) == 0;
+    BYTE sum[32];
+    ok = ok && BCryptFinishHash(hash, sum, sizeof(sum), 0) == 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    CloseHandle(f);
+    if (!ok) return false;
+    for (int i = 0; i < 32; ++i) sprintf_s(out + i * 2, 3, "%02x", sum[i]);
+    return true;
+}
+
+// Versions 1.2.0 to 1.4.2 put a small plugin, Broken World\scripts\DS2Revival.asi, into the Broken World folder; it loaded the main
+// game's plugins. Since 1.4.3 the loader's version.ini does that, and the file is dead weight (a second loader that finds everything
+// loaded already). It is our own file, renamed only when it is byte-identical to a released one (SHA-256 below; the name alone proves
+// nothing about a file). Windows locks a loaded DLL, so this runs in the Steam game's process before Broken World starts. It is
+// renamed (DS2Revival.asi.old), never deleted; when that fails, leaving it does no harm.
+void RetireOldBrokenWorldLoader(const char* bwDir) {
+    static const char* const kReleased[] = {
+        "7f1440b8e61aeb30ab1e167fc2defeea45d6338fdf40901190f88b8d5dfb80a1",   // 1.2.0, 1.2.1
+        "1e6986b046b6f49227f21380dfa53d8aeab07df6b8352db652dc9c9d117a3957",   // 1.2.2, 1.3.0
+        "7ecc18c1cc3a600c7b5420bd6d33cc37a9adb3d05db478c50dbb2936727323c0",   // 1.4.0, 1.4.1, 1.4.2
+    };
+    char file[MAX_PATH], to[MAX_PATH], sum[65];
+    sprintf_s(file, "%s\\scripts\\DS2Revival.asi", bwDir);
+    if (!ds2::FileExists(file)) return;
+    if (!FileSha256(file, sum)) {
+        ds2::log().Write("Broken World: could not read %s to check it - left alone", file);
+        return;
+    }
+    bool released = false;
+    for (const char* h : kReleased) released = released || std::strcmp(sum, h) == 0;
+    if (!released) {
+        ds2::log().Write("Broken World: %s is not a file released by DS2Revival (SHA-256 %s) - left alone", file, sum);
+        return;
+    }
+    sprintf_s(to, "%s.old", file);
+    if (MoveFileExA(file, to, MOVEFILE_REPLACE_EXISTING))
+        ds2::log().Write("Broken World: the old loader plugin %s is not needed any more (version.ini loads the main game's plugins): renamed to DS2Revival.asi.old", file);
+    else
+        ds2::log().Write("Broken World: could not rename the old loader plugin %s (error %lu): it does no harm; delete it when the game is closed", file, GetLastError());
+}
+
 void RetireOldBrokenWorldCopies(const char* bwDir) {
-    char loader[MAX_PATH], main[MAX_PATH];
-    sprintf_s(loader, "%s\\scripts\\DS2Revival.asi", bwDir);
-    if (!ds2::FileExists(loader)) return;
+    char main[MAX_PATH];
+    const bool listed = BwUsesMainPlugins(bwDir);
+    if (!listed) {
+        char loader[MAX_PATH];   // the old loader alone (an extraction without version.ini) still loads the main plugins: keep it
+        sprintf_s(loader, "%s\\scripts\\DS2Revival.asi", bwDir);
+        if (!ds2::FileExists(loader)) return;
+    }
+    if (listed) RetireOldBrokenWorldLoader(bwDir);   // only when version.ini does its job, else Broken World would lose its plugins
     ds2::ExeDir(main, sizeof(main));
     static const char* const kNames[] = {"DS2Multiplayer", "DS2Widescreen", "DS2Graphics", "DS2Fixes", "DS2BrokenWorld", "DS2ModLoader", "DS2Controller"};
     static const char* const kFolders[] = {"", "\\scripts", "\\plugins", "\\update"};

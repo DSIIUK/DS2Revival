@@ -16,7 +16,6 @@ DESCRIPTIONS = {
     'DS2Fixes': 'DS2 Revival: game bug fixes',
     'DS2BrokenWorld': 'DS2 Revival: Broken World on Steam, frame-rate fix',
     'DS2ModLoader': 'DS2 Revival: drop-in mods loader',
-    'DS2Revival': 'DS2 Revival: Broken World plugin loader',
 }
 
 

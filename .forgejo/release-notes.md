@@ -5,12 +5,13 @@ replace files. No installer, no Python. Your settings are kept: they live in `DS
 create on the first start. The zip does not contain it, so an update never overwrites it. New settings are added to it with their
 comments, and the explanatory comments of an older file are brought up to date once (your values and your own comments stay).
 Don't own Broken World? Delete the `Broken World` folder from the zip.
-Broken World owners: put the expansion in the `Broken World` folder as before; only `DS2Revival.asi` is needed in
-`Broken World\scripts`.
+Broken World owners: put the expansion in the `Broken World` folder as before; `Broken World\version.ini` makes the
+loader there use the main `scripts` folder's plugins (the old `Broken World\scripts\DS2Revival.asi` is no longer needed and is
+renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} is a test build, not a release.** It contains: fewer re-renders of ground-item labels and less text measuring in the TrueType text path used by Polish, Russian and other non-Western languages (`[Fixes] TextCacheKeep`, `TextMeasureCache`), the Broken World speed fix without a Steam exe next to it, and the news banner on the menu only. It is built from the public source of this tag.
+**{tag} is a test build, not a release.** It contains: fewer re-renders of ground-item labels and less text measuring in the TrueType text path used by Polish, Russian and other non-Western languages (`[Fixes] TextCacheKeep`, `TextMeasureCache`), the Broken World speed fix without a Steam exe next to it, the news banner on the menu only, and no `DS2Revival.asi` in Broken World: its loader now reads `version.ini`, and an old copy is renamed to `.old` when the game starts through the Steam exe. It is built from the public source of this tag.
 
 **1.4.2: more frames per second, and SSAO together with anti-aliasing.**
 - **6-15% more frames per second** (measured on an NVIDIA PC with Windows' own Direct3D 9: +6% on Greilyn Beach,
