@@ -509,8 +509,43 @@ void RestoreMouse(const ds2::Ini& ini) {
 // game Broken World runs from, see g_ds2Dir); we ship no Steam code bytes. Each slot is written only when it currently
 // holds its resolver stub or the expected target; otherwise it is skipped and logged (a different crack/version).
 
-// Build the clean copy of a devirtualised function in RWX memory from the player's Steam exe; 0 on any mismatch.
-void* BuildDevirt(const ds2bind::Devirt& d) {
+// The same function is compiled many times over in the engine (all 51 places the Steam exe has it), and the crack
+// virtualised only some: the rest of the running exe's own .text still holds it whole. Find those copies by the
+// shape  <prefix at the entry> + 30 bytes + <tail at the continuation>  (prefix and tail read from the live
+// entry stub, so nothing is embedded here) and take the 30 bytes only when at least two copies agree and none
+// disagrees. Builds the clean function in RWX memory; 0 when the live image does not show it.
+void* BuildDevirtFromImage(const ds2bind::Devirt& d, int* copies) {
+    auto base = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);                    // .text
+    const BYTE* text = base + sec->VirtualAddress;
+    DWORD tlen = sec->Misc.VirtualSize;
+    const BYTE* cont = reinterpret_cast<const BYTE*>(d.cont);
+    const BYTE* prefix = reinterpret_cast<const BYTE*>(d.entry);
+    const BYTE* mid = nullptr;
+    int n = 0;
+    for (DWORD i = d.stolenLen + d.prefixLen; i + d.tailLen <= tlen; ++i) {
+        if (text[i] != cont[0] || std::memcmp(text + i, cont, d.tailLen) != 0) continue;
+        if (std::memcmp(text + i - d.stolenLen - d.prefixLen, prefix, d.prefixLen) != 0) continue;
+        const BYTE* m = text + i - d.stolenLen;
+        if (!mid) mid = m;
+        else if (std::memcmp(mid, m, d.stolenLen) != 0) return nullptr;   // copies disagree: not the shape we think
+        ++n;
+    }
+    *copies = n;
+    if (n < 2) return nullptr;
+    DWORD total = d.prefixLen + d.stolenLen + d.tailLen;
+    BYTE* fn = static_cast<BYTE*>(VirtualAlloc(nullptr, total, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!fn) return nullptr;
+    std::memcpy(fn, prefix, d.prefixLen);
+    std::memcpy(fn + d.prefixLen, mid, d.stolenLen);
+    std::memcpy(fn + d.prefixLen + d.stolenLen, cont, d.tailLen);
+    return fn;
+}
+
+// Fallback: the same bytes from the player's Steam exe; 0 on any mismatch.
+void* BuildDevirtFromSteam(const ds2bind::Devirt& d) {
+    if (!g_ds2Dir[0]) return nullptr;
     char path[MAX_PATH];
     sprintf_s(path, "%s\\DungeonSiege2.exe", g_ds2Dir);
     HANDLE fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -576,12 +611,14 @@ void BindSlots(const ds2::Ini& ini) {
         if (cur == 0 || cur == c.value) { *reinterpret_cast<DWORD*>(c.slot) = c.value; ++consts; }
         else ++cskip;
     }
-    int devirt = 0, devirtSkip = 0, devirtFail = 0, devirtDone = 0;
+    int devirt = 0, devirtSkip = 0, devirtFail = 0, devirtDone = 0, fromImage = 0, fromSteam = 0, copies = 0;
     for (const ds2bind::Devirt& d : ds2bind::kDevirt) {
         DWORD cur = *reinterpret_cast<DWORD*>(d.slot);
         bool stubOrTarget = cur == d.entry || (cur >= 0x1850000 && cur < 0x1876000);
         if (!stubOrTarget) { ++devirtDone; continue; }    // already a clean copy (e.g. the clean research exe) - leave it
-        void* fn = BuildDevirt(d);
+        void* fn = BuildDevirtFromImage(d, &copies);
+        if (fn) ++fromImage;
+        else if ((fn = BuildDevirtFromSteam(d)) != nullptr) ++fromSteam;
         if (fn) { *reinterpret_cast<DWORD*>(d.slot) = reinterpret_cast<DWORD>(fn); ++devirt; }
         else { *reinterpret_cast<DWORD*>(d.slot) = d.entry; ++devirtSkip; ++devirtFail; }   // original inline VM; FastCpuid covers speed
     }
@@ -589,10 +626,14 @@ void BindSlots(const ds2::Ini& ini) {
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     int devirtTotal = sizeof(ds2bind::kDevirt) / sizeof(ds2bind::kDevirt[0]);
     g_slotsBound = skipped * 4 < bound && devirtFail == 0;   // mostly bound and no hot program left on the VM
+    char how[128] = "";
+    if (fromImage) sprintf_s(how, " (rebuilt from %d intact copies of the function in this exe)", copies);
+    else if (fromSteam) sprintf_s(how, " (rebuilt from the Steam v2.3 exe in %s)", g_ds2Dir);
+    else if (devirtFail) sprintf_s(how, " (not rebuilt: this exe holds no intact copy of the function and no Steam v2.3 DungeonSiege2.exe was found%s - inline VM kept)",
+                                   g_ds2Dir[0] ? " in the base game folder" : "; no base game folder either");
     ds2::log().Write("%s Broken World: bound %d/%d slots, %d/%d consts, devirt %d/%d%s%s (first skip @%08X)",
                      g_slotsBound ? "OK  " : "WARN", bound, bound + skipped, consts, consts + cskip, devirt + devirtDone,
-                     devirtTotal, devirtFail ? " (no Steam v2.3 exe - inline VM kept)" : "",
-                     g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
+                     devirtTotal, how, g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
 }
 
 void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
@@ -601,9 +642,18 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     ini.String("BrokenWorld", "BaseGame", "", base, sizeof(base));
     if (!base[0]) strcpy_s(base, plugin.baseDir);
     ds2::ExeDir(g_bwDir, sizeof(g_bwDir));
-    if (ds2::LooksLikeDs2Folder(base)) {
+    const bool rootLayout = !ds2::LooksLikeDs2Folder(base) && ds2::LooksLikeDs2Folder(g_bwDir);
+    if (rootLayout) {
+        // Broken World's files sit in the Dungeon Siege 2 folder itself (a common layout): that folder is the base game.
+        strcpy_s(g_ds2Dir, g_bwDir);
+        ds2::log().Write("Broken World: installed into the Dungeon Siege 2 folder itself (%s) - no separate Broken World folder", g_ds2Dir);
+    } else if (ds2::LooksLikeDs2Folder(base)) {
         strcpy_s(g_ds2Dir, base);
         ds2::log().Write("Broken World: base game in %s", g_ds2Dir);
+    } else {
+        ds2::log().Write("Broken World: no Dungeon Siege 2 (Resources/Logic.ds2res) in %s or %s - set [BrokenWorld] BaseGame", base, g_bwDir);
+    }
+    if (g_ds2Dir[0] && _stricmp(g_ds2Dir, g_bwDir) != 0) {
         // binkw32.dll / mss32.dll are delay-loaded by name from the exe's system folder; the expansion's
         // copies are identical to the base game's, so let the search find those instead of duplicating.
         char sys[MAX_PATH], own[MAX_PATH];
@@ -613,8 +663,6 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
             SetDllDirectoryA(sys);
             ds2::log().Detail("Broken World: DLL search includes %s", sys);
         }
-    } else {
-        ds2::log().Write("Broken World: no Dungeon Siege 2 (Resources/Logic.ds2res) in %s - set [BrokenWorld] BaseGame", base);
     }
     ds2::vreg::Install(ServeInstallPaths, true, true, "install paths");
     BindSlots(ini);                 // pre-bind every slot + devirtualise the hot VM program (generalises FastCpuid)

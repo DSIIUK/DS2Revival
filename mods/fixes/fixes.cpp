@@ -1396,6 +1396,7 @@ void InstallLevelUpRevive() {
 
 void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
 void InstallHideFirstWorldFrame();               // firstframe.cpp
+void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1404,6 +1405,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (!ds2::StartPlugin(self, "DS2Fixes", plugin)) return TRUE;
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
+    InstallTtfCache(ini, plugin.exe);
     InstallTextCodepage(ini);   // first: the saves code below asks which code page the game really uses
     if (ini.Bool("Fixes", "NoGlobalKeyboardHook", true))
         g_SetWindowsHookExA = static_cast<SetWindowsHookExA_t>(ds2::HookImport(

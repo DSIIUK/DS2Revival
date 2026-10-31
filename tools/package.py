@@ -11,7 +11,7 @@ usage:
 The zip holds version.dll (Ultimate ASI Loader) and the plugins in scripts\\ (each works on its own; deleting one turns it
 off), a "Broken World" folder with version.dll and only scripts\\DS2Revival.asi (mods/revival_loader: it loads the main
 scripts folder's plugins into the Broken World process - one set of plugins for both games; harmless without the expansion:
-DS2BrokenWorld starts Broken World only when Broken World\\DungeonSiege2.exe exists), a readme, "Firewall setup.cmd" and a tool. It does NOT hold DS2Revival.ini: a
+DS2BrokenWorld starts Broken World only when Broken World\\DungeonSiege2.exe exists), a readme. It does NOT hold DS2Revival.ini: a
 drag-and-drop update would overwrite the player's settings. The plugins create DS2Revival.ini next to DungeonSiege2.exe on their first start
 from the default text compiled into them (mods/common/DS2Revival.ini is the one source; mods/build.py generates a header
 from it), move the values of older per-plugin inis (DS2Multiplayer.ini, ...) into it and rename those to .old, and add the
@@ -226,13 +226,14 @@ started by the game folder's launcher as on Windows (hold Shift for the original
 Multiplayer under Proton uses our DirectPlay replacement (DS2Revival.ini [Network] DirectPlay=auto picks it, because Proton's built-in
 DirectPlay cannot host).
 
-Difficulty unlock: tools\\ds2_unlock.py unlocks Veteran and Elite for a party, as if it had finished the
+Difficulty unlock: ds2_unlock.py (not in this zip, download it from
+https://git.dsii.uk/dsii/DS2Revival/src/branch/main/tools/ds2_unlock.py) unlocks Veteran and Elite for a party, as if it had finished the
 earlier difficulties (the game's own journal flags; the old save is kept as .unlockbak). Needs Python 3 from
 python.org. Close the game, then drag the party's .ds2party file (Documents\\My Games\\Dungeon Siege 2\\Save\\...)
 onto ds2_unlock.py. Run it with --help for the options (e.g. --to veteran, or --world ds2x_world for Broken World).
 
-Firewall: double-click "Firewall setup.cmd" once (asks for administrator rights) so other players can
-connect to games you host. Port forwarding is optional: with UDP 2302 forwarded to the hosting PC
+Firewall: the first time you host, Windows asks whether Dungeon Siege II may use the network: click
+"Allow access" so other players can connect to games you host. Port forwarding is optional: with UDP 2302 forwarded to the hosting PC
 players connect directly instead of through the relay (Relay=off in DS2Revival.ini [Network] to force that).
 
 Settings: the first time the game starts, the plugins create DS2Revival.ini next to DungeonSiege2.exe, the one settings file of all plugins,
@@ -307,9 +308,6 @@ def build(with_controller=False):
     add_loader_and_plugins(os.path.join(DIST, BW_FOLDER), [BW_LOADER])
     with open(os.path.join(DIST, README_NAME), 'w', newline='\r\n') as f:
         f.write(README)
-    copy_crlf(os.path.join(ROOT, 'tools', 'firewall-setup.ps1'), DIST)
-    os.makedirs(os.path.join(DIST, 'tools'))
-    shutil.copy(os.path.join(ROOT, 'tools', 'ds2_unlock.py'), os.path.join(DIST, 'tools'))
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
     # The fonts of [Display] HudText (scripts\\fonts): Ringbearer with the complete contents of its original archive (its
     # licence allows free distribution only that way), Cinzel with its SIL Open Font License.
@@ -322,8 +320,6 @@ def build(with_controller=False):
         copy_crlf(os.path.join(ROOT, 'mods', 'controller', 'DS2Controller.ini'), opt)
         with open(os.path.join(opt, 'README.txt'), 'w', newline='\r\n') as f:
             f.write(CONTROLLER_README)
-    with open(os.path.join(DIST, 'Firewall setup.cmd'), 'w', newline='\r\n') as f:
-        f.write('@echo off\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0firewall-setup.ps1" -GameDir "%~dp0."\n')
     z = DIST + '.zip'
     with zipfile.ZipFile(z, 'w', zipfile.ZIP_DEFLATED) as zf:
         for base, _, files in sorted(os.walk(DIST)):

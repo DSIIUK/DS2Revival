@@ -928,7 +928,7 @@ bool Wanted(const ds2::Ini& ini) {
     g_radarSetting = ini.Bool("Display", "RadarNative", true);
     ini.String("Display", "RadarFilter", "smooth", v, sizeof(v));
     g_radarSmooth = _stricmp(v, "point") != 0;
-    ini.String("Display", "HudRender", "native", v, sizeof(v));   // native by default since 1.4.3 (the TrueType text needs it)
+    ini.String("Display", "HudRender", "layer", v, sizeof(v));   // native: opt-in (an ultrawide layout report is open)
     g_renderSetting = _stricmp(v, "native") == 0;
     widescreen::hudtext::Wanted(ini);
     g_testWindowed = ini.Bool("HudDev", "HudTestWindowed", false);

@@ -37,11 +37,16 @@ struct GameSites {
     DWORD installOperand, installOrig;   // the same for install_patch
     DWORD emptyString;                   // the game's shared empty string variable
     DWORD strCtor, strDtor, wstrDtor, localize, dialog, hideBanner;
+    DWORD stateEventCall, stateEventFn;  // the rel32 call of the world-state handler (sub_4d2eb2 / 0x4dfb1a) in the UIGamespy event switch
+    DWORD worldStatePtr;                 // global pointing at the world state object; current state at +0x1c
+    DWORD requestFn;                     // WorldState::Request(eWorldState, double), thiscall; first 15 bytes are whole instructions
 };
 constexpr GameSites kSteam = {0x4D04E3, 0x00AA0DC0, 0x4D41DB, 0x004D310B, 0x4D4273, 0x004D323F, 0x00BBEA78,
-                              0x404829, 0x4016C5, 0x4016FD, 0x62CB34, 0x4D0303, 0x4D051C};
+                              0x404829, 0x4016C5, 0x4016FD, 0x62CB34, 0x4D0303, 0x4D051C,
+                              0x4D3E0D, 0x4D2EB2, 0xBCB21C, 0x7AADD6};
 constexpr GameSites kBrokenWorld = {0x4DD002, 0x00BA24B8, 0x4E0E97, 0x004DFD73, 0x4E0F2F, 0x004DFEA7, 0x00CE6000,
-                                    0x401A15, 0x401435, 0x40146D, 0x6064D9, 0x4DCE22, 0x4DD03B};
+                                    0x401A15, 0x401435, 0x40146D, 0x6064D9, 0x4DCE22, 0x4DD03B,
+                                    0x4E0AC9, 0x4DFB1A, 0xD015D8, 0x7D5AE0};
 StrCtor_t kStrCtor;
 StrDtor_t kStrDtor;
 WStrDtor_t kWStrDtor;
@@ -49,6 +54,8 @@ Localize_t kLocalize;
 Dialog_t kDialog;
 HideBanner_t kHideBanner;
 DWORD kEmptyString;
+DWORD kWorldStatePtr;
+DWORD kStateEventFn;
 
 // ---- the news item --------------------------------------------------------------------------------------------
 struct Item {
@@ -282,6 +289,34 @@ std::string FitDialogText(const std::string& headline, const std::string& body, 
     return compose(cut ? b + " ..." : b);
 }
 
+// News only on the front end: the game shows the banner in ws_main_menu (5) and ws_mp_provider_select (33) only (its
+// predicate sub_4cf947 / 0x4dc47f), but nothing hides it when the state changes, so it stayed on screen in the world.
+bool FrontEndState() {
+    DWORD st = *reinterpret_cast<DWORD*>(*reinterpret_cast<DWORD*>(kWorldStatePtr) + 0x1c);
+    return st == 5 || st == 0x21;
+}
+
+// The UIGamespy event 0x51 handler (sub_4d2eb2 / 0x4dfb1a) runs at the main menu (it shows the banner) but NOT when the world
+// loads, so nothing hides the banner there. Two hooks: the handler wrapper only remembers the UIGamespy object, and the game's
+// own state request (WorldState::Request(eWorldState, double), every state change goes through it) hides the banner when the
+// requested state is not the front end. Returning to the menu: the game's own handler shows it again if still unread.
+using StateEvent_t = void(__fastcall*)(void* self, void* edx, void* ev);
+void* g_uiGamespy;
+void __fastcall OnStateEvent(void* self, void*, void* ev) {
+    g_uiGamespy = self;
+    reinterpret_cast<StateEvent_t>(kStateEventFn)(self, nullptr, ev);
+}
+
+using Request_t = int(__fastcall*)(void* self, void* edx, int state, double delay);
+Request_t kRequestOrig;
+int __fastcall OnRequest(void* self, void*, int state, double delay) {
+    if (g_uiGamespy && state != 5 && state != 0x21 && *reinterpret_cast<DWORD*>(static_cast<BYTE*>(g_uiGamespy) + 0x20)) {
+        kHideBanner(g_uiGamespy);
+        Log("banner hidden (leaving the front end)", "");
+    }
+    return kRequestOrig(self, nullptr, state, delay);
+}
+
 // ---- the game's handlers ---------------------------------------------------------------------------------------
 void ShowNewsDialog(void* self, const std::string& text) {
     std::string key = "$MSG$" + text;
@@ -297,6 +332,7 @@ void ShowNewsDialog(void* self, const std::string& text) {
 // replaces sub_4d310b: the banner's button
 void __fastcall OpenDialog(void* self, void*, DWORD) {
     if (!*reinterpret_cast<DWORD*>(static_cast<BYTE*>(self) + 0x20)) return;   // as the original: only with a patch pending
+    if (!FrontEndState()) { kHideBanner(self); Log("click ignored: not on the front end", ""); return; }   // never a dialog in the world
     Item it;
     {
         std::lock_guard<std::mutex> g(g_lock);
@@ -348,6 +384,8 @@ void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target) 
     kDialog = reinterpret_cast<Dialog_t>(g.dialog);
     kHideBanner = reinterpret_cast<HideBanner_t>(g.hideBanner);
     kEmptyString = g.emptyString;
+    kWorldStatePtr = g.worldStatePtr;
+    kStateEventFn = g.stateEventFn;
     // All three or none: the banner text alone would still lead to the game's own downloader.
     DWORD textOrig = g.bannerOrig, openOrig = g.openOrig, instOrig = g.installOrig;
     if (std::memcmp(reinterpret_cast<void*>(g.bannerOperand), &textOrig, 4) || std::memcmp(reinterpret_cast<void*>(g.openOperand), &openOrig, 4) ||
@@ -355,10 +393,21 @@ void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target) 
         Log("banner sites not as expected (different exe build?)", "the game's own patch text and dialog stay");
         return;
     }
+    // the call must be the expected rel32 call of the handler (checked as well, so a different build changes nothing)
+    BYTE* call = reinterpret_cast<BYTE*>(g.stateEventCall);
+    bool callOk = call[0] == 0xE8 && g.stateEventCall + 5 + *reinterpret_cast<DWORD*>(call + 1) == g.stateEventFn;
+    if (!callOk) { Log("state event call not as expected", "the banner may stay visible in the world"); }
     DWORD textNew = reinterpret_cast<DWORD>(g_banner), openNew = reinterpret_cast<DWORD>(&OpenDialog), instNew = reinterpret_cast<DWORD>(&OpenNews);
     ds2::PatchBytes(g.bannerOperand, &textOrig, &textNew, 4, "news banner: text = headline");
     ds2::PatchBytes(g.openOperand, &openOrig, &openNew, 4, "news banner: button opens the news dialog");
     ds2::PatchBytes(g.installOperand, &instOrig, &instNew, 4, "news dialog: Yes opens the news page (no patch download)");
+    static const BYTE kReqPrologue[15] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14, 0x83, 0x65, 0xFC, 0x00, 0x56, 0x57, 0x8B, 0x7D, 0x08};
+    kRequestOrig = reinterpret_cast<Request_t>(ds2::Detour(g.requestFn, kReqPrologue, sizeof(kReqPrologue), reinterpret_cast<void*>(&OnRequest),
+                                                           "news banner: hidden when the world state leaves the front end"));
+    if (callOk) {
+        DWORD relOrig = g.stateEventFn - (g.stateEventCall + 5), relNew = reinterpret_cast<DWORD>(&OnStateEvent) - (g.stateEventCall + 5);
+        ds2::PatchBytes(g.stateEventCall + 1, &relOrig, &relNew, 4, "news banner: hidden outside the front end");
+    }
 }
 
 }  // namespace mp

@@ -967,3 +967,12 @@
 ; the old default, smaa, gets msaa4+smaa once at the first start of 1.3; if you prefer smaa, set it again, it stays.) A sample count your graphics card
 ; does not support is lowered to the best it has, and if none works the plugin falls back to SMAA (the log says which).
 ; RevalidateHooks=0 disables MSAA (SMAA is used instead).
+
+; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and
+; needed for HudText); layer = drawn at the layout size and then enlarged as one picture (the look before 1.4.3).
+
+; Crisp interface text (HudRender=native, HudScale above 1). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; The font files for HudText=ttf and HudText=ofl. A name without a drive is from this folder.

@@ -52,6 +52,15 @@ def vcvars32():
     return os.path.join(path, 'VC', 'Auxiliary', 'Build', 'vcvars32.bat')
 
 
+def version_res(name, objdir):
+    """The plugin's version resource (mods/versionres.py: product, publisher, description, version), a .res for the linker."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('versionres', os.path.join(ROOT, 'mods', 'versionres.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.write(name, objdir)
+
+
 def build(folder, name):
     srcdir = os.path.join(ROOT, 'mods', folder)
     srcs = ' '.join('"%s"' % s for s in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))))
@@ -66,8 +75,9 @@ def build(folder, name):
     with open(bat, 'w') as f:
         f.write('@echo off\n')
         f.write('call "%s" >nul\n' % vcvars32())
-        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s %s\n'
-                % (' '.join(CFLAGS + [quote(x) for x in xflags]), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg,
+        f.write('cl %s /LD /Fo"%s" %s "%s" /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s %s\n'
+                % (' '.join(CFLAGS + [quote(x) for x in xflags]), obj, srcs, version_res(name, os.path.join(OUT, 'obj')), out,
+                   os.path.join(OUT, name + '.pdb'), def_arg,
                    ' '.join(LIBS + [quote(x) for x in xlibs]), os.environ.get('DS2_LINK_EXTRA', '')))   # e.g. /MAP:file.map to resolve a crash offset
         f.write('exit /b %errorlevel%\n')
     env = dict(os.environ)
@@ -132,7 +142,7 @@ def build_clang(folder, name, sysroot):
     defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # as build(): exports from the module-definition file
     if run([ld, '/nologo', '/dll', '/machine:x86', '/winsysroot:' + sysroot, '/out:' + out,
             '/pdb:' + os.path.join(OUT, name + '.pdb'), '/debug', '/pdbaltpath:%_PDB%',
-            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + LIBS + xlibs):
+            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + [version_res(name, objdir)] + LIBS + xlibs):
         # 4099: the CRT libs name PDBs xwin does not ship (no debug info for CRT code). /Brepro: the PE timestamp
         # and PDB id are a content hash instead of the time, so the same sources, toolchain and build paths
         # (e.g. two CI runs) give byte-identical plugins.
