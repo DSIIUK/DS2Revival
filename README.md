@@ -46,7 +46,6 @@ uploads the zip as a workflow artifact, and every `v*` tag publishes a release w
 | `scripts/*.asi` | `mods/`, built by `mods/build.py` |
 | `Broken World/version.dll`, `Broken World/version.ini` | the loader and its settings (`mods/common/bw_version.ini`: `LoadExtraPlugins`), which load the main `scripts` folder's plugins into the Broken World process (one set of plugins for both games; harmless without the expansion) |
 | (no ini) | `DS2Revival.ini` (next to `DungeonSiege2.exe`) is not in the zip: the plugins create it on the first start from the default text compiled into them (`mods/common/DS2Revival.ini`, turned into a header by `mods/build.py`), so a drag-and-drop update never overwrites the settings |
-| `firewall-setup.ps1`, `Firewall setup.cmd` | `tools/firewall-setup.ps1` and a one-line launcher (optional: Windows Firewall rules for the game) |
 | `DS2Revival README.txt`, `THIRD-PARTY-NOTICES.txt` | written by `tools/package.py`; `tools/third_party/` |
 
 ## Tools

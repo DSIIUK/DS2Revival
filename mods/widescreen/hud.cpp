@@ -91,6 +91,7 @@ bool g_failed = false;                        // hooks missing: never scale
 bool g_layerFailed = false;                   // the layer could not be made on this device
 bool g_relayout = false;                      // ...and the interface still has the divided size: undo at Present
 void* g_shell = nullptr;                      // the UI shell last resized
+void* g_powerBarSelf = nullptr;               // the power bar layout function's object (see "the power bar's layout")
 
 void ClearDims();   // (WideMenus, below)
 
@@ -170,14 +171,44 @@ void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     } else if (g_active || g_pending) {
         ds2::log().Detail("hud: interface at %dx%d (not scaled)", w, h);
     }
+    ds2::log().Detail("hud: shell resize %dx%d (world %dx%d, scale %.3f, %s)", w, h, mw, mh, n, world ? "pending" : "not divided");   // owner's first-relayout report: the order of these calls is the evidence
     g_active = false;
     g_shell = shell;
     g_relayout = false;
+    if (!world) g_powerBarSelf = nullptr;   // the front end (or an unscaled world): the object may be gone
     // WideMenus: the shell lays the front end out for its 4:3 size (dialogs centre in it, windows keep their rectangles); the
     // window being wider shows in the 3D scene and in the layer that is composited (see below).
     int uw = 0, ww = 0, wh = 0;
     if (g_wideMenus && WideShift(shell, &uw, &ww, &wh) && w == ww && h == wh) w = uw, h = wh;
     g_resize(shell, edx, w, h);
+}
+
+// ---- the power bar's layout (the orbs in the middle of the bottom bar) ---------------------------------------------------------
+// The game centres the power bar's windows in code (a function that places the groups power_N with UIShell::ShiftGroup from the shell's
+// width) every time the selected power or spell changes, and once while the world loads, when the shell still has the full size. The
+// shrink at the first world frame (ApplyScale) re-anchors every window the .gas files anchor, but not these: the orb stays where the
+// full-width layout put it, at the right edge of the 1720-wide layout on 3440x1440 (on the minimap), until the player changes a spell.
+// So the function is hooked to learn its object, and called once more right after the shrink.
+using PowerBar_t = void*(__fastcall*)(void* self);
+PowerBar_t g_powerBar = nullptr;
+bool g_inPowerBar = false;
+
+void* __fastcall HookPowerBar(void* self) {
+    g_powerBarSelf = self;
+    return g_powerBar(self);
+}
+
+void RelayoutPowerBar(const char* why) {
+    if (!g_powerBar || !g_powerBarSelf || g_inPowerBar) return;
+    g_inPowerBar = true;
+    __try {
+        g_powerBar(g_powerBarSelf);
+        ds2::log().Detail("hud: power bar laid out again (%s)", why);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ds2::log().Write("hud: power bar relayout raised an exception (%s), not used again", why);
+        g_powerBar = nullptr;
+    }
+    g_inPowerBar = false;
 }
 
 // First frame of the world interface pass (WorldFinished), before the item labels' projection is used by anything else: the
@@ -189,6 +220,7 @@ void ApplyScale() {
     ds2::log().Detail("hud: interface laid out for %dx%d, drawn x%.3f (%s)", g_layerW, g_layerH, g_scale,
                      g_filter == Filter::Smooth ? "bilinear" : g_whole || g_filter == Filter::Point ? "nearest" : "sharp bilinear");
     g_resize(g_shell, nullptr, g_layerW, g_layerH);
+    RelayoutPowerBar("first world frame");
 }
 
 // ---- WideMenus (SPIKE, [Display] WideMenus=1; docs/architecture/widemenus.md) ------------------------------------
@@ -891,6 +923,60 @@ struct LayerVertex {
     float x, y, z, rhw, u, v;
 };
 
+
+// ---- window position trace (diagnostics, [HudDev] TraceRect=1) -----------------------------------------------------------
+// Logs the calls scripts and the interface code make to UIWindow::SetRect (the FuBi forwarder) and SetPosition: the window's name, its
+// current rectangle and the new one, the caller, and whether the UI shell has the divided size. Evidence for which window the first-
+// relayout orb report is about (the bottom bar's attack orb).
+bool g_traceRect = false;
+int g_traceCount = 0;
+using SetRect_t = void(__fastcall*)(void* w, void* edx, int l, int r, int t, int b, int flag);
+using SetPos_t = void(__fastcall*)(void* w, void* edx, int x, int y);
+SetRect_t g_setRect;
+SetPos_t g_setPos;
+
+void TraceRect(const char* what, void* w, int l, int r, int t, int b, void* caller) {
+    if (!g_traceRect || g_traceCount >= 4000) return;
+    char name[64] = "?";
+    __try {
+        const char* n = *reinterpret_cast<const char* const*>(static_cast<const char*>(w) + 0x9c);
+        if (n) {
+            int i = 0;
+            for (; i < 63 && n[i] >= 32 && n[i] < 127; ++i) name[i] = n[i];
+            name[i] = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    const int* cur = reinterpret_cast<const int*>(static_cast<const char*>(w) + 0x60);
+    ++g_traceCount;
+    ds2::log().Write("rect: %s %p '%s' (%d,%d,%d,%d) -> (%d,%d,%d,%d) from %p, active %d, layer %dx%d", what, w, name, cur[0], cur[2], cur[1], cur[3], l, t, r, b, caller,
+                     g_active ? 1 : 0, g_layerW, g_layerH);
+}
+
+void __fastcall HookSetRect(void* w, void* edx, int l, int r, int t, int b, int flag) {
+    TraceRect("SetRect", w, l, r, t, b, _ReturnAddress());
+    g_setRect(w, edx, l, r, t, b, flag);
+}
+
+void __fastcall HookSetPos(void* w, void* edx, int x, int y) {
+    TraceRect("SetPosition", w, x, x, y, y, _ReturnAddress());
+    g_setPos(w, edx, x, y);
+}
+
+void InstallRectTrace() {
+    DWORD a = ds2::FindUnique("55 8B EC 8B 01 5D FF 60 40");
+    DWORD b = ds2::FindUnique("55 8B EC 8B 51 6C 2B 51 64 8B 01 03 55 0C 6A 00 52 8B 51 68 2B 51 60 FF 75 0C 03 55 08 52 FF 75 08 FF 50 40 5D C2 08 00");
+    if (a) {
+        BYTE expect[6];
+        std::memcpy(expect, reinterpret_cast<const void*>(a), 6);
+        g_setRect = reinterpret_cast<SetRect_t>(ds2::Detour(a, expect, 6, reinterpret_cast<void*>(HookSetRect), "hud: trace UIWindow::SetRect forwarder"));
+    }
+    if (b) {
+        BYTE expect[6];
+        std::memcpy(expect, reinterpret_cast<const void*>(b), 6);
+        g_setPos = reinterpret_cast<SetPos_t>(ds2::Detour(b, expect, 6, reinterpret_cast<void*>(HookSetPos), "hud: trace UIWindow::SetPosition"));
+    }
+    if (!a || !b) ds2::log().Write("hud: rect trace: forwarder %p, SetPosition %p", reinterpret_cast<void*>(a), reinterpret_cast<void*>(b));
+}
 }  // namespace
 
 // The HUD scale for other plugins: DS2HudScale is the whole number nearest to it (1 = none), DS2HudScaleF the exact value,
@@ -928,10 +1014,11 @@ bool Wanted(const ds2::Ini& ini) {
     g_radarSetting = ini.Bool("Display", "RadarNative", true);
     ini.String("Display", "RadarFilter", "smooth", v, sizeof(v));
     g_radarSmooth = _stricmp(v, "point") != 0;
-    ini.String("Display", "HudRender", "layer", v, sizeof(v));   // native: opt-in (an ultrawide layout report is open)
+    ini.String("Display", "HudRender", "native", v, sizeof(v));   // native by default since 1.4.3 (the TrueType text needs it)
     g_renderSetting = _stricmp(v, "native") == 0;
     widescreen::hudtext::Wanted(ini);
     g_testWindowed = ini.Bool("HudDev", "HudTestWindowed", false);
+    g_traceRect = ini.Bool("HudDev", "TraceRect", false);
     ini.String("HudDev", "HudNativeFilter", "sharp", v, sizeof(v));
     g_nfilterSetting = _stricmp(v, "linear") == 0 ? NFilter::Linear : _stricmp(v, "point") == 0 ? NFilter::Point
                      : _stricmp(v, "game") == 0 ? NFilter::Game : NFilter::Sharp;
@@ -988,12 +1075,36 @@ bool Install() {
             return false;
         }
     }
+    {   // the power bar layout (the function that places power_N with ShiftGroup; Steam v2.3 0x4b1119): 9 bytes of prologue, a stack probe differs in Broken World
+        DWORD pb = ds2::FindUnique("55 8B EC 81 EC E8 00 00 00 53 56 57 BE ?? ?? ?? ?? 56 33 DB 53 89 4D E4 8B 0D ?? ?? ?? ?? 56 E8");
+        if (!pb) pb = ds2::FindUnique("55 8B EC FF 25 ?? ?? ?? ?? 53 56 57 BE ?? ?? ?? ?? 56 33 DB 53 89 4D E4 8B 0D ?? ?? ?? ?? 56 E8");
+        if (pb) {
+            BYTE expect[9];
+            std::memcpy(expect, reinterpret_cast<const void*>(pb), 9);
+            g_powerBar = reinterpret_cast<PowerBar_t>(ds2::Detour(pb, expect, 9, reinterpret_cast<void*>(HookPowerBar), "hud: power bar layout"));
+        } else {
+            ds2::log().Write("SKIP hud: power bar layout not found, the orbs may keep a stale position after the shrink");
+        }
+    }
+    if (g_traceRect) InstallRectTrace();
     if (g_renderSetting) widescreen::hudtext::Install();   // HudText=truetype (spike): the hook is harmless, the atlases are made only when asked for
     return true;
 }
 
 // Hub stage WorldFinished (priority 0, before the anti-aliasing): the first frame of the world divides the interface's size.
-void WorldFinished(IDirect3DDevice9*) { ApplyScale(); }
+void WorldFinished(IDirect3DDevice9*) {
+    ApplyScale();
+    if (g_ctl.cmd == 2 && g_active && g_shell) {   // test: lay the power bar out for the full size, then shrink the shell again (what the world load does)
+        g_ctl.cmd = 0;
+        g_resize(g_shell, nullptr, g_fullW, g_fullH);
+        if (g_powerBar && g_powerBarSelf) g_powerBar(g_powerBarSelf);
+        g_resize(g_shell, nullptr, g_layerW, g_layerH);
+        ds2::log().Write("hud: test: power bar laid out at %dx%d, shell shrunk to %dx%d again", g_fullW, g_fullH, g_layerW, g_layerH);
+    } else if (g_ctl.cmd == 3) {
+        g_ctl.cmd = 0;
+        RelayoutPowerBar("test");
+    }
+}
 
 // Hub stage BindInterface / UnbindInterface: the radar of the interface pass is drawn into the HUD layer.
 bool BindInterface(IDirect3DDevice9*) { return BindLayer(); }

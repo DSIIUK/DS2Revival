@@ -1068,3 +1068,45 @@
 
 ; The same games measure every label's text each frame through a device context (16 microseconds each, a fifth of the frame with a hundred
 ; labels on the screen). 1 = the result is remembered per font and text.
+
+; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and
+; needed for HudText, experimental); layer = drawn at the layout size and then enlarged as one picture.
+
+; Crisp interface text (only with HudRender=native and HudScale above 1). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; Experimental. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and
+; adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother. 1 = the game
+; draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown
+; directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab,
+; HudScale, wide menus). Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with
+; the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so). Keep MaxFps=refresh:
+; without a limit the flip queue makes the game wait inside Present about two frames per refresh. Direct3D 9Ex has no managed textures
+; and no multisampled back buffer: the plugin replaces the first (a second, video-memory copy of every texture) and the anti-aliasing of
+; DS2Graphics is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Experimental. The game creates a new Direct3D device at every menu <-> world change. If something outside the game (a Steam or
+; capture overlay) keeps each old device alive, they pile up (about 15 driver threads and a lot of memory each, see the thread count
+; in the log lines "d3dhub: device created") until the game runs out of memory. 1 = keep one device for the whole session: the game's
+; request for a new one is answered by resetting the same device (the same call a window resize or alt-tab makes), so nothing is left
+; behind; if the reset is refused the game's own new device is used. 0 = the game's behaviour. Mode=fullscreen always uses 1.
+
+; Experimental. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and
+; adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother. 1 = the game
+; draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown
+; directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab,
+; HudScale, wide menus). Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with
+; the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so). It works with MaxFps=refresh
+; and with MaxFps=0 (the game then runs as fast as in exclusive fullscreen; the screen shows at most one frame per refresh and frames in between are
+; dropped, without tearing). Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
+; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics
+; is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Broken World: Kerth of the F & K Society (Dryad Outpost) sells the items of the "crossover codes" (from Throne of Agony on the PSP) without a code.
+; 0 = off (the game's own rule: a code is needed), 1 = Gladiator's Cuffs and Mantle of the Frost Maiden, 2 = all ten items. They appear
+; in his shop the first time you trade with him, once per game (the game's own unlock flags), at his ticket-store price. Multiplayer: the host decides.
+
+; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.

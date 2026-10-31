@@ -5,6 +5,11 @@
 // values it owns. A key that is missing for real opens as a fixed fake handle that every plugin recognises, so
 // values served by different plugins (DS2Multiplayer: CD key; DS2BrokenWorld: install paths) share one key.
 // A real key always wins: its values are never touched.
+//
+// CrossKey (Broken World's crossover "master code", docs/analysis/crossover-codes.md): the game writes it with
+// RegSetValueEx into the install key and reads it back with RegQueryValueEx. On the fake key that write has no real
+// handle behind it, so it is kept per Windows user under HKCU\Software\DS2Revival (writable without administrator
+// rights, survives a restart) and served back from there. Nothing is shared between users.
 #pragma once
 #include "patch.h"
 
@@ -41,6 +46,7 @@ using RegOpenKeyExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
 using RegOpenKeyA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, PHKEY);
 using RegQueryValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 using RegCloseKey_t = LSTATUS(WINAPI*)(HKEY);
+using RegSetValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 
 struct State {
     Server serve = nullptr;
@@ -49,6 +55,7 @@ struct State {
     RegOpenKeyA_t open = nullptr;
     RegQueryValueExA_t query = nullptr;
     RegCloseKey_t close = nullptr;
+    RegSetValueExA_t set = nullptr;
 };
 
 inline State& state() {
@@ -77,8 +84,57 @@ inline LSTATUS WINAPI Open(HKEY root, LPCSTR sub, PHKEY out) {   // the older AP
     return Fake(state().open(root, sub, out), root, sub, out);
 }
 
+// The per-user home of CrossKey. The test harness (DS2FIX_IDENTITY_SALT) gets its own value so a test never touches
+// the real user's.
+inline void CrossKeyName(char* out, size_t cap) {
+    char salt[64];
+    if (GetEnvironmentVariableA("DS2FIX_IDENTITY_SALT", salt, sizeof(salt)))
+        sprintf_s(out, cap, "CrossKey.%s", salt);
+    else
+        lstrcpynA(out, "CrossKey", static_cast<int>(cap));
+}
+
+inline bool IsCrossKey(HKEY key, LPCSTR name) {
+#ifdef VREG_NO_CROSSKEY   // test build: the behaviour before the fix, with the calls logged
+    (void)key; (void)name;
+    return false;
+#else
+    return key == kBwKey && state().bw && name && _stricmp(name, "CrossKey") == 0;
+#endif
+}
+
+inline LSTATUS WINAPI SetValue(HKEY key, LPCSTR name, DWORD res, DWORD type, const BYTE* data, DWORD size) {
+    if (IsCrossKey(key, name)) {
+        char vname[96];
+        CrossKeyName(vname, sizeof(vname));
+        HKEY user = nullptr;
+        LSTATUS r = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\DS2Revival", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &user, nullptr);
+        if (r == ERROR_SUCCESS) {
+            r = RegSetValueExA(user, vname, 0, type, data, size);
+            RegCloseKey(user);
+        }
+        if (log().detail()) log().Write("vreg: CrossKey write (%lu bytes, type %lu) kept under HKCU\\Software\\DS2Revival\\%s: %ld", size, type, vname, static_cast<long>(r));
+        return r;
+    }
+    LSTATUS r = state().set ? state().set(key, name, res, type, data, size) : ERROR_INVALID_HANDLE;
+    if (key == kBwKey && log().detail()) log().Write("vreg: RegSetValueExA(Broken World key, '%s', %lu bytes) -> %ld", name ? name : "", size, static_cast<long>(r));
+    return r;
+}
+
 inline LSTATUS WINAPI Query(HKEY key, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
     if (!IsFake(key)) return state().query(key, name, res, type, data, size);
+    if (IsCrossKey(key, name)) {
+        char vname[96];
+        CrossKeyName(vname, sizeof(vname));
+        HKEY user = nullptr;
+        LSTATUS r = RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\DS2Revival", 0, KEY_QUERY_VALUE, &user);
+        if (r == ERROR_SUCCESS) {
+            r = RegQueryValueExA(user, vname, nullptr, type, data, size);
+            RegCloseKey(user);
+        }
+        if (log().detail()) log().Write("vreg: CrossKey read -> %ld", static_cast<long>(r));
+        return r == ERROR_SUCCESS || r == ERROR_MORE_DATA ? r : ERROR_FILE_NOT_FOUND;
+    }
     LSTATUS r = state().serve(key, name ? name : "", type, data, size);
     if (r != ERROR_FILE_NOT_FOUND) return r;
     r = state().query(key, name, res, type, data, size);   // another plugin's value, or the real API
@@ -99,6 +155,10 @@ inline void Install(Server serve, bool ds2Key, bool bwKey, const char* who) {
     s.openEx = static_cast<detail::RegOpenKeyExA_t>(HookImport("ADVAPI32.dll", "RegOpenKeyExA", reinterpret_cast<void*>(detail::OpenEx), what));
     sprintf_s(what, "RegQueryValueExA (%s)", who);
     s.query = static_cast<detail::RegQueryValueExA_t>(HookImport("ADVAPI32.dll", "RegQueryValueExA", reinterpret_cast<void*>(detail::Query), what));
+    if (ImportSlot("ADVAPI32.dll", "RegSetValueExA")) {
+        sprintf_s(what, "RegSetValueExA (%s)", who);
+        s.set = static_cast<detail::RegSetValueExA_t>(HookImport("ADVAPI32.dll", "RegSetValueExA", reinterpret_cast<void*>(detail::SetValue), what));
+    }
     sprintf_s(what, "RegCloseKey (%s)", who);
     s.close = static_cast<detail::RegCloseKey_t>(HookImport("ADVAPI32.dll", "RegCloseKey", reinterpret_cast<void*>(detail::Close), what));
     if (ImportSlot("ADVAPI32.dll", "RegOpenKeyA")) {

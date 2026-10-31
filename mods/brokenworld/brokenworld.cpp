@@ -16,6 +16,7 @@
 #include <intrin.h>
 #include "cpuid_sites.h"
 #include "bind_tables.h"
+#include "kerth_shop.h"
 
 namespace {
 
@@ -741,6 +742,7 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     AcceptSteamContentCrc(ini);     // wraps the (now pre-bound) content-CRC slot
     FastCpuid(ini);                 // fallback: only patches CPUID when BindSlots was skipped (see g_slotsBound)
     RestoreMouse(ini);
+    kerth::Install(ini.Int("BrokenWorld", "CrossoverShop", 0));
 }
 
 }  // namespace

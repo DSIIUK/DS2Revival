@@ -805,6 +805,18 @@ bool DxvkD3d9() {
     return false;
 }
 
+// The d3d9.dll in the process is not the one in System32 / SysWOW64 (a wrapper such as dgVoodoo or ReShade, or DXVK, copied into the game
+// folder): its path is returned in `path`. Such a wrapper may not support a Direct3D 9Ex flip device, so FlipModel stands down.
+bool ThirdPartyD3d9(char* path, DWORD size) {
+    HMODULE m = GetModuleHandleA("d3d9.dll");
+    if (!m || !GetModuleFileNameA(m, path, size)) return false;
+    char sys[MAX_PATH], wow[MAX_PATH];
+    const UINT a = GetSystemDirectoryA(sys, sizeof(sys));
+    const UINT b = GetSystemWow64DirectoryA(wow, sizeof(wow));
+    auto under = [&](const char* dir, UINT n) { return n && n < MAX_PATH && _strnicmp(path, dir, n) == 0 && (path[n] == '\\' || path[n] == '/'); };
+    return !(under(sys, a) || under(wow, b));
+}
+
 void LogWheel(UINT msg, WPARAM wp);
 
 // Stuck modifiers. The game keeps Shift / Ctrl / Alt as flag bits of its own (Steam: the application object's word at +0xfc, bits 1 / 2 / 4;
@@ -1577,11 +1589,14 @@ void InstallDisplay(const ds2::Ini& ini) {
     }
     // FlipModel: the game's windowed device becomes a Direct3D 9Ex device with the flip swap effect (d3dflip.h): the DWM can then give a
     // monitor-sized window "Independent Flip" like an exclusive-fullscreen game. Not for DXVK (its own Vulkan swap chain) or Remix.
-    bool flipModel = ini.Bool("Display", "FlipModel", false);
+    bool flipModel = ini.Bool("Display", "FlipModel", true);
     HMODULE ntdll = GetModuleHandleA("ntdll.dll");
     const bool wine = ntdll && GetProcAddress(ntdll, "wine_get_version");   // (Wine/Proton: no DWM, no independent flip to gain, whichever d3d9 is in use)
-    if (flipModel && (remix || wine || (g_mode != Mode::Borderless && g_mode != Mode::Window) || DxvkD3d9())) {
-        ds2::log().Write("display: FlipModel not used (%s)", remix ? "RTX Remix profile" : wine ? "Wine / Proton" : DxvkD3d9() ? "DXVK's d3d9.dll" : "Mode is not borderless or window");
+    char d3d9Path[MAX_PATH] = "";
+    const bool otherD3d9 = flipModel && !wine && ThirdPartyD3d9(d3d9Path, sizeof(d3d9Path));
+    if (flipModel && (remix || wine || (g_mode != Mode::Borderless && g_mode != Mode::Window) || DxvkD3d9() || otherD3d9)) {
+        ds2::log().Write("display: FlipModel not used (%s)", remix ? "RTX Remix profile" : wine ? "Wine / Proton" : DxvkD3d9() ? "DXVK's d3d9.dll" : otherD3d9 ? "a d3d9.dll from outside the system folder" : "Mode is not borderless or window");
+        if (otherD3d9) ds2::log().Write("display: FlipModel: d3d9.dll is %s", d3d9Path);
         flipModel = false;
     }
     g_flip = flipModel;
@@ -1633,7 +1648,7 @@ void InstallDisplay(const ds2::Ini& ini) {
             if (flipModel) {
                 if (ds2::d3dhub::HasFlip(hub)) {
                     hub->SetFlipModel(true);
-                    ds2::log().Write("display: FlipModel=1 - Direct3D 9Ex device with the flip swap effect (experimental)");
+                    ds2::log().Write("display: FlipModel=1 - Direct3D 9Ex device with the flip swap effect ");
                 } else {
                     ds2::log().Write("SKIP display: FlipModel (the Direct3D hub of %s is older and has no flip model)", hub->owner ? hub->owner : "another plugin");
                 }

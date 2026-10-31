@@ -760,12 +760,24 @@ inline bool CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND fo
     bool ok = ToFlip(&fp);
     IDirect3DDevice9Ex* dev = nullptr;
     HRESULT r = ok ? ex->CreateDeviceEx(adapter, type, focus, flags, &fp, nullptr, &dev) : D3DERR_INVALIDCALL;
+    if (ok && (FAILED(r) || !dev)) {   // (the window can hold one flip chain and an old device may be on its way out: once more after a moment)
+        const HRESULT first = r;
+        Sleep(250);
+        fp = *pp;
+        ToFlip(&fp);
+        dev = nullptr;
+        r = ex->CreateDeviceEx(adapter, type, focus, flags, &fp, nullptr, &dev);
+        ds2::log().Write("flip: CreateDeviceEx refused (0x%08lX), second try after 250 ms: 0x%08lX", static_cast<unsigned long>(first), static_cast<unsigned long>(r));
+    }
     ex->Release();
     if (FAILED(r) || !dev) {
+        // Never a flip device again in this session: a copy-model fallback next to a flip chain of the same window showed a black world, so the
+        // fallback is the plain Direct3D 9 for the rest of the session (the hub's next CreateDevice then makes a normal device from the start).
         static int failed = 0;
         if (++failed <= 3)
-            ds2::log().Write("flip: CreateDeviceEx refused (0x%08lX, %ux%u %s, flip model %s) - the normal device is used", static_cast<unsigned long>(r),
-                             pp->BackBufferWidth, pp->BackBufferHeight, pp->Windowed ? "windowed" : "fullscreen", ok ? "asked" : "not possible");
+            ds2::log().Write("flip: CreateDeviceEx refused (0x%08lX, %ux%u %s, flip model %s) - FlipModel is off for the rest of this session, the normal device is used",
+                             static_cast<unsigned long>(r), pp->BackBufferWidth, pp->BackBufferHeight, pp->Windowed ? "windowed" : "fullscreen", ok ? "asked" : "not possible");
+        g_wanted = false;
         return false;
     }
     pp->BackBufferWidth = fp.BackBufferWidth;
