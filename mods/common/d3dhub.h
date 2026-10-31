@@ -27,6 +27,9 @@
 #include <d3d9.h>
 #include <tlhelp32.h>
 #include <cstddef>
+#include <cstring>
+#include <cstdlib>
+#include <string>
 
 namespace ds2::d3dhub {
 
@@ -103,6 +106,217 @@ struct Kept {
     DWORD flags = 0;
 };
 inline Kept g_kept;
+
+// ---- watchdog (diagnostics, owner only) -------------------------------------------------------------------------------------------------
+// ([Logging] Detail=1 only; off for players.) A report of a game that freezes for ever on a transition picture after a window resize (docs/handoff/proton-window.md) could not be
+// reproduced; this thread makes the player's own log answer it. It logs every change of the world state (current / pending) and, when the
+// game has not presented a frame for 20 s, writes the top of every thread's stack (module+offset), how much CPU each used in the last second, the
+// window's state and the last device events. It never touches the game's data except two reads of the world state (guarded).
+inline volatile DWORD g_lastPresent = 0, g_mainThread = 0;
+inline volatile LONG g_presentCount = 0, g_devices = 0, g_presentsOnDevice = 0;
+inline volatile DWORD g_lastDeviceTick = 0;
+inline bool g_watchdogStarted = false;
+
+inline const char* WorldStateName(int v) {
+    static const char* const n[] = {"invalid", "any", "init", "intro", "logo", "main_menu", "preload_intro", "load_map", "loading_map", "loaded_map",
+        "loaded_intro", "wait_for_begin", "loading_save_game", "credits", "options", "deinit", "reloading", "game_ended", "ingame_movie", "teleport",
+        "nis", "sp_main_menu", "sp_ingame_menu", "sp_character_select", "sp_map_select", "sp_difficulty_select", "sp_victory_screen",
+        "sp_load_game_screen", "sp_save_game_screen", "sp_ingame", "sp_defeat", "sp_victory", "sp_outro", "mp_provider_select", "mp_internet_game",
+        "mp_lan_game", "mp_match_maker", "mp_staging_area_server", "mp_staging_area_client", "mp_character_select", "mp_map_select",
+        "mp_save_game_screen", "mp_ingame", "mp_ingame_jip", "mp_session_lost"};
+    return v >= 0 && v < static_cast<int>(sizeof(n) / sizeof(n[0])) ? n[v] : "?";
+}
+
+// WorldState* of the Steam v2.3 exe and of Broken World (the same table as tools/ds2state.py, keyed by the PE timestamp).
+inline bool ReadWorldState(int* cur, int* pend) {
+    __try {
+        const BYTE* base = reinterpret_cast<const BYTE*>(0x400000);
+        DWORD lfanew = *reinterpret_cast<const DWORD*>(base + 0x3C);
+        DWORD ts = *reinterpret_cast<const DWORD*>(base + lfanew + 8);
+        DWORD ptr = ts == 0x4D2E4863 ? 0xBCB21C : ts == 0x449B02B3 ? 0xD015D8 : 0;
+        if (!ptr) return false;
+        const BYTE* ws = *reinterpret_cast<BYTE* const*>(ptr);
+        if (!ws) return false;
+        *cur = *reinterpret_cast<const int*>(ws + 0x1C);
+        *pend = *reinterpret_cast<const int*>(ws + 0x24);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+struct ThreadSnap {
+    DWORD tid = 0;
+    bool got = false;
+    DWORD eip = 0, esp = 0, ebp = 0;
+    DWORD frames[24];
+    int nframes = 0;
+    DWORD words[40];
+    int nwords = 0;
+    ULONGLONG cpu0 = 0, cpu1 = 0;
+};
+
+inline ULONGLONG ThreadCpuMs(HANDLE h) {
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(h, &c, &e, &k, &u)) return 0;
+    return (((static_cast<ULONGLONG>(k.dwHighDateTime) << 32) | k.dwLowDateTime) + ((static_cast<ULONGLONG>(u.dwHighDateTime) << 32) | u.dwLowDateTime)) / 10000;
+}
+
+inline bool IsCodeAddress(DWORD a) {
+    MEMORY_BASIC_INFORMATION m;
+    if (a < 0x10000 || !VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m))) return false;
+    return m.State == MEM_COMMIT && (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+}
+
+inline void Where(DWORD a, char* out, size_t cap) {
+    HMODULE mod = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(a), &mod) && mod) {
+        GetModuleFileNameA(mod, path, MAX_PATH);
+        const char* base = std::strrchr(path, '\\');
+        sprintf_s(out, cap, "%s+%lX", base ? base + 1 : path, static_cast<unsigned long>(a - reinterpret_cast<DWORD>(mod)));
+    } else {
+        sprintf_s(out, cap, "%08lX", static_cast<unsigned long>(a));
+    }
+}
+
+inline BOOL CALLBACK DumpWindow(HWND w, LPARAM) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    char cls[64] = "", title[64] = "";
+    GetClassNameA(w, cls, sizeof(cls));
+    GetWindowTextA(w, title, sizeof(title));
+    RECT r{}, c{};
+    GetWindowRect(w, &r);
+    GetClientRect(w, &c);
+    ds2::log().Detail("watchdog: window %p class %s \"%s\" win %ld,%ld %ldx%ld client %ldx%ld visible %d iconic %d hung %d", static_cast<void*>(w), cls, title, r.left, r.top,
+                     r.right - r.left, r.bottom - r.top, c.right, c.bottom, IsWindowVisible(w) ? 1 : 0, IsIconic(w) ? 1 : 0, IsHungAppWindow(w) ? 1 : 0);
+    return TRUE;
+}
+
+inline void CollectStack(ThreadSnap& t, DWORD ebp, DWORD esp) {
+    __try {
+        DWORD bp = ebp;
+        for (int k = 0; k < 24 && bp > esp && bp < esp + 0x100000 && !(bp & 3); ++k) {
+            DWORD ret = reinterpret_cast<const DWORD*>(bp)[1];
+            if (IsCodeAddress(ret)) t.frames[t.nframes++] = ret;
+            bp = reinterpret_cast<const DWORD*>(bp)[0];
+        }
+        const DWORD* sp = reinterpret_cast<const DWORD*>(esp & ~3UL);
+        for (int k = 0; k < 2048 && t.nwords < 40; ++k)
+            if (IsCodeAddress(sp[k])) t.words[t.nwords++] = sp[k];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+inline void DumpThreads(DWORD stalledMs) {
+    static ThreadSnap snaps[96];
+    int n = 0;
+    const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
+    HANDLE hs[96] = {};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te{sizeof(te)};
+    for (BOOL ok = Thread32First(snap, &te); ok && n < 96; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == self) continue;
+        snaps[n] = ThreadSnap();
+        snaps[n].tid = te.th32ThreadID;
+        hs[n] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+        if (hs[n]) snaps[n].cpu0 = ThreadCpuMs(hs[n]);
+        ++n;
+    }
+    CloseHandle(snap);
+    Sleep(1000);   // CPU used in this second tells a spinning thread from a waiting one
+    // Collect with the thread stopped, with no allocation and no lock (a stopped thread may hold the heap or the log).
+    for (int i = 0; i < n; ++i) {
+        if (!hs[i]) continue;
+        snaps[i].cpu1 = ThreadCpuMs(hs[i]);
+        if (SuspendThread(hs[i]) == static_cast<DWORD>(-1)) continue;
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        if (GetThreadContext(hs[i], &ctx)) {
+            ThreadSnap& t = snaps[i];
+            t.got = true;
+            t.eip = ctx.Eip;
+            t.esp = ctx.Esp;
+            t.ebp = ctx.Ebp;
+            CollectStack(t, ctx.Ebp, ctx.Esp);
+        }
+        ResumeThread(hs[i]);
+    }
+    char w[160];
+    ds2::log().Detail("watchdog: ---- no Present for %lu ms: %d other threads (the presenting thread is %lu), %ld Presents, %ld devices ----", stalledMs, n,
+                     g_mainThread, g_presentCount, g_devices);
+    for (int i = 0; i < n; ++i) {
+        ThreadSnap& t = snaps[i];
+        if (hs[i]) CloseHandle(hs[i]);
+        if (!t.got) {
+            ds2::log().Detail("watchdog: thread %lu: no context", t.tid);
+            continue;
+        }
+        Where(t.eip, w, sizeof(w));
+        std::string line = "watchdog: thread " + std::to_string(t.tid) + (t.tid == g_mainThread ? " (MAIN/presenting)" : "") + " cpu " +
+                           std::to_string(t.cpu1 - t.cpu0) + " ms/s at " + w;
+        if (t.nframes) {
+            line += " | frames:";
+            for (int k = 0; k < t.nframes; ++k) {
+                Where(t.frames[k], w, sizeof(w));
+                line += std::string(" ") + w;
+            }
+        }
+        ds2::log().Detail("%s", line.c_str());
+        if (t.nwords && (t.tid == g_mainThread || t.cpu1 - t.cpu0 > 20)) {   // (the stack words of the main thread and of busy threads)
+            std::string sl = "watchdog:   stack words:";
+            for (int k = 0; k < t.nwords; ++k) {
+                Where(t.words[k], w, sizeof(w));
+                sl += std::string(" ") + w;
+            }
+            ds2::log().Detail("%s", sl.c_str());
+        }
+    }
+    int cur = -1, pend = -1;
+    if (ReadWorldState(&cur, &pend)) ds2::log().Detail("watchdog: world state current=%s pending=%s", WorldStateName(cur), WorldStateName(pend));
+    ds2::log().Detail("watchdog: last device event %lu ms ago, %ld Presents on the current device", GetTickCount() - g_lastDeviceTick, g_presentsOnDevice);
+    EnumWindows(DumpWindow, 0);
+}
+
+inline DWORD WINAPI WatchdogMain(LPVOID) {
+    Sleep(5000);
+    char tmp[16];
+    const DWORD limit = GetEnvironmentVariableA("DS2_WATCHDOG_MS", tmp, sizeof(tmp)) ? static_cast<DWORD>(atoi(tmp)) : 20000;   // (the variable is for tests)
+    int prevCur = -999, prevPend = -999, dumps = 0;
+    DWORD lastDump = 0;
+    bool stalled = false;
+    for (;;) {
+        Sleep(250);
+        int cur = 0, pend = 0;
+        if (ReadWorldState(&cur, &pend) && (cur != prevCur || pend != prevPend)) {
+            prevCur = cur;
+            prevPend = pend;
+            ds2::log().Detail("watchdog: world state current=%s pending=%s (%ld Presents, %ld devices)", WorldStateName(cur), WorldStateName(pend), g_presentCount, g_devices);
+        }
+        const DWORD now = GetTickCount(), lp = g_lastPresent;
+        if (!lp) continue;
+        if (now - lp >= limit) {
+            stalled = true;
+            if (dumps < 4 && ds2::log().detail() && (!dumps || now - lastDump >= 60000)) {
+                ++dumps;
+                lastDump = now;
+                DumpThreads(now - lp);
+            }
+        } else if (stalled) {
+            stalled = false;
+            ds2::log().Detail("watchdog: presenting again");
+        }
+    }
+}
+
+inline void StartWatchdog() {
+    if (g_watchdogStarted) return;
+    g_watchdogStarted = true;
+    if (HANDLE h = CreateThread(nullptr, 0, WatchdogMain, nullptr, 0, nullptr)) CloseHandle(h);
+}
 
 // "push 0 x4; push eax; call [ecx+0x44]" = device->Present(NULL, NULL, NULL, NULL) in the renderer (end of frame and two
 // loading-screen paths). Located by signature (same code in Steam v2.3 at 0x50702e/0x509e1d/0x509e8a and Broken World at
@@ -256,6 +470,9 @@ inline HRESULT ReuseKept(D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
 
 inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
                                                   D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+    ds2::log().Detail("d3dhub: CreateDevice begin: %ux%u %s (thread %lu, %ld Presents on the previous device)", pp ? pp->BackBufferWidth : 0,
+                     pp ? pp->BackBufferHeight : 0, pp && pp->Windowed ? "windowed" : "fullscreen", GetCurrentThreadId(), g_presentsOnDevice);
+    g_lastDeviceTick = GetTickCount();
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeCreate) g_cb[i].BeforeCreate();
     if (g_reuse && g_kept.dev) {
@@ -284,6 +501,9 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Created) g_cb[i].Created(*out, pp, adjusted);
         LogProcessState("device created");
+        InterlockedIncrement(&g_devices);
+        g_presentsOnDevice = 0;
+        g_lastDeviceTick = GetTickCount();
     } else if (FAILED(hr)) {
         // D3DERR_DEVICELOST at CreateDevice = another program holds the display in exclusive fullscreen (or the desktop is locked / a mode switch is
         // running); the game retries a few dozen times and then ends with "Video initialization failure ... Could not restore renderer".
@@ -311,6 +531,11 @@ inline HRESULT __stdcall SkippedPresent(void*, const RECT*, const RECT*, HWND, c
 
 inline HRESULT __stdcall HubPresent(void* device) {
     auto dev = static_cast<IDirect3DDevice9*>(device);
+    g_lastPresent = GetTickCount();
+    g_mainThread = GetCurrentThreadId();
+    InterlockedIncrement(&g_presentCount);
+    if (InterlockedIncrement(&g_presentsOnDevice) == 1)
+        ds2::log().Detail("d3dhub: first Present on device #%ld (thread %lu)", g_devices, GetCurrentThreadId());
     auto present = reinterpret_cast<PresentFn>((*static_cast<void***>(device))[17]);
     if (g_revalidate) {
         g_resetHook.Install(dev);
@@ -371,6 +596,7 @@ inline bool InstallPresent() {
         std::memcpy(patch + 2, &rel, 4);
         if (ds2::PatchBytes(site, kPresentOrig, patch, sizeof(patch), "d3dhub: Present call (per-frame stage)")) g_havePresent = true;
     }
+    if (g_havePresent) StartWatchdog();
     return g_havePresent;
 }
 

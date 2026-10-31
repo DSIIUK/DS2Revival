@@ -19,7 +19,9 @@
 //    and 250 ms have passed, gives the game ONE WM_SIZE with the final size, exactly what it would have got from the system. Size
 //    changes the game asks for itself (menu <-> world, MoveWindow) and maximise / restore are not touched.
 #include "../common/patch.h"
+#include "../common/exclusive_cursor.h"
 #include <cstdio>
+#include <d3d9.h>
 #include <cstring>
 
 namespace widescreen::winrobust {
@@ -66,6 +68,56 @@ DWORD g_postedAt = 0;
 WPARAM g_heldType = 0;
 unsigned g_merged = 0;   // size messages held back since the last one given to the game
 
+// ---- 3. Wine / Proton: the renderer rebuild must not run inside the window's own size change -----------------------------------------------------
+// A size change that does not come from the game (the window manager's resize or maximize, a tool's SetWindowPos) is delivered by
+// DefWindowProc inside WM_WINDOWPOSCHANGED as WM_MOVE and WM_SIZE; the game answers the first of them with the renderer rebuild
+// (both call sub_5f36cb, which sees that the window rectangle changed and calls vtable +0xcc = sub_42b3ee). Under Wine that rebuild
+// creates the new device while the window's position change is still being processed, and the game's texture restore after it
+// (sub_536320 -> sub_509190 -> sub_534b30 for every texture) then re-creates nothing: no CreateTexture, no draws, one flat colour
+// forever (WineD3D and DXVK alike; reproduced on the unmodified game, 2026-10-30). The same rebuild started from the message loop
+// (a posted WM_SIZE) restores everything. So under Wine the nested WM_MOVE / WM_SIZE of an outside size change are swallowed and ONE
+// WM_SIZE with the new client size is posted to the window. Size changes the game makes itself (SetWindowPos / MoveWindow called by
+// the game, hooked below) and the first seconds after the window appeared are not touched.
+bool g_deferNested = false;       // Wine/Proton and [Display] WineResizeDefer
+bool g_deferGame = true;          // ...also for the size changes the game makes itself (leaving the world: it sizes the window back to the front end's, and the rebuild nested in that SetWindowPos loses its texture restore like any other)
+int g_gameCall = 0;               // inside a SetWindowPos / MoveWindow the game called itself
+int g_inPosChanged = 0;           // inside the game procedure's handling of WM_WINDOWPOSCHANGED
+bool g_swallow = false;           // the current WM_WINDOWPOSCHANGED is an outside size change: its WM_MOVE / WM_SIZE are held back
+WPARAM g_swallowType = SIZE_RESTORED;
+int g_lastCx = -1, g_lastCy = -1;
+DWORD g_createdAt = 0;
+constexpr DWORD kDeferAfterMs = 3000;
+// A size change the GAME makes (the window fitted to the front end or the world) is usually followed by the game's own explicit renderer
+// rebuild, made at the size the game configured; the WM_SIZE we post afterwards must not rebuild once more at the window's client size,
+// which under Wine is a few pixels off the configured one (the frame is smaller than the game computes): the menu would then be drawn
+// at that slightly different shape. So the posted WM_SIZE of a game call is dropped when a device was created in between.
+volatile LONG g_devCount = 0;     // devices the game has created (NoteDevice)
+bool g_gamePost = false;          // the WM_SIZE in the queue comes from a game-made size change
+LONG g_devAtPost = 0;
+
+using SetWindowPos_t = BOOL(WINAPI*)(HWND, HWND, int, int, int, int, UINT);
+using MoveWindow_t = BOOL(WINAPI*)(HWND, int, int, int, int, BOOL);
+SetWindowPos_t g_SetWindowPos = nullptr;
+MoveWindow_t g_MoveWindow = nullptr;
+
+BOOL WINAPI HookSetWindowPosGame(HWND h, HWND after, int x, int y, int cx, int cy, UINT flags) {
+    static unsigned n = 0;
+    if (n++ < 100) ds2::log().Detail("winmsg: game SetWindowPos %d,%d %dx%d flags %04X", x, y, cx, cy, flags);
+    ++g_gameCall;
+    BOOL r = g_SetWindowPos(h, after, x, y, cx, cy, flags);
+    --g_gameCall;
+    return r;
+}
+
+BOOL WINAPI HookMoveWindowGame(HWND h, int x, int y, int w, int hh, BOOL repaint) {
+    static unsigned n = 0;
+    if (n++ < 100) ds2::log().Detail("winmsg: game MoveWindow %d,%d %dx%d", x, y, w, hh);
+    ++g_gameCall;
+    BOOL r = g_MoveWindow(h, x, y, w, hh, repaint);
+    --g_gameCall;
+    return r;
+}
+
 bool InMoveSize() {
     GUITHREADINFO gi{sizeof(gi)};
     return GetGUIThreadInfo(GetCurrentThreadId(), &gi) && (gi.flags & GUI_INMOVESIZE);
@@ -93,7 +145,43 @@ VOID CALLBACK SettleTimer(HWND h, UINT, UINT_PTR, DWORD) {
     Flush(h);
 }
 
-LRESULT CALLBACK SizeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+LRESULT CALLBACK SizeProcInner(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_deferNested) {
+        if (g_gamePost && msg == WM_SIZE && !g_swallow) {   // the WM_SIZE we posted for a size change of the game's own
+            g_gamePost = false;
+            if (g_devCount != g_devAtPost) {
+                ds2::log().Write("window: the game rebuilt the renderer itself after its own size change - the posted WM_SIZE is dropped");
+                return 0;
+            }
+        }
+        if (msg == WM_WINDOWPOSCHANGED && !g_swallow) {
+            const WINDOWPOS* wpos = reinterpret_cast<const WINDOWPOS*>(lp);
+            const bool sized = !(wpos->flags & SWP_NOSIZE) && (wpos->cx != g_lastCx || wpos->cy != g_lastCy);
+            g_lastCx = wpos->cx;
+            g_lastCy = wpos->cy;
+            const bool defer = sized && (g_deferGame || !g_gameCall) && g_createdAt && GetTickCount() - g_createdAt > kDeferAfterMs && !IsIconic(h);
+            if (!defer) return CallWindowProcA(g_orig, h, msg, wp, lp);
+            g_swallow = true;
+            g_swallowType = SIZE_RESTORED;
+            LRESULT r = CallWindowProcA(g_orig, h, msg, wp, lp);
+            g_swallow = false;
+            RECT rc{};
+            GetClientRect(h, &rc);
+            if (g_swallowType != SIZE_MINIMIZED) {
+                g_gamePost = g_gameCall > 0;
+                g_devAtPost = g_devCount;
+            }
+            if (g_swallowType != SIZE_MINIMIZED) PostMessageA(h, WM_SIZE, g_swallowType, MAKELPARAM(rc.right, rc.bottom));
+            static unsigned n = 0;
+            if (n++ < 20) ds2::log().Write("window: %s size change to %dx%d - the renderer rebuild runs from the message loop (Wine/Proton)", g_gameCall ? "game" : "outside", rc.right, rc.bottom);
+            return r;
+        }
+        if (g_swallow && msg == WM_MOVE) return 0;
+        if (g_swallow && msg == WM_SIZE) {
+            g_swallowType = wp;
+            return 0;
+        }
+    }
     if (msg == WM_SIZE && g_passNext) {   // the one we posted
         g_passNext = false;
         DWORD t0 = GetTickCount();
@@ -119,11 +207,58 @@ LRESULT CALLBACK SizeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return CallWindowProcA(g_orig, h, msg, wp, lp);
 }
 
+// Diagnostics for the "freezes when leaving the world after a resize" report (docs/handoff/proton-window.md): the window messages that
+// move or close the window, in order, with their nesting and how long the game took for each (the renderer rebuild runs inside them).
+const char* DiagName(UINT msg) {
+    switch (msg) {
+        case WM_WINDOWPOSCHANGING: return "WM_WINDOWPOSCHANGING";
+        case WM_WINDOWPOSCHANGED: return "WM_WINDOWPOSCHANGED";
+        case WM_SIZE: return "WM_SIZE";
+        case WM_MOVE: return "WM_MOVE";
+        case WM_CLOSE: return "WM_CLOSE";
+        case WM_ACTIVATEAPP: return "WM_ACTIVATEAPP";
+        case WM_DISPLAYCHANGE: return "WM_DISPLAYCHANGE";
+        case WM_ENTERSIZEMOVE: return "WM_ENTERSIZEMOVE";
+        case WM_EXITSIZEMOVE: return "WM_EXITSIZEMOVE";
+        case WM_SYSCOMMAND: return "WM_SYSCOMMAND";
+        case WM_DESTROY: return "WM_DESTROY";
+        default: return nullptr;
+    }
+}
+int g_diagDepth = 0;
+unsigned g_diagLines = 0;
+
+LRESULT CALLBACK SizeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const char* name = DiagName(msg);
+    if (!name || msg == WM_WINDOWPOSCHANGING) return SizeProcInner(h, msg, wp, lp);
+    const bool log = g_diagLines < 400;
+    DWORD t0 = GetTickCount();
+    char info[96] = "";
+    if (msg == WM_WINDOWPOSCHANGED) {
+        const WINDOWPOS* w = reinterpret_cast<const WINDOWPOS*>(lp);
+        sprintf_s(info, " pos %d,%d size %dx%d flags %04X", w->x, w->y, w->cx, w->cy, w->flags);
+    } else if (msg == WM_SIZE) {
+        sprintf_s(info, " type %u client %ux%u", static_cast<unsigned>(wp), LOWORD(lp), HIWORD(lp));
+    } else if (msg == WM_ACTIVATEAPP) {
+        sprintf_s(info, " active %d", static_cast<int>(wp));
+    }
+    if (log) {
+        ++g_diagLines;
+        ds2::log().Detail("winmsg: %*s> %s%s (depth %d, game call %d, swallow %d)", g_diagDepth * 2, "", name, info, g_diagDepth, g_gameCall, g_swallow ? 1 : 0);
+    }
+    ++g_diagDepth;
+    LRESULT r = SizeProcInner(h, msg, wp, lp);
+    --g_diagDepth;
+    if (log) ds2::log().Detail("winmsg: %*s< %s (%lu ms)", g_diagDepth * 2, "", name, GetTickCount() - t0);
+    return r;
+}
+
 HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst,
                                 LPVOID param) {
     HWND wnd = g_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
     if (wnd && !parent && !g_wnd && reinterpret_cast<ULONG_PTR>(cls) > 0xFFFF && _strnicmp(cls, "gpgwndclass", 11) == 0) {
         g_wnd = wnd;
+        g_createdAt = GetTickCount();
         g_orig = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SizeProc)));
         ds2::log().Write("window: size changes of the dragged window are merged (window %p)", static_cast<void*>(wnd));
     }
@@ -132,10 +267,18 @@ HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, 
 
 }  // namespace
 
+void NoteDevice(IDirect3DDevice9*, const D3DPRESENT_PARAMETERS*, bool) { InterlockedIncrement(&g_devCount); }
+
 // Hooks by signature. `coalesce` = also merge the size changes (not in the borderless mode, where the plugin's own window handling
 // answers the game's size requests). True if at least one hook is in place.
-bool Install(bool wait, bool coalesce) {
+bool Install(bool wait, bool coalesce, bool deferNested) {
     bool any = false;
+    g_deferNested = deferNested && coalesce && (ds2::excursor::UnderWine());
+    if (g_deferNested) {
+        g_SetWindowPos = static_cast<SetWindowPos_t>(ds2::HookImport("USER32.dll", "SetWindowPos", reinterpret_cast<void*>(HookSetWindowPosGame), "window: SetWindowPos (the game's own size changes)"));
+        g_MoveWindow = static_cast<MoveWindow_t>(ds2::HookImport("USER32.dll", "MoveWindow", reinterpret_cast<void*>(HookMoveWindowGame), "window: MoveWindow (the game's own size changes)"));
+        if (!g_SetWindowPos || !g_MoveWindow) g_deferNested = false;
+    }
     if (wait) {
         // Steam v2.3 (0x509550); Broken World has the same function, with its first "mov eax,[esi+6C0h]" replaced by a jump thunk of the
         // copy protection (0x517820): same body after that.
@@ -156,6 +299,39 @@ bool Install(bool wait, bool coalesce) {
         any |= g_CreateWindowExA != nullptr;
     }
     return any;
+}
+
+// ---- 4. "You cannot run Dungeon Siege II in a resolution higher than your desktop when in windowed mode" ------------------------------------
+// The game's window-fit routine (Steam v2.3 ends at 0x5ec1cb, Broken World at 0x6110a1) builds the window rectangle for the
+// configured width and height (config object [0xbcb214]+4) plus the frame, and compares it with the desktop rectangle (sub_68ef36):
+// when the rectangle is wider (0x5ec026) or taller (0x5ec036) than the desktop it reports that message (0x5ec08b .. 0x5ec16c, string
+// 0xaade58) and the process ends. A window as large as the desktop always fails the test by the frame size, which is what a maximized
+// window, or a Resolution equal to the desktop, comes to. After the report the game goes on at 0x5ec16d with the window's current client
+// size (this+0xac) instead of the configured one; the patch jumps there directly, so the game does what it does after the box, without
+// the box. Found by signature (the two compares and the call that follows them; Broken World has the same code at other addresses).
+bool InstallFitBox() {
+    DWORD at = ds2::FindUnique("3B C1 7F 63 8B 45 F0 2B 45 E8 8B 4D E0 2B 4D D8 3B C1 7F 53 8D 45 D4 50 8D 4D E4 E8");
+    if (!at) {
+        ds2::log().Write("SKIP window: desktop-size box (signature not found)");
+        return false;
+    }
+    const DWORD site = at + 0x67;     // the call that starts the report path (jg target)
+    const DWORD cont = site + 0xE2;   // the code after the report
+    const BYTE* p = reinterpret_cast<const BYTE*>(site);
+    static const BYTE kAfter[] = {0x89, 0x45, 0x88, 0x51, 0x89, 0x65, 0x84};          // mov [ebp-78h],eax / push ecx / mov [ebp-7Ch],esp
+    static const BYTE kCont[] = {0x8B, 0x85, 0x34, 0xFF, 0xFF, 0xFF, 0x05, 0xAC, 0x00, 0x00, 0x00};   // this + 0xac: the current client rectangle
+    const BYTE* q = reinterpret_cast<const BYTE*>(cont);
+    // both jg must lead to the site, and the code at the continuation must be the current-size code
+    if (reinterpret_cast<const BYTE*>(at)[3] != 0x63 || p[0] != 0xE8 || std::memcmp(p + 5, kAfter, sizeof(kAfter)) != 0 ||
+        std::memcmp(q, kCont, sizeof(kCont)) != 0) {
+        ds2::log().Write("SKIP window: desktop-size box @%08lX: unexpected code", site);
+        return false;
+    }
+    BYTE expect[5], patch[5] = {0xE9};
+    std::memcpy(expect, p, 5);
+    const LONG rel = static_cast<LONG>(cont - (site + 5));
+    std::memcpy(patch + 1, &rel, 4);
+    return ds2::PatchBytes(site, expect, patch, 5, "window: no desktop-size box (the window keeps its current size)");
 }
 
 }  // namespace widescreen::winrobust

@@ -1037,3 +1037,34 @@
 ; 1 = on in both games; 0 = off in both (the same as deleting its .asi); ds2 = on in Dungeon Siege II only;
 ; bw = on in Broken World only. Example: DS2Graphics=ds2 keeps the graphics plugin out of Broken World.
 ; Players in an online game all need DS2Multiplayer.
+; there the game's renderer rebuild after a size change leaves one flat colour (black in the menus, the fog colour in the
+; world) until the game is restarted, so the window gets no sizing border and no maximize button and keeps the size set by
+; Resolution. on = always resizable, off = never resizable.
+
+; Wine / Proton (Linux, Steam Deck): the game rebuilds its renderer from inside the window's own size change, and there its texture
+; restore then does nothing (a flat colour, black in the menus, until the game is restarted). 1 = the rebuild is run from the message
+; loop instead (a resized or maximized window keeps rendering). Only has an effect under Wine / Proton. 0 = the game's behaviour.
+
+; the window keeps the size set by Resolution).
+
+; there the game's renderer rebuild after a size change leaves one flat colour (black in the menus, the fog colour in the
+; world) until the game is restarted, so the window gets no sizing border and no maximize button and keeps the size set by
+; Resolution. on = always resizable, off = never resizable.
+
+; Broken World runs these same plugin files (its ASI loader loads them from the main game's scripts folder, "Broken World\version.ini").
+; 1 = on in both games; 0 = off in both (the same as deleting its .asi); ds2 = on in Dungeon Siege II only;
+; bw = on in Broken World only. Example: DS2Graphics=ds2 keeps the graphics plugin out of Broken World.
+; Players in an online game all need DS2Multiplayer.
+
+; In a window (Mode=window) the menus (main menu, options, set-up screens, lobbies) are laid out by the game for a fixed 4:3 block (800x600, Broken World
+; 1024x768) at the top-left of the window, so in a window of another size or shape they sit off-centre and the hero preview is
+; distorted. EXPERIMENTAL: scale = the menus are drawn at their own shape, scaled and centred in the window with the mouse mapped to
+; match (the window can be resized freely in the menus); the world is not affected. game = the game's own handling (the default).
+
+; Only for a localised game that draws its text with TrueType (Polish, Russian with LANGUAGE.DLL, Czech, Hungarian, Asian): the game frees the
+; rendered picture of a string the moment any text widget lets go of it, so with dozens of item labels on the screen (they swap strings every
+; frame) it re-renders thousands of strings a second, and the frame rate falls while they are shown. 1 = a string nobody holds is kept for
+; TextCacheKeepSeconds (1-600) and used again if it is drawn again; 0 = the game's own behaviour. English and the Western languages are not affected.
+
+; The same games measure every label's text each frame through a device context (16 microseconds each, a fifth of the frame with a hundred
+; labels on the screen). 1 = the result is remembered per font and text.
