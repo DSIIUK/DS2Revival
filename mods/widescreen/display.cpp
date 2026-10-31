@@ -102,6 +102,7 @@ enum class MenuBars { Black, Blur, BlurLight, Mirror };
 MenuBars g_bars = MenuBars::Blur;
 bool g_barsFailed = false;
 bool g_remix = false;   // RTX Remix profile (RemixProfile)
+bool g_flip = false;    // FlipModel is on: a game window smaller than the monitor is scaled by us (the flip swap effect has no Present rectangle)
 MenuScale g_menuScale = MenuScale::Sharp;
 int g_width = 0, g_height = 0;   // requested resolution (0 = desktop)
 
@@ -307,7 +308,7 @@ void ReleaseUpscaled() {
 // Enlarge this back buffer? Only for the windowed, single-sampled devices the game makes smaller than the monitor
 // (the 800x600 front end) and that fit inside it; the world's device already has the monitor's size.
 bool WantBigBackBuffer(const D3DPRESENT_PARAMETERS* pp) {
-    return g_mode == Mode::Borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black) && !g_scaleFailed && pp &&
+    return g_mode == Mode::Borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black || g_flip) && !g_scaleFailed && pp &&
            pp->Windowed && pp->MultiSampleType == D3DMULTISAMPLE_NONE && pp->BackBufferWidth > 0 && pp->BackBufferHeight > 0 &&
            MonW() > 0 && pp->BackBufferWidth <= static_cast<UINT>(MonW()) && pp->BackBufferHeight <= static_cast<UINT>(MonH()) &&
            (pp->BackBufferWidth < static_cast<UINT>(MonW()) || pp->BackBufferHeight < static_cast<UINT>(MonH()));
@@ -688,6 +689,10 @@ HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
     }
     bool full = d.left == 0 && d.top == 0 && d.right == MonW() && d.bottom == MonH();
     HRESULT hr = present(device, nullptr, full ? nullptr : &d, nullptr, nullptr);
+    if (hr != D3D_OK) {   // (D3DERR_DEVICELOST while the device is lost; with FlipModel a rectangle is refused, an occluded window answers S_PRESENT_OCCLUDED)
+        static int shown = 0;
+        if (++shown <= 5) ds2::log().Write("display: Present answered 0x%08lX (%s)", static_cast<unsigned long>(hr), full ? "whole window" : "fitted rectangle");
+    }
     if (perf) {
         const LONGLONG t2 = PerfNow();
         g_perf.hudUs += (t1 - t0) * 1e6 / g_perf.freq;
@@ -802,8 +807,30 @@ bool DxvkD3d9() {
 
 void LogWheel(UINT msg, WPARAM wp);
 
+// Stuck modifiers. The game keeps Shift / Ctrl / Alt as flag bits of its own (Steam: the application object's word at +0xfc, bits 1 / 2 / 4;
+// window procedure sub_5edfd3), set by WM_KEYDOWN / WM_SYSKEYDOWN and cleared by the matching key-up message. The mouse wheel is looked up as
+// a key binding "wheel_up" / "wheel_down" together with that word and the lookup (sub_672255) needs the modifier bits to equal the
+// binding's, so with one bit left set the camera ignores the wheel (measured: a poked 1, 2, 4 or 8 stops the zoom). Nothing clears the word
+// on deactivation (WM_ACTIVATEAPP / WM_KILLFOCUS only touch the cursor and the renderer), and a key-up that goes to another window (Alt+Tab,
+// a Win-key shortcut) is never seen. Fix: when the application is activated or deactivated, give the game the key-up for every modifier the
+// system says is not held, through its own window procedure (no addresses, so the same for the Steam and the Broken World exe).
+void ReleaseStaleModifiers(HWND h) {
+    static const struct { int vk; UINT up; LPARAM lp; } kMods[] = {
+        {VK_SHIFT, WM_KEYUP, 0xC0000001 | (0x2A << 16)},
+        {VK_CONTROL, WM_KEYUP, 0xC0000001 | (0x1D << 16)},
+        {VK_MENU, WM_SYSKEYUP, 0xC0000001 | (0x38 << 16)},
+    };
+    for (const auto& m : kMods)
+        if (!(GetAsyncKeyState(m.vk) & 0x8000)) CallWindowProcA(g_origProc, h, m.up, m.vk, m.lp);
+}
+
 LRESULT CALLBACK DisplayWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEWHEEL) LogWheel(msg, wp);
+    if (msg == WM_ACTIVATEAPP && (g_mode == Mode::Window || g_mode == Mode::Borderless)) {   // lost or regained: no modifier stays held in the game
+        LRESULT r = CallWindowProcA(g_origProc, h, msg, wp, lp);
+        ReleaseStaleModifiers(h);
+        return r;
+    }
     // RTX Remix: the game's D3D9 hardware cursor is set here (remix.cpp RemixCursor)
     if (g_remix && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && widescreen::remix::OnSetCursor()) return TRUE;
     if (g_mode == Mode::Window) {
@@ -1276,11 +1303,16 @@ void BuildCommandLine() {
         char kept[1536];
         StripArgs(orig, keepSize ? "fullscreen=" : "fullscreen=,width=,height=", kept, sizeof(kept));
         strcat_s(extra, " fullscreen=true");
+        // The game's ini can say bpp = 16 (the default of old installs), and current drivers offer no 16-bit fullscreen mode: every
+        // device reset then fails with 0x8876086C on a black screen (owner's Steam copy; D3D9 lists 0 modes for R5G6B5 there).
+        if (!HasArg(orig, "bpp=")) strcat_s(extra, " bpp=32");
         if (!keepSize) {
             char res[48];
             sprintf_s(res, " width=%d height=%d", w, h);
             strcat_s(extra, res);
         }
+        // MaxFps=0 means no limit, and here the limit is vsync (on unless the game's settings say otherwise: the owner got 165 fps at 165 Hz).
+        if (MaxFpsValue() == 0 && !HasArg(orig, "vsync=")) strcat_s(extra, " vsync=false");
         sprintf_s(g_cmdline, "%s%s", kept, extra);
         ds2::log().Detail("display: command line: %s (Mode=fullscreen%s)", g_cmdline, keepSize ? ", size from the command line" : "");
         return;
@@ -1318,9 +1350,20 @@ constexpr DWORD kBackBufferFailPatternOffset = 16;
 DWORD g_bbReturnFalse = 0, g_bbContinue = 0, g_bbReportHelper = 0;
 DWORD g_failFirst = 0, g_failLast = 0, g_failCount = 0;
 
+// The marker file that makes the next start use Mode=borderless instead of Mode=fullscreen (see InstallDisplay).
+void MarkerPath(char* out, size_t cap) {
+    GetModuleFileNameA(nullptr, out, static_cast<DWORD>(cap));
+    char* slash = std::strrchr(out, '\\');
+    if (slash) *slash = 0;
+    strcat_s(out, cap, "\\DS2Revival.fullscreen-failed.txt");
+}
+
 BOOL __stdcall ReportBackBufferFailure(HRESULT hr) {
     DWORD now = GetTickCount();
-    if (now - g_failLast > 2000) {   // a new streak
+    // A streak = failures with no success between them. The frame retries can be ~11 s apart (owner's PC, exclusive fullscreen: a
+    // gap > 2 s used to start a new streak every time, so the 10 s limit was never reached and the game hung on a black screen for
+    // ever); a gap of 30 s or more is a new streak.
+    if (now - g_failLast > 30000) {
         g_failFirst = now;
         g_failCount = 0;
     }
@@ -1328,7 +1371,25 @@ BOOL __stdcall ReportBackBufferFailure(HRESULT hr) {
     if (++g_failCount <= 3 || g_failCount % 100 == 0)
         ds2::log().Write("display: device reset failed (GetBackBuffer 0x%08lX), retrying (%lu)", static_cast<unsigned long>(hr),
                          g_failCount);
-    return now - g_failFirst > 10000;
+    const bool giveUp = now - g_failFirst > 10000;
+    if (giveUp) {
+        ds2::log().Write("display: device reset still failing after %lu s (%lu attempts): giving up (the game reports the error and ends)%s",
+                         (now - g_failFirst) / 1000, g_failCount,
+                         g_mode == Mode::Fullscreen ? "; the next start uses Mode=borderless (delete DS2Revival.fullscreen-failed.txt next to the exe to try Mode=fullscreen again)" : "");
+        if (g_mode == Mode::Fullscreen) {
+            char m[MAX_PATH];
+            MarkerPath(m, sizeof(m));
+            HANDLE f = CreateFileA(m, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                const char txt[] = "DS2 Revival: Mode=fullscreen could not reset the Direct3D device (GetBackBuffer failed for more than 10 s)."
+                                   " Until this file is deleted, [Display] Mode=fullscreen is run as Mode=borderless. See scripts\\logs\\DS2Revival.log.";
+                DWORD w;
+                WriteFile(f, txt, sizeof(txt) - 1, &w, nullptr);
+                CloseHandle(f);
+            }
+        }
+    }
+    return giveUp;
 }
 
 __declspec(naked) void BackBufferFailStub() {
@@ -1419,13 +1480,23 @@ void InstallDisplay(const ds2::Ini& ini) {
              : _stricmp(mode, "window") == 0     ? Mode::Window
              : _stricmp(mode, "fullscreen") == 0 ? Mode::Fullscreen
                                                  : Mode::Borderless;
+    if (g_mode == Mode::Fullscreen) {
+        char m[MAX_PATH];
+        MarkerPath(m, sizeof(m));
+        if (GetFileAttributesA(m) != INVALID_FILE_ATTRIBUTES) {
+            g_mode = Mode::Borderless; strcpy_s(mode, "borderless");
+            ds2::log().Write("display: Mode=fullscreen failed on the last start (device reset): running Mode=borderless this time. Delete %s to try Mode=fullscreen again", m);
+        }
+    }
     if (g_mode == Mode::Fullscreen) UpdateMonitor(nullptr);   // Resolution=desktop = the primary monitor's size
     // The game's own exclusive fullscreen (Mode=off, or fullscreen=true on the command line) has no mouse pointer on Windows 10
     // 1703+: the game hides the Win32 pointer and draws its own through the Direct3D device cursor, which then never shows.
     // Skipping the two ShowCursor(FALSE) sites brings it back (common/exclusive_cursor.h). Borderless / window never need it.
     if (ini.Bool("Display", "ExclusiveCursor", true)) {
-        if (ds2::excursor::Applies(true, mode, GetCommandLineA()))
+        if (ds2::excursor::Applies(true, mode, GetCommandLineA())) {
             ds2::log().Write("display: exclusive fullscreen pointer: %d of 2 sites skipped", ds2::excursor::Apply());
+            ds2::excursor::ApplyFreePointer();
+        }
         else if (ds2::excursor::UnderWine())
             ds2::log().Write("display: exclusive fullscreen pointer: not applied under Wine/Proton (the game's own pointer handling works there)");
         else
@@ -1466,6 +1537,9 @@ void InstallDisplay(const ds2::Ini& ini) {
     char menuScale[16];
     g_revalidate = ini.Bool("Display", "RevalidateHooks", true);
     bool reuseDevice = ini.Bool("Display", "ReuseDevice", false);   // the hub resets one device instead of replacing it (d3dhub.h)
+    // Mode=fullscreen always does: going back to the menu, CreateDevice failed for ever with D3DERR_DEVICELOST while the world's device
+    // lived on, the game never got out and the whole PC crawled (owner, both games).
+    if (g_mode == Mode::Fullscreen) reuseDevice = true;
     ini.String("Display", "MenuScale", "sharp", menuScale, sizeof(menuScale));
     g_menuScale = _stricmp(menuScale, "smooth") == 0    ? MenuScale::Smooth
                   : _stricmp(menuScale, "integer") == 0 ? MenuScale::Integer
@@ -1501,6 +1575,16 @@ void InstallDisplay(const ds2::Ini& ini) {
         reuseDevice = true;
         ds2::log().Write("display: ReuseDevice on - DXVK's d3d9.dll in exclusive fullscreen (DXVK loses the game window when the game replaces a fullscreen device)");
     }
+    // FlipModel: the game's windowed device becomes a Direct3D 9Ex device with the flip swap effect (d3dflip.h): the DWM can then give a
+    // monitor-sized window "Independent Flip" like an exclusive-fullscreen game. Not for DXVK (its own Vulkan swap chain) or Remix.
+    bool flipModel = ini.Bool("Display", "FlipModel", false);
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    const bool wine = ntdll && GetProcAddress(ntdll, "wine_get_version");   // (Wine/Proton: no DWM, no independent flip to gain, whichever d3d9 is in use)
+    if (flipModel && (remix || wine || (g_mode != Mode::Borderless && g_mode != Mode::Window) || DxvkD3d9())) {
+        ds2::log().Write("display: FlipModel not used (%s)", remix ? "RTX Remix profile" : wine ? "Wine / Proton" : DxvkD3d9() ? "DXVK's d3d9.dll" : "Mode is not borderless or window");
+        flipModel = false;
+    }
+    g_flip = flipModel;
     bool borderless = g_mode == Mode::Borderless;
     const bool fullscreen = g_mode == Mode::Fullscreen;
     const bool hudMode = borderless || fullscreen;   // the modes where the world is the monitor's size and the HUD layer applies
@@ -1531,7 +1615,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     }
     if (g_wideMenus) ds2::log().Write("display: WideMenus on (front end up to aspect %.2f, MenuBars beyond)", g_wideMaxAspect > 1.0 ? g_wideMaxAspect : 99.0);
     widescreen::hud::SetWideMenus(g_wideMenus);
-    bool menus = borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black);
+    bool menus = borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black || g_flip);
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
     bool hud = !remix && (hudMode || ini.Bool("HudDev", "HudTestWindowed", false)) && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
     bool photo = !remix && widescreen::photo::Wanted();
@@ -1539,10 +1623,21 @@ void InstallDisplay(const ds2::Ini& ini) {
     const bool shellSync = !remix && g_mode == Mode::Window && !ini.Bool("HudDev", "HudTestWindowed", false) && widescreen::shellsync::Install();
     // Mode=window has no HUD layer, so the radar's point-sampled map would crawl while the camera turns: only the filter is applied (radarfilter.cpp)
     const bool radarFilter = !remix && !hud && g_mode == Mode::Window && widescreen::radarfilter::Wanted(ini);
-    if (menus || hud || photo || remixHooks || borderless || reuseDevice || shellSync || radarFilter || g_winMenus) {
+    // A window can hold one flip swap chain: replacing the device needs the old one gone, and something (the owner's PC, 86 threads) keeps it
+    // alive, so CreateDeviceEx is refused with 0x80070005 at the first world and the fallback device shows a black world.
+    if (flipModel) reuseDevice = true;
+    if (menus || hud || photo || remixHooks || borderless || reuseDevice || shellSync || radarFilter || g_winMenus || flipModel) {
         const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
         if (hub) {
             if (!g_revalidate) hub->SetRevalidate(false);
+            if (flipModel) {
+                if (ds2::d3dhub::HasFlip(hub)) {
+                    hub->SetFlipModel(true);
+                    ds2::log().Write("display: FlipModel=1 - Direct3D 9Ex device with the flip swap effect (experimental)");
+                } else {
+                    ds2::log().Write("SKIP display: FlipModel (the Direct3D hub of %s is older and has no flip model)", hub->owner ? hub->owner : "another plugin");
+                }
+            }
             if (reuseDevice) {
                 if (ds2::d3dhub::HasReuse(hub)) {
                     hub->SetReuseDevice(true);

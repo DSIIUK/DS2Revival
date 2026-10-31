@@ -7,6 +7,8 @@
 UINT GameTextCodepage();   // text.cpp: the code page the game converts its narrow text with
 #include <cwchar>
 
+void InstallSteadyDeviceCursor(bool (*mouseLookActive)());   // firstframe.cpp
+
 namespace {
 
 // --- System-wide keyboard lag ----------------------------------------------------------------
@@ -193,6 +195,8 @@ int WINAPI SteadyShowCursor(BOOL show) {
     return g_ShowCursor(show);
 }
 
+bool MouseLookActive() { return g_mouseLook; }
+
 void InstallSteadyMouseLook() {
     DWORD at = ds2::FindUnique(kRecentrePattern);
     if (!at) {
@@ -215,6 +219,7 @@ void InstallSteadyMouseLook() {
     g_recentreSlot = slot;
     DWORD target = reinterpret_cast<DWORD>(&g_recentreTarget);
     ds2::PatchBytes(operand, &slot, &target, 4, "input: camera drag without a cursor warp every frame");
+    InstallSteadyDeviceCursor(MouseLookActive);
 }
 
 // --- Gas Powered Games sign-up screen --------------------------------------------------------

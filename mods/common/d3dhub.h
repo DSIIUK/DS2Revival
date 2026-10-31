@@ -24,6 +24,7 @@
 #pragma once
 #include "patch.h"
 #include "vtable_hook.h"
+#include "d3dflip.h"
 #include <d3d9.h>
 #include <tlhelp32.h>
 #include <cstddef>
@@ -80,8 +81,12 @@ struct Api {
     const char* owner;
     // Reuse the device instead of replacing it (see HookCreateDevice). Check `size` before calling: an older owner lacks it.
     void (*SetReuseDevice)(bool on);
+    // Flip-model presentation: a Direct3D 9Ex device with D3DSWAPEFFECT_FLIPEX (d3dflip.h). Must be set before the game creates its
+    // Direct3D object. Check `size` before calling.
+    void (*SetFlipModel)(bool on);
 };
 inline bool HasReuse(const Api* api) { return api && api->size >= offsetof(Api, SetReuseDevice) + sizeof(void*) && api->SetReuseDevice; }
+inline bool HasFlip(const Api* api) { return api && api->size >= offsetof(Api, SetFlipModel) + sizeof(void*) && api->SetFlipModel; }
 
 namespace impl {
 
@@ -388,12 +393,17 @@ inline void LogReset(const char* who, const D3DPRESENT_PARAMETERS* pp, HRESULT h
                      static_cast<unsigned long>(hr), FAILED(hr) ? " FAILED" : "", static_cast<unsigned long>(ms));
 }
 
+// The device's own Reset - a flip-model (Ex) device is reset with ResetEx and its flip parameters.
+inline HRESULT CallReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* p) {
+    return flip::IsFlipDevice(dev) ? flip::Reset(dev, p) : g_resetHook.Original<Reset_t>(dev)(dev, p);
+}
+
 inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
     DWORD t0 = GetTickCount();
-    HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &adjusted);
+    HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     LogReset("Reset", pp, hr, GetTickCount() - t0);
     if (SUCCEEDED(hr))
         for (int i = 0; i < g_n; ++i)
@@ -454,7 +464,7 @@ inline HRESULT ReuseKept(D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
-    HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return g_resetHook.Original<Reset_t>(dev)(dev, p); }, &adjusted);
+    HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     if (FAILED(hr)) {
         ds2::log().Write("d3dhub: ReuseDevice: Reset refused (0x%08lX), the game creates a new device", static_cast<unsigned long>(hr));
         return hr;
@@ -475,6 +485,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
     g_lastDeviceTick = GetTickCount();
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeCreate) g_cb[i].BeforeCreate();
+    flip::Forget();
     if (g_reuse && g_kept.dev) {
         if (g_kept.d3d == d3d && g_kept.adapter == adapter && g_kept.type == type && g_kept.focus == focus && g_kept.flags == flags && out &&
             SUCCEEDED(ReuseKept(pp, out))) {
@@ -488,6 +499,9 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
         pp,
         [&](D3DPRESENT_PARAMETERS* p) {
             const DWORD behavior = g_singleThread ? flags & ~static_cast<DWORD>(D3DCREATE_MULTITHREADED) : flags;
+            HRESULT made = D3D_OK;
+            if (flip::CreateDevice(d3d, adapter, type, focus, behavior, p, out, &made)) return made;   // FlipModel: an Ex device
+            flip::NormalDevice();
             return g_createDeviceHook.Original<CreateDevice_t>(d3d)(d3d, adapter, type, focus, behavior, p, out);
         },
         &adjusted);
@@ -518,7 +532,8 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
 }
 
 inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
-    IDirect3D9* d3d = g_Direct3DCreate9(sdk);
+    IDirect3D9* d3d = flip::Wanted() ? flip::CreateD3D() : nullptr;   // FlipModel: a Direct3D 9Ex object
+    if (!d3d) d3d = g_Direct3DCreate9(sdk);
     if (d3d) g_createDeviceHook.Install(d3d);
     return d3d;
 }
@@ -539,6 +554,7 @@ inline HRESULT __stdcall HubPresent(void* device) {
     auto present = reinterpret_cast<PresentFn>((*static_cast<void***>(device))[17]);
     if (g_revalidate) {
         g_resetHook.Install(dev);
+        flip::Frame(dev);
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].Frame) g_cb[i].Frame(dev);
     }
@@ -638,8 +654,12 @@ inline DWORD Register(const Callbacks* cb) {
 
 inline void SetRevalidate(bool on) { g_revalidate = on; }
 inline void SetReuseDevice(bool on) { g_reuse = on; }
+inline void SetFlipModel(bool on) {
+    flip::SetWanted(on);
+    if (on) InstallDevice();   // (the Direct3DCreate9 import must be ours even when no plugin has a device callback)
+}
 
-inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice};
+inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel};
 
 }  // namespace impl
 
