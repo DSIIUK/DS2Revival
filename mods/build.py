@@ -16,10 +16,11 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'revival_loader': 'DS2Revival', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # the plugins of scripts\ in the zip (tools/package.py)
-BW_LOADER = 'DS2Revival'   # the only plugin in "Broken World\scripts" of the zip: it loads RELEASE from the main game's scripts folder
-RELEASE_BUILD = RELEASE + [BW_LOADER]   # what --release builds
+# "Broken World\scripts" holds no plugin in the zip: Broken World's ASI loader loads RELEASE (and the opt-in DS2Controller when it is
+# installed) from the main game's scripts folder through "Broken World\version.ini" (mods/common/bw_version.ini, LoadExtraPlugins).
+BW_OPTIONAL = ['DS2Controller']   # listed in that file, loaded only when the player has put it into the main scripts folder
 # Compiler flags and libraries shared by both toolchains (cl and clang-cl take the same syntax).
 CFLAGS = '/nologo /std:c++17 /O2 /Oy- /MT /EHsc /W4 /permissive- /DWIN32_LEAN_AND_MEAN /DNOMINMAX'.split()
 LIBS = 'user32.lib kernel32.lib advapi32.lib ws2_32.lib gdi32.lib'.split()
@@ -52,6 +53,15 @@ def vcvars32():
     return os.path.join(path, 'VC', 'Auxiliary', 'Build', 'vcvars32.bat')
 
 
+def version_res(name, objdir):
+    """The plugin's version resource (mods/versionres.py: product, publisher, description, version), a .res for the linker."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('versionres', os.path.join(ROOT, 'mods', 'versionres.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.write(name, objdir)
+
+
 def build(folder, name):
     srcdir = os.path.join(ROOT, 'mods', folder)
     srcs = ' '.join('"%s"' % s for s in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))))
@@ -66,8 +76,9 @@ def build(folder, name):
     with open(bat, 'w') as f:
         f.write('@echo off\n')
         f.write('call "%s" >nul\n' % vcvars32())
-        f.write('cl %s /LD /Fo"%s" %s /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s %s\n'
-                % (' '.join(CFLAGS + [quote(x) for x in xflags]), obj, srcs, out, os.path.join(OUT, name + '.pdb'), def_arg,
+        f.write('cl %s /LD /Fo"%s" %s "%s" /link /OUT:"%s" /PDB:"%s" /DEBUG /PDBALTPATH:%%%%_PDB%%%%%s %s %s\n'
+                % (' '.join(CFLAGS + os.environ.get('DS2_CL_EXTRA', '').split() + [quote(x) for x in xflags]), obj, srcs, version_res(name, os.path.join(OUT, 'obj')), out,
+                   os.path.join(OUT, name + '.pdb'), def_arg,
                    ' '.join(LIBS + [quote(x) for x in xlibs]), os.environ.get('DS2_LINK_EXTRA', '')))   # e.g. /MAP:file.map to resolve a crash offset
         f.write('exit /b %errorlevel%\n')
     env = dict(os.environ)
@@ -105,6 +116,22 @@ def clang_tools():
     return cc, ld
 
 
+def link_timestamp():
+    """The PE timestamp of the clang builds: a real, reproducible date instead of lld's /Brepro hash (which reads as a date
+    far in the future and is a trait of unusual builds). DS2_TIMESTAMP (unix seconds), else SOURCE_DATE_EPOCH, else the
+    commit date of HEAD (the release tag's commit in CI), else a fixed date; the same commit gives the same bytes."""
+    for var in ('DS2_TIMESTAMP', 'SOURCE_DATE_EPOCH'):
+        if os.environ.get(var, '').isdigit():
+            return int(os.environ[var])
+    try:
+        out = subprocess.run(['git', '-C', ROOT, 'log', '-1', '--format=%ct'], capture_output=True, text=True).stdout.strip()
+        if out.isdigit():
+            return int(out)
+    except OSError:
+        pass
+    return 1767225600   # 2026-01-01
+
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     out = (r.stdout + r.stderr).strip()
@@ -130,9 +157,11 @@ def build_clang(folder, name, sysroot):
         objs.append(obj)
     out = os.path.join(OUT, name + '.asi')
     defs = sorted(glob.glob(os.path.join(srcdir, '*.def')))   # as build(): exports from the module-definition file
+    # Reproducible: the PDB id is a content hash (/Brepro) and the PE timestamp the fixed one below.
+    pe = ['/Brepro', '/timestamp:%d' % link_timestamp()]
     if run([ld, '/nologo', '/dll', '/machine:x86', '/winsysroot:' + sysroot, '/out:' + out,
             '/pdb:' + os.path.join(OUT, name + '.pdb'), '/debug', '/pdbaltpath:%_PDB%',
-            '/ignore:4099', '/Brepro'] + ['/def:' + d for d in defs[:1]] + objs + LIBS + xlibs):
+            '/ignore:4099'] + pe + ['/def:' + d for d in defs[:1]] + objs + [version_res(name, objdir)] + LIBS + xlibs):
         # 4099: the CRT libs name PDBs xwin does not ship (no debug info for CRT code). /Brepro: the PE timestamp
         # and PDB id are a content hash instead of the time, so the same sources, toolchain and build paths
         # (e.g. two CI runs) give byte-identical plugins.
@@ -205,7 +234,7 @@ def main():
         sys.exit('unknown plugin(s): %s' % ', '.join(sorted(set(only) - set(PLUGINS.values()))))
     built = []
     for folder, name in PLUGINS.items():
-        if ('--release' in a and name not in RELEASE_BUILD) or (only and name not in only):
+        if ('--release' in a and name not in RELEASE) or (only and name not in only):
             continue
         if os.path.isdir(os.path.join(ROOT, 'mods', folder)):   # the source release has no ds2dev (test harness)
             if sysroot:

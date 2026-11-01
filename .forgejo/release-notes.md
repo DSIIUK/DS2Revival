@@ -5,12 +5,30 @@ replace files. No installer, no Python. Your settings are kept: they live in `DS
 create on the first start. The zip does not contain it, so an update never overwrites it. New settings are added to it with their
 comments, and the explanatory comments of an older file are brought up to date once (your values and your own comments stay).
 Don't own Broken World? Delete the `Broken World` folder from the zip.
-Broken World owners: put the expansion in the `Broken World` folder as before; only `DS2Revival.asi` is needed in
-`Broken World\scripts`.
+Broken World owners: put the expansion in the `Broken World` folder as before; `Broken World\version.ini` makes the
+loader there use the main `scripts` folder's plugins (the old `Broken World\scripts\DS2Revival.asi` is no longer needed and is
+renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: more frames per second, and SSAO together with anti-aliasing.**
+**{tag} is a test build, not a release.** It is built from the public source of this tag. What changed since 1.4.2:
+- Crisp interface text when the interface is scaled up (`HudScale` above 1): headings and labels from the original Ringbearer TrueType font at your screen's full resolution, body text with a sharper upscale of the game's letters; the interface is drawn straight onto the screen (`[Display] HudRender=native`). The power bar's orbs are laid out again after the world loads. Fonts in `scripts\fonts`: Ringbearer by Pete Klassen (free, with its complete original archive), Cinzel by Natanael Gama (SIL Open Font License).
+- Flip model for borderless and window mode on Windows (`[Display] FlipModel=1`): the game draws with Direct3D 9Ex and the flip presentation model, so Windows can show a monitor-sized window directly like exclusive fullscreen. It is not used under DXVK, Wine / Proton, with a `d3d9.dll` from another program in the game folder, with the RTX Remix profile or in `Mode=fullscreen` / `Mode=off`; the log says why. One Direct3D device is kept for the whole session with it (`ReuseDevice`). If Windows refuses the flip device the plugin turns the flip model off for the session and the game's normal device is used (the log says so).
+- `Mode=fullscreen`: the pointer no longer runs to a corner, 32-bit colour is requested (no 16-bit modes on current drivers), `MaxFps=0` turns vsync off, leaving to the menu no longer fails with a lost device (one device is kept), and a reset that keeps failing gives up after 10 seconds.
+- Shift, Ctrl or Alt no longer stay "held" in the game after Alt+Tab (the camera wheel stopped working with one stuck).
+- Broken World: the speed fix works without a Steam `DungeonSiege2.exe` next to it (it is rebuilt from the Broken World exe's own copies; the log says where the bytes came from); the crossover master code (`CrossKey`) is kept on Steam; new `[BrokenWorld] CrossoverShop` (0 = off, the default; 1 = the two armors, 2 = all ten) offers the crossover-code items at Kerth without a code, host only.
+- The news banner shows only on the menu. The TrueType text path used by Polish, Russian and other non-Western languages re-renders fewer ground-item labels (`[Fixes] TextCacheKeep`, `TextMeasureCache`).
+- Text list fix (test build 6): in those languages the game kept every string it had drawn in a list and searched the whole list for each string it drew, and a conversation window that types a line out letter by letter added one entry per letter, so the list grew all session and every draw got slower. The plugin now finds a string at once through an index (`[Fixes] TextIndex=1`) and frees strings that were not drawn for two minutes once a font holds more than 400 of them (`TextListLimit=400`, `TextListIdleSeconds=120`; 0 = never free). Checked in Polish Broken World and the Polish Steam game: dialogue, inventory, item tooltips, shop windows and ground item labels look the same as with both off. It is not shown that this was the whole cause of a slowdown reported after hours of play.
+- A line in the log once a minute (`[Logging] SessionLog=1`, `SessionLogSeconds=60`): frame rate, the slowest 1% of frames, free address space, memory, threads and the text cache. One line at the start says whether the game's exe is Large Address Aware. Nothing else is written.
+- Opt-in profiler for a report like "the game gets slower after hours": set `[Fixes] Profile=1` in `DS2Revival.ini`, play, then send `scripts\logs\DS2Revival.profile.csv` (`DS2Revival.bw.profile.csv` for Broken World) together with the log. It is off by default and costs a few percent of the frame rate.
+- Window mode: no "resolution higher than your desktop" box in `Mode=window` / `Mode=off`; under Linux / Proton resizing and maximizing keep the picture, the menu keeps its shape, and the minimap filter works.
+- Fewer antivirus false positives: every plugin has a version resource, `Firewall setup.cmd` and `firewall-setup.ps1` are no longer in the zip (Windows asks to allow the game when you first host), and Broken World loads the plugins through `Broken World\version.ini`: the old `DS2Revival.asi` there is renamed to `.old` when the game starts through the Steam exe.
+
+**Default changes in 1.4.3.** Two settings are on by default now. A `DS2Revival.ini` from 1.4.2 gets them once at the first start; a value you set yourself is kept.
+- Crisp text: `[Display] HudText=ttf` and `HudRender=native`. To turn it off: `HudText=game` (the game's own text) and `HudRender=layer` (the interface as in 1.4.2).
+- Flip model: `[Display] FlipModel=1`. To turn it off: `FlipModel=0`.
+
+**1.4.2: more frames per second, and SSAO together with anti-aliasing.**
 - **6-15% more frames per second** (measured on an NVIDIA PC with Windows' own Direct3D 9: +6% on Greilyn Beach,
   +11% in the Act 1 town; similar on an AMD PC with DXVK). Three costs in every frame are gone: the game read one setting
   from the Windows registry for every party member in every frame (now kept for a second, `[Fixes] ConfigReadCache=1`); two of our

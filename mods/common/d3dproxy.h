@@ -1,0 +1,254 @@
+// A forwarding wrapper around a Direct3D 9Ex device, for the hub's flip model (d3dflip.h).
+//
+// Why a wrapper: the runtime rewrites entries of its own device method table in the first moments of a device's life (the hooks installed
+// right after CreateDeviceEx were gone at the first Present; the world load of the game runs in that window, and every
+// CreateTexture(D3DPOOL_MANAGED) that reached the Ex runtime unhooked failed). The game and the plugins get this object instead: its table is
+// an ordinary C++ vtable that nothing rewrites, so vtable hooks on it (ours, the other plugins', the harness') stay. Every method forwards
+// to the real device; resources it creates are the real ones.
+#pragma once
+#include "patch.h"
+#include <d3d9.h>
+#include <cstdlib>
+
+namespace ds2::d3dhub::flip {
+
+class ProxyDevice final : public IDirect3DDevice9Ex {
+public:
+    explicit ProxyDevice(IDirect3DDevice9Ex* real) : m_dev(real) {}
+    IDirect3DDevice9Ex* Real() const { return m_dev; }
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDirect3DDevice9) || riid == __uuidof(IDirect3DDevice9Ex)) {
+            *out = static_cast<IDirect3DDevice9Ex*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return m_dev->QueryInterface(riid, out);
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const LONG n = InterlockedDecrement(&m_ref);
+        if (n == 0) {
+            m_dev->Release();
+            delete this;
+        }
+        return static_cast<ULONG>(n);
+    }
+
+#define DS2_FWD(RET, NAME, PARAMS, ARGS) RET STDMETHODCALLTYPE NAME PARAMS override { return m_dev->NAME ARGS; }
+#ifndef DS2_P
+#define DS2_P(...) __VA_ARGS__
+#endif
+    // IDirect3DDevice9
+    DS2_FWD(HRESULT, TestCooperativeLevel, (), ())
+    DS2_FWD(UINT, GetAvailableTextureMem, (), ())
+    DS2_FWD(HRESULT, EvictManagedResources, (), ())
+    DS2_FWD(HRESULT, GetDirect3D, (IDirect3D9** a), (a))
+    DS2_FWD(HRESULT, GetDeviceCaps, (D3DCAPS9* a), (a))
+    DS2_FWD(HRESULT, GetDisplayMode, (UINT a, D3DDISPLAYMODE* b), (a, b))
+    DS2_FWD(HRESULT, GetCreationParameters, (D3DDEVICE_CREATION_PARAMETERS* a), (a))
+    DS2_FWD(HRESULT, SetCursorProperties, (UINT a, UINT b, IDirect3DSurface9* c), (a, b, c))
+    DS2_FWD(void, SetCursorPosition, (int a, int b, DWORD c), (a, b, c))
+    DS2_FWD(BOOL, ShowCursor, (BOOL a), (a))
+    DS2_FWD(HRESULT, CreateAdditionalSwapChain, (D3DPRESENT_PARAMETERS* a, IDirect3DSwapChain9** b), (a, b))
+    DS2_FWD(HRESULT, GetSwapChain, (UINT a, IDirect3DSwapChain9** b), (a, b))
+    DS2_FWD(UINT, GetNumberOfSwapChains, (), ())
+    DS2_FWD(HRESULT, Reset, (D3DPRESENT_PARAMETERS* a), (a))
+    // Present of a flip-model device. The flip queue takes about two frames per refresh at most, so PresentEx with D3DPRESENT_DONOTWAIT, and when the queue is full:
+    // - the game is much faster than the screen (a frame took under 70% of a refresh): the frame is not shown and the game goes straight on, as in exclusive
+    //   fullscreen when the screen cannot show every frame. Waiting here instead ties the game to the queue (60 Hz: 91-107 frames per second, 1% low 31,
+    //   against 416 and 271 with the skip; exclusive 412). The back buffer of a skipped frame is simply drawn over.
+    // - otherwise (MaxFps=refresh, a slow scene) a skip would cost a whole refresh: a wait for the vertical blank up to kWaitMs, then one blocking Present
+    //   (60 Hz, MaxFps=refresh: 7.8 ms to the screen with the wait, 14 ms with skips; Broken World's displayed 1% low 44 with skips).
+    // DS2_FLIP_PRESENT (tests): 0 = the device's blocking Present, 1 = always wait, 2 = FORCEIMMEDIATE blocking, 3 = FORCEIMMEDIATE + DONOTWAIT, 4 = always skip, 5 = the above.
+    HRESULT STDMETHODCALLTYPE Present(CONST RECT* a, CONST RECT* b, HWND c, CONST RGNDATA* d) override {
+        static const int mode = [] {
+            char v[8];
+            return GetEnvironmentVariableA("DS2_FLIP_PRESENT", v, sizeof(v)) > 0 ? atoi(v) : 5;
+        }();
+        if (mode >= 2 && mode <= 4) {
+            HRESULT hr = m_dev->PresentEx(a, b, c, d, (mode <= 3 ? kForceImmediate : 0) | (mode >= 3 ? D3DPRESENT_DONOTWAIT : 0));
+            if (hr == D3DERR_WASSTILLDRAWING) {
+                ++g_presentSkips;
+                return D3D_OK;
+            }
+            return hr;
+        }
+        if (mode == 0) return m_dev->Present(a, b, c, d);
+        const DWORD t0 = GetTickCount();
+        const bool fast = FasterThanScreen();
+        HRESULT hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+        if (mode == 5 && hr == D3DERR_WASSTILLDRAWING && fast) {
+            ++g_presentSkips;
+            return D3D_OK;
+        }
+        int waits = 0;
+        while (hr == D3DERR_WASSTILLDRAWING && GetTickCount() - t0 < kWaitMs) {
+            m_dev->WaitForVBlank(0);
+            ++waits;
+            hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+        }
+        g_presentWaits += waits;
+        if (hr == D3DERR_WASSTILLDRAWING) {   // the display took nothing for kWaitMs: one blocking Present, as without this code
+            ++g_presentFallbacks;
+            const DWORD t1 = GetTickCount();
+            hr = m_dev->PresentEx(a, b, c, d, 0);
+            if (GetTickCount() - t1 > 500) {
+                static int slow = 0;
+                if (++slow <= 10) ds2::log().Write("flip: the blocking Present after %lu ms of waiting took %lu ms (#%d)", t1 - t0, GetTickCount() - t1, slow);
+            }
+        }
+        return hr;
+    }
+    // True when the time since the last call of Present is under 70% of a refresh. (The refresh rate is read once per 4096 frames.)
+    bool FasterThanScreen() {
+        LARGE_INTEGER now, freq;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&freq);
+        if ((m_frames++ & 4095) == 0) {
+            D3DDISPLAYMODE dm{};
+            m_refresh = SUCCEEDED(m_dev->GetDisplayMode(0, &dm)) && dm.RefreshRate ? dm.RefreshRate : 60;
+        }
+        const double seconds = static_cast<double>(now.QuadPart - m_lastPresent) / freq.QuadPart;
+        m_lastPresent = now.QuadPart;
+        return seconds < 0.7 / m_refresh;
+    }
+    unsigned m_frames = 0, m_refresh = 60;
+    LONGLONG m_lastPresent = 0;
+    static inline long g_presentWaits = 0, g_presentFallbacks = 0, g_presentSkips = 0;
+    static constexpr DWORD kForceImmediate = 0x00000100;   // D3DPRESENT_FORCEIMMEDIATE (flip swap effect only)
+    static constexpr DWORD kWaitMs = 250;
+    DS2_FWD(HRESULT, GetBackBuffer, (UINT a, UINT b, D3DBACKBUFFER_TYPE c, IDirect3DSurface9** d), (a, b, c, d))
+    DS2_FWD(HRESULT, GetRasterStatus, (UINT a, D3DRASTER_STATUS* b), (a, b))
+    DS2_FWD(HRESULT, SetDialogBoxMode, (BOOL a), (a))
+    DS2_FWD(void, SetGammaRamp, (UINT a, DWORD b, CONST D3DGAMMARAMP* c), (a, b, c))
+    DS2_FWD(void, GetGammaRamp, (UINT a, D3DGAMMARAMP* b), (a, b))
+    DS2_FWD(HRESULT, CreateTexture, DS2_P((UINT a, UINT b, UINT c, DWORD d, D3DFORMAT e, D3DPOOL f, IDirect3DTexture9** g, HANDLE* h)), (a, b, c, d, e, f, g, h))
+    DS2_FWD(HRESULT, CreateVolumeTexture, DS2_P((UINT a, UINT b, UINT c, UINT d, DWORD e, D3DFORMAT f, D3DPOOL g, IDirect3DVolumeTexture9** h, HANDLE* i)),
+            (a, b, c, d, e, f, g, h, i))
+    DS2_FWD(HRESULT, CreateCubeTexture, DS2_P((UINT a, UINT b, DWORD c, D3DFORMAT d, D3DPOOL e, IDirect3DCubeTexture9** f, HANDLE* g)), (a, b, c, d, e, f, g))
+    DS2_FWD(HRESULT, CreateVertexBuffer, DS2_P((UINT a, DWORD b, DWORD c, D3DPOOL d, IDirect3DVertexBuffer9** e, HANDLE* f)), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, CreateIndexBuffer, DS2_P((UINT a, DWORD b, D3DFORMAT c, D3DPOOL d, IDirect3DIndexBuffer9** e, HANDLE* f)), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, CreateRenderTarget, DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h)),
+            (a, b, c, d, e, f, g, h))
+    DS2_FWD(HRESULT, CreateDepthStencilSurface, DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h)),
+            (a, b, c, d, e, f, g, h))
+    DS2_FWD(HRESULT, UpdateSurface, (IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST POINT* d), (a, b, c, d))
+    DS2_FWD(HRESULT, UpdateTexture, (IDirect3DBaseTexture9* a, IDirect3DBaseTexture9* b), (a, b))
+    DS2_FWD(HRESULT, GetRenderTargetData, (IDirect3DSurface9* a, IDirect3DSurface9* b), (a, b))
+    DS2_FWD(HRESULT, GetFrontBufferData, (UINT a, IDirect3DSurface9* b), (a, b))
+    DS2_FWD(HRESULT, StretchRect, (IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST RECT* d, D3DTEXTUREFILTERTYPE e), (a, b, c, d, e))
+    DS2_FWD(HRESULT, ColorFill, (IDirect3DSurface9* a, CONST RECT* b, D3DCOLOR c), (a, b, c))
+    DS2_FWD(HRESULT, CreateOffscreenPlainSurface, (UINT a, UINT b, D3DFORMAT c, D3DPOOL d, IDirect3DSurface9** e, HANDLE* f), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, SetRenderTarget, (DWORD a, IDirect3DSurface9* b), (a, b))
+    DS2_FWD(HRESULT, GetRenderTarget, (DWORD a, IDirect3DSurface9** b), (a, b))
+    DS2_FWD(HRESULT, SetDepthStencilSurface, (IDirect3DSurface9* a), (a))
+    DS2_FWD(HRESULT, GetDepthStencilSurface, (IDirect3DSurface9** a), (a))
+    DS2_FWD(HRESULT, BeginScene, (), ())
+    DS2_FWD(HRESULT, EndScene, (), ())
+    DS2_FWD(HRESULT, Clear, (DWORD a, CONST D3DRECT* b, DWORD c, D3DCOLOR d, float e, DWORD f), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, SetTransform, (D3DTRANSFORMSTATETYPE a, CONST D3DMATRIX* b), (a, b))
+    DS2_FWD(HRESULT, GetTransform, (D3DTRANSFORMSTATETYPE a, D3DMATRIX* b), (a, b))
+    DS2_FWD(HRESULT, MultiplyTransform, (D3DTRANSFORMSTATETYPE a, CONST D3DMATRIX* b), (a, b))
+    DS2_FWD(HRESULT, SetViewport, (CONST D3DVIEWPORT9* a), (a))
+    DS2_FWD(HRESULT, GetViewport, (D3DVIEWPORT9* a), (a))
+    DS2_FWD(HRESULT, SetMaterial, (CONST D3DMATERIAL9* a), (a))
+    DS2_FWD(HRESULT, GetMaterial, (D3DMATERIAL9* a), (a))
+    DS2_FWD(HRESULT, SetLight, (DWORD a, CONST D3DLIGHT9* b), (a, b))
+    DS2_FWD(HRESULT, GetLight, (DWORD a, D3DLIGHT9* b), (a, b))
+    DS2_FWD(HRESULT, LightEnable, (DWORD a, BOOL b), (a, b))
+    DS2_FWD(HRESULT, GetLightEnable, (DWORD a, BOOL* b), (a, b))
+    DS2_FWD(HRESULT, SetClipPlane, (DWORD a, CONST float* b), (a, b))
+    DS2_FWD(HRESULT, GetClipPlane, (DWORD a, float* b), (a, b))
+    DS2_FWD(HRESULT, SetRenderState, (D3DRENDERSTATETYPE a, DWORD b), (a, b))
+    DS2_FWD(HRESULT, GetRenderState, (D3DRENDERSTATETYPE a, DWORD* b), (a, b))
+    DS2_FWD(HRESULT, CreateStateBlock, (D3DSTATEBLOCKTYPE a, IDirect3DStateBlock9** b), (a, b))
+    DS2_FWD(HRESULT, BeginStateBlock, (), ())
+    DS2_FWD(HRESULT, EndStateBlock, (IDirect3DStateBlock9** a), (a))
+    DS2_FWD(HRESULT, SetClipStatus, (CONST D3DCLIPSTATUS9* a), (a))
+    DS2_FWD(HRESULT, GetClipStatus, (D3DCLIPSTATUS9* a), (a))
+    DS2_FWD(HRESULT, GetTexture, (DWORD a, IDirect3DBaseTexture9** b), (a, b))
+    DS2_FWD(HRESULT, SetTexture, (DWORD a, IDirect3DBaseTexture9* b), (a, b))
+    DS2_FWD(HRESULT, GetTextureStageState, (DWORD a, D3DTEXTURESTAGESTATETYPE b, DWORD* c), (a, b, c))
+    DS2_FWD(HRESULT, SetTextureStageState, (DWORD a, D3DTEXTURESTAGESTATETYPE b, DWORD c), (a, b, c))
+    DS2_FWD(HRESULT, GetSamplerState, (DWORD a, D3DSAMPLERSTATETYPE b, DWORD* c), (a, b, c))
+    DS2_FWD(HRESULT, SetSamplerState, (DWORD a, D3DSAMPLERSTATETYPE b, DWORD c), (a, b, c))
+    DS2_FWD(HRESULT, ValidateDevice, (DWORD* a), (a))
+    DS2_FWD(HRESULT, SetPaletteEntries, (UINT a, CONST PALETTEENTRY* b), (a, b))
+    DS2_FWD(HRESULT, GetPaletteEntries, (UINT a, PALETTEENTRY* b), (a, b))
+    DS2_FWD(HRESULT, SetCurrentTexturePalette, (UINT a), (a))
+    DS2_FWD(HRESULT, GetCurrentTexturePalette, (UINT* a), (a))
+    DS2_FWD(HRESULT, SetScissorRect, (CONST RECT* a), (a))
+    DS2_FWD(HRESULT, GetScissorRect, (RECT* a), (a))
+    DS2_FWD(HRESULT, SetSoftwareVertexProcessing, (BOOL a), (a))
+    DS2_FWD(BOOL, GetSoftwareVertexProcessing, (), ())
+    DS2_FWD(HRESULT, SetNPatchMode, (float a), (a))
+    DS2_FWD(float, GetNPatchMode, (), ())
+    DS2_FWD(HRESULT, DrawPrimitive, (D3DPRIMITIVETYPE a, UINT b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, DrawIndexedPrimitive, (D3DPRIMITIVETYPE a, INT b, UINT c, UINT d, UINT e, UINT f), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, DrawPrimitiveUP, (D3DPRIMITIVETYPE a, UINT b, CONST void* c, UINT d), (a, b, c, d))
+    DS2_FWD(HRESULT, DrawIndexedPrimitiveUP, DS2_P((D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, CONST void* e, D3DFORMAT f, CONST void* g, UINT h)),
+            (a, b, c, d, e, f, g, h))
+    DS2_FWD(HRESULT, ProcessVertices, (UINT a, UINT b, UINT c, IDirect3DVertexBuffer9* d, IDirect3DVertexDeclaration9* e, DWORD f), (a, b, c, d, e, f))
+    DS2_FWD(HRESULT, CreateVertexDeclaration, (CONST D3DVERTEXELEMENT9* a, IDirect3DVertexDeclaration9** b), (a, b))
+    DS2_FWD(HRESULT, SetVertexDeclaration, (IDirect3DVertexDeclaration9* a), (a))
+    DS2_FWD(HRESULT, GetVertexDeclaration, (IDirect3DVertexDeclaration9** a), (a))
+    DS2_FWD(HRESULT, SetFVF, (DWORD a), (a))
+    DS2_FWD(HRESULT, GetFVF, (DWORD* a), (a))
+    DS2_FWD(HRESULT, CreateVertexShader, (CONST DWORD* a, IDirect3DVertexShader9** b), (a, b))
+    DS2_FWD(HRESULT, SetVertexShader, (IDirect3DVertexShader9* a), (a))
+    DS2_FWD(HRESULT, GetVertexShader, (IDirect3DVertexShader9** a), (a))
+    DS2_FWD(HRESULT, SetVertexShaderConstantF, (UINT a, CONST float* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetVertexShaderConstantF, (UINT a, float* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, SetVertexShaderConstantI, (UINT a, CONST int* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetVertexShaderConstantI, (UINT a, int* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, SetVertexShaderConstantB, (UINT a, CONST BOOL* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetVertexShaderConstantB, (UINT a, BOOL* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, SetStreamSource, (UINT a, IDirect3DVertexBuffer9* b, UINT c, UINT d), (a, b, c, d))
+    DS2_FWD(HRESULT, GetStreamSource, (UINT a, IDirect3DVertexBuffer9** b, UINT* c, UINT* d), (a, b, c, d))
+    DS2_FWD(HRESULT, SetStreamSourceFreq, (UINT a, UINT b), (a, b))
+    DS2_FWD(HRESULT, GetStreamSourceFreq, (UINT a, UINT* b), (a, b))
+    DS2_FWD(HRESULT, SetIndices, (IDirect3DIndexBuffer9* a), (a))
+    DS2_FWD(HRESULT, GetIndices, (IDirect3DIndexBuffer9** a), (a))
+    DS2_FWD(HRESULT, CreatePixelShader, (CONST DWORD* a, IDirect3DPixelShader9** b), (a, b))
+    DS2_FWD(HRESULT, SetPixelShader, (IDirect3DPixelShader9* a), (a))
+    DS2_FWD(HRESULT, GetPixelShader, (IDirect3DPixelShader9** a), (a))
+    DS2_FWD(HRESULT, SetPixelShaderConstantF, (UINT a, CONST float* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetPixelShaderConstantF, (UINT a, float* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, SetPixelShaderConstantI, (UINT a, CONST int* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetPixelShaderConstantI, (UINT a, int* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, SetPixelShaderConstantB, (UINT a, CONST BOOL* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, GetPixelShaderConstantB, (UINT a, BOOL* b, UINT c), (a, b, c))
+    DS2_FWD(HRESULT, DrawRectPatch, (UINT a, CONST float* b, CONST D3DRECTPATCH_INFO* c), (a, b, c))
+    DS2_FWD(HRESULT, DrawTriPatch, (UINT a, CONST float* b, CONST D3DTRIPATCH_INFO* c), (a, b, c))
+    DS2_FWD(HRESULT, DeletePatch, (UINT a), (a))
+    DS2_FWD(HRESULT, CreateQuery, (D3DQUERYTYPE a, IDirect3DQuery9** b), (a, b))
+    // IDirect3DDevice9Ex
+    DS2_FWD(HRESULT, SetConvolutionMonoKernel, (UINT a, UINT b, float* c, float* d), (a, b, c, d))
+    DS2_FWD(HRESULT, ComposeRects, DS2_P((IDirect3DSurface9* a, IDirect3DSurface9* b, IDirect3DVertexBuffer9* c, UINT d, IDirect3DVertexBuffer9* e, D3DCOMPOSERECTSOP f, int g, int h)),
+            (a, b, c, d, e, f, g, h))
+    DS2_FWD(HRESULT, PresentEx, (CONST RECT* a, CONST RECT* b, HWND c, CONST RGNDATA* d, DWORD e), (a, b, c, d, e))
+    DS2_FWD(HRESULT, GetGPUThreadPriority, (INT* a), (a))
+    DS2_FWD(HRESULT, SetGPUThreadPriority, (INT a), (a))
+    DS2_FWD(HRESULT, WaitForVBlank, (UINT a), (a))
+    DS2_FWD(HRESULT, CheckResourceResidency, (IDirect3DResource9** a, UINT32 b), (a, b))
+    DS2_FWD(HRESULT, SetMaximumFrameLatency, (UINT a), (a))
+    DS2_FWD(HRESULT, GetMaximumFrameLatency, (UINT* a), (a))
+    DS2_FWD(HRESULT, CheckDeviceState, (HWND a), (a))
+    DS2_FWD(HRESULT, CreateRenderTargetEx, DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h, DWORD i)),
+            (a, b, c, d, e, f, g, h, i))
+    DS2_FWD(HRESULT, CreateOffscreenPlainSurfaceEx, (UINT a, UINT b, D3DFORMAT c, D3DPOOL d, IDirect3DSurface9** e, HANDLE* f, DWORD g), (a, b, c, d, e, f, g))
+    DS2_FWD(HRESULT, CreateDepthStencilSurfaceEx,
+            DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h, DWORD i)), (a, b, c, d, e, f, g, h, i))
+    DS2_FWD(HRESULT, ResetEx, (D3DPRESENT_PARAMETERS* a, D3DDISPLAYMODEEX* b), (a, b))
+    DS2_FWD(HRESULT, GetDisplayModeEx, (UINT a, D3DDISPLAYMODEEX* b, D3DDISPLAYROTATION* c), (a, b, c))
+#undef DS2_FWD
+
+private:
+    IDirect3DDevice9Ex* m_dev;
+    LONG m_ref = 1;
+};
+
+}  // namespace ds2::d3dhub::flip

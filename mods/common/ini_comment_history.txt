@@ -967,3 +967,175 @@
 ; the old default, smaa, gets msaa4+smaa once at the first start of 1.3; if you prefer smaa, set it again, it stays.) A sample count your graphics card
 ; does not support is lowered to the best it has, and if none works the plugin falls back to SMAA (the log says which).
 ; RevalidateHooks=0 disables MSAA (SMAA is used instead).
+
+; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and
+; needed for HudText); layer = drawn at the layout size and then enlarged as one picture (the look before 1.4.3).
+
+; Crisp interface text (HudRender=native, HudScale above 1). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; The font files for HudText=ttf and HudText=ofl. A name without a drive is from this folder.
+
+; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and
+; needed for HudText, experimental); layer = drawn at the layout size and then enlarged as one picture.
+
+; Crisp interface text (only with HudRender=native and HudScale above 1). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+
+; Broken World runs these same plugin files (its ASI loader loads them from the main game's scripts folder, "Broken World\version.ini").
+; 1 = on in both games; 0 = off in both (the same as deleting its .asi); ds2 = on in Dungeon Siege II only;
+; bw = on in Broken World only. Example: DS2Graphics=ds2 keeps the graphics plugin out of Broken World.
+; Players in an online game all need DS2Multiplayer.
+; there the game's renderer rebuild after a size change leaves one flat colour (black in the menus, the fog colour in the
+; world) until the game is restarted, so the window gets no sizing border and no maximize button and keeps the size set by
+; Resolution. on = always resizable, off = never resizable.
+
+; Wine / Proton (Linux, Steam Deck): the game rebuilds its renderer from inside the window's own size change, and there its texture
+; restore then does nothing (a flat colour, black in the menus, until the game is restarted). 1 = the rebuild is run from the message
+; loop instead (a resized or maximized window keeps rendering). Only has an effect under Wine / Proton. 0 = the game's behaviour.
+
+; the window keeps the size set by Resolution).
+
+; there the game's renderer rebuild after a size change leaves one flat colour (black in the menus, the fog colour in the
+; world) until the game is restarted, so the window gets no sizing border and no maximize button and keeps the size set by
+; Resolution. on = always resizable, off = never resizable.
+
+; Broken World runs these same plugin files (its ASI loader loads them from the main game's scripts folder, "Broken World\version.ini").
+; 1 = on in both games; 0 = off in both (the same as deleting its .asi); ds2 = on in Dungeon Siege II only;
+; bw = on in Broken World only. Example: DS2Graphics=ds2 keeps the graphics plugin out of Broken World.
+; Players in an online game all need DS2Multiplayer.
+
+; In a window (Mode=window) the menus (main menu, options, set-up screens, lobbies) are laid out by the game for a fixed 4:3 block (800x600, Broken World
+; 1024x768) at the top-left of the window, so in a window of another size or shape they sit off-centre and the hero preview is
+; distorted. EXPERIMENTAL: scale = the menus are drawn at their own shape, scaled and centred in the window with the mouse mapped to
+; match (the window can be resized freely in the menus); the world is not affected. game = the game's own handling (the default).
+
+; Only for a localised game that draws its text with TrueType (Polish, Russian with LANGUAGE.DLL, Czech, Hungarian, Asian): the game frees the
+; rendered picture of a string the moment any text widget lets go of it, so with dozens of item labels on the screen (they swap strings every
+; frame) it re-renders thousands of strings a second, and the frame rate falls while they are shown. 1 = a string nobody holds is kept for
+; TextCacheKeepSeconds (1-600) and used again if it is drawn again; 0 = the game's own behaviour. English and the Western languages are not affected.
+
+; The same games measure every label's text each frame through a device context (16 microseconds each, a fifth of the frame with a hundred
+; labels on the screen). 1 = the result is remembered per font and text.
+
+; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and
+; needed for HudText, experimental); layer = drawn at the layout size and then enlarged as one picture.
+
+; Crisp interface text (only with HudRender=native and HudScale above 1). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; Experimental. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and
+; adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother. 1 = the game
+; draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown
+; directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab,
+; HudScale, wide menus). Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with
+; the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so). Keep MaxFps=refresh:
+; without a limit the flip queue makes the game wait inside Present about two frames per refresh. Direct3D 9Ex has no managed textures
+; and no multisampled back buffer: the plugin replaces the first (a second, video-memory copy of every texture) and the anti-aliasing of
+; DS2Graphics is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Experimental. The game creates a new Direct3D device at every menu <-> world change. If something outside the game (a Steam or
+; capture overlay) keeps each old device alive, they pile up (about 15 driver threads and a lot of memory each, see the thread count
+; in the log lines "d3dhub: device created") until the game runs out of memory. 1 = keep one device for the whole session: the game's
+; request for a new one is answered by resetting the same device (the same call a window resize or alt-tab makes), so nothing is left
+; behind; if the reset is refused the game's own new device is used. 0 = the game's behaviour. Mode=fullscreen always uses 1.
+
+; Experimental. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and
+; adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother. 1 = the game
+; draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown
+; directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab,
+; HudScale, wide menus). Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with
+; the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so). It works with MaxFps=refresh
+; and with MaxFps=0 (the game then runs as fast as in exclusive fullscreen; the screen shows at most one frame per refresh and frames in between are
+; dropped, without tearing). Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
+; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics
+; is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Broken World: Kerth of the F & K Society (Dryad Outpost) sells the items of the "crossover codes" (from Throne of Agony on the PSP) without a code.
+; 0 = off (the game's own rule: a code is needed), 1 = Gladiator's Cuffs and Mantle of the Frost Maiden, 2 = all ten items. They appear
+; in his shop the first time you trade with him, once per game (the game's own unlock flags), at his ticket-store price. Multiplayer: the host decides.
+
+; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = headings and labels from the original Ringbearer TrueType font
+; (scripts\fonts\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own
+; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.
+
+; On by default since 1.4.3. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and
+; adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother. 1 = the game
+; draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown
+; directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab,
+; HudScale, wide menus). Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with
+; another program's d3d9.dll in the game folder (dgVoodoo, ReShade and the like), the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so). It works with MaxFps=refresh
+; and with MaxFps=0 (the game then runs as fast as in exclusive fullscreen; the screen shows at most one frame per refresh and frames in between are
+; dropped, without tearing). Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
+; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics
+; is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Profile: a profiler for a report like "the game gets slower after hours". 1 = the plugin samples where the frame time goes (the game's main
+; thread is looked at about 100 times a second), counts Direct3D calls, and every minute writes memory by type and module into ONE file next to the
+; log, "DS2Revival.profile.csv" (Broken World: "DS2Revival.bw.profile.csv"; it holds no personal data besides the log's own). Play for hours, then
+; send that file. It costs a few percent of the frame rate (less with ProfileAllocs=0); leave it 0 unless asked. ProfileAllocs: also follow the
+; game's memory allocations by call site (the biggest part of the cost; 1 = yes). ProfileMaxMB: the file stops growing at this size (1-200).
+
+; SessionLog: once a minute the log gets one plain line about how the game is doing: frames, mean and 1% low frame rate, the worst frame,
+; free address space and its largest free block, private memory, GDI objects, threads and the text cache. A report of "it gets slower
+; after hours" then arrives with the numbers. It costs one counter per frame and nothing else; the line is the only thing written, in this
+; log. 1 = on, 0 = off. SessionLogSeconds = how often (10-3600).
+
+; The game finds a rendered string by scanning its whole list of them, so every draw gets slower as the list grows (a long session of a localised game:
+; 1.7 microseconds per lookup at 300 strings, 10-14 at 1100). 1 = a hash index finds the string at once (the game's own list is not changed).
+
+; The game never shrinks that list by itself (strings drawn by code that does not release them stay for the whole session, and so do their textures). With
+; TextListLimit above 0, a font whose list holds more strings than that frees the ones not drawn for TextListIdleSeconds (the game renders them again if they are drawn
+; later). 0 = never free.

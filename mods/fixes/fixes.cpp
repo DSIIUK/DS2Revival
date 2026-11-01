@@ -7,6 +7,8 @@
 UINT GameTextCodepage();   // text.cpp: the code page the game converts its narrow text with
 #include <cwchar>
 
+void InstallSteadyDeviceCursor(bool (*mouseLookActive)());   // firstframe.cpp
+
 namespace {
 
 // --- System-wide keyboard lag ----------------------------------------------------------------
@@ -193,6 +195,8 @@ int WINAPI SteadyShowCursor(BOOL show) {
     return g_ShowCursor(show);
 }
 
+bool MouseLookActive() { return g_mouseLook; }
+
 void InstallSteadyMouseLook() {
     DWORD at = ds2::FindUnique(kRecentrePattern);
     if (!at) {
@@ -215,6 +219,7 @@ void InstallSteadyMouseLook() {
     g_recentreSlot = slot;
     DWORD target = reinterpret_cast<DWORD>(&g_recentreTarget);
     ds2::PatchBytes(operand, &slot, &target, 4, "input: camera drag without a cursor warp every frame");
+    InstallSteadyDeviceCursor(MouseLookActive);
 }
 
 // --- Gas Powered Games sign-up screen --------------------------------------------------------
@@ -639,11 +644,23 @@ struct SaveBlock {
     bool blocked = false;
     DWORD err = 0;
     wchar_t dir[MAX_PATH] = {};
+    wchar_t docs[MAX_PATH] = {};
+    bool bw = false;
     LONG shown = 0;
 } g_block;
 
+DWORD ProbeSaveFolder(const wchar_t* docs, bool brokenWorld, wchar_t* failed, const wchar_t** step);   // below
+
 void ShowBlockedMessage() {
     if (!g_block.blocked || InterlockedExchange(&g_block.shown, 1)) return;
+    {   // look once more: a refusal at start-up (a security program still scanning, a cloud folder still syncing) is often gone seconds later
+        wchar_t failed[MAX_PATH];
+        const wchar_t* step;
+        if (g_block.docs[0] && ProbeSaveFolder(g_block.docs, g_block.bw, failed, &step) == 0) {
+            ds2::log().Write("saves: the folder %s is writable now (it was refused at start-up with error %lu); no message shown", U8(g_block.dir).c_str(), g_block.err);
+            return;
+        }
+    }
     wchar_t text[1800];
     swprintf_s(text,
                L"Dungeon Siege II cannot write to its save folder:\n\n%ls\n\nWindows answered %ls (error %lu). The usual cause is "
@@ -674,34 +691,44 @@ DWORD WINAPI ShowBlockedLater(LPVOID) {
     return 0;
 }
 
+// The test: make My Games and the game's folder under My Documents and write a small file there. Returns 0 or the Windows error of the
+// first step that failed; *step says which step ("create ..." / "write ...") and `failed` is the path of that step.
+DWORD ProbeSaveFolder(const wchar_t* docs, bool brokenWorld, wchar_t* failed, const wchar_t** step) {
+    auto make = [](const wchar_t* path) -> DWORD {
+        return CreateDirectoryW(path, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS ? 0 : GetLastError();
+    };
+    swprintf_s(failed, MAX_PATH, L"%ls\\My Games", docs);
+    *step = L"create the folder";
+    DWORD err = make(failed);   // keep the first refusal: the next level would only say "path not found"
+    if (err) return err;
+    swprintf_s(failed, MAX_PATH, L"%ls\\My Games\\%ls", docs, brokenWorld ? L"Dungeon Siege 2 Broken World" : L"Dungeon Siege 2");
+    if ((err = make(failed)) != 0) return err;
+    wchar_t probe[MAX_PATH];
+    swprintf_s(probe, L"%ls\\ds2_write_test_%lu.tmp", failed, GetCurrentProcessId());
+    *step = L"write a test file in the folder";
+    HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    DWORD wrote = 0;
+    err = WriteFile(h, "x", 1, &wrote, nullptr) ? 0 : GetLastError();
+    CloseHandle(h);
+    return err;
+}
+
 void CheckSaveFolder(bool brokenWorld) {
     wchar_t docs[MAX_PATH] = {};
     if (!DocumentsFromRegistry(docs)) return;
     FixDocuments(docs);
-    auto make = [](const wchar_t* path) -> DWORD {
-        return CreateDirectoryW(path, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS ? 0 : GetLastError();
-    };
     wchar_t dir[MAX_PATH];
-    swprintf_s(dir, L"%ls\\My Games", docs);
-    DWORD err = make(dir);   // keep the first refusal: the next level would only say "path not found"
-    swprintf_s(dir, L"%ls\\My Games\\%ls", docs, brokenWorld ? L"Dungeon Siege 2 Broken World" : L"Dungeon Siege 2");
-    if (!err) err = make(dir);
-    if (!err) {
-        wchar_t probe[MAX_PATH];
-        swprintf_s(probe, L"%ls\\ds2_write_test_%lu.tmp", dir, GetCurrentProcessId());
-        HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (h == INVALID_HANDLE_VALUE) err = GetLastError();
-        else {
-            DWORD wrote = 0;
-            if (!WriteFile(h, "x", 1, &wrote, nullptr)) err = GetLastError();
-            CloseHandle(h);
-        }
-    }
+    const wchar_t* step = L"";
+    const DWORD err = ProbeSaveFolder(docs, brokenWorld, dir, &step);
     if (!err) {
         ds2::log().Detail("saves: %s is writable", U8(dir).c_str());
         return;
     }
-    ds2::log().Write("saves: cannot write to %s (error %lu)", U8(dir).c_str(), err);
+    // (earlier versions printed the game's folder here even when the step that failed was the My Games level above it)
+    ds2::log().Write("saves: cannot write to %s (error %lu, failed step: %ls)", U8(dir).c_str(), err, step);
+    lstrcpynW(g_block.docs, docs, MAX_PATH);
+    g_block.bw = brokenWorld;
     g_block.err = err;
     lstrcpynW(g_block.dir, dir, MAX_PATH);
     g_block.blocked = true;
@@ -1396,6 +1423,8 @@ void InstallLevelUpRevive() {
 
 void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
 void InstallHideFirstWorldFrame();               // firstframe.cpp
+void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
+void InstallSessionLog(const ds2::Ini& ini, ds2::Exe exe);               // sessionlog.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1404,6 +1433,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (!ds2::StartPlugin(self, "DS2Fixes", plugin)) return TRUE;
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
+    InstallTtfCache(ini, plugin.exe);
     InstallTextCodepage(ini);   // first: the saves code below asks which code page the game really uses
     if (ini.Bool("Fixes", "NoGlobalKeyboardHook", true))
         g_SetWindowsHookExA = static_cast<SetWindowsHookExA_t>(ds2::HookImport(
@@ -1426,7 +1456,11 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "LevelUpRevive", true)) InstallLevelUpRevive();
     if (ini.Bool("Fixes", "SkipSignUpForm", true)) SkipSignUpForm(plugin.exe == ds2::Exe::BrokenWorld);
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
+    InstallSessionLog(ini, plugin.exe);
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
 }
+
+// For the profiler (profiler.cpp): how many Gos have their animation data released right now (main thread).
+unsigned DormantReleasedGos() { return static_cast<unsigned>(g_byHandle.size()); }

@@ -17,7 +17,7 @@ package's README.txt. The same package as mods/build.py + the packaging script o
 Needs python3, clang and lld 19 or newer (the MSVC STL rejects older Clang): clang-cl or clang, and lld-link,
 on PATH or in /usr/lib/llvm-<n>/bin.
 """
-import glob, hashlib, io, os, shutil, struct, subprocess, sys, tarfile, time, urllib.request, zipfile
+import glob, hashlib, io, os, re, shutil, struct, subprocess, sys, tarfile, time, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XWIN_VERSION = '0.10.0'
@@ -32,7 +32,7 @@ LOADER_DLL_SHA256 = 'd5a059aa467a7a7127c8f6169f79fa63ff0f55986ee9eb2fd9a281bebf2
 MIN_CLANG = 19
 # project -> plugins (build/mods/<name>.asi), mods/build.py selection, packaging script (tools/), zip in dist/
 PROJECTS = {
-    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2Revival'],
+    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader'],
                 select=['--release'], package='package.py', zip='DS2Revival.zip', versioned=False),
     'se2': dict(plugins=['DS2Toolkit', 'BWCompat'], select=['--only', 'DS2Toolkit,BWCompat'],
                 package='package_toolkit.py', zip='SE2-Revival.zip', versioned=True),
@@ -166,6 +166,15 @@ def check_plugins(plugins):
         shown = ' '.join(exports) if len(exports) <= 8 else '%d (%s ... %s)' % (len(exports), exports[0], exports[-1])
         print('%s.asi: %d bytes, imports %s, exports %s' % (name, os.path.getsize(path), ' '.join(imports),
                                                            shown or '-'))
+        raw = open(path, 'rb').read()
+        stamp = struct.unpack_from('<I', raw, struct.unpack_from('<I', raw, 0x3C)[0] + 8)[0]
+        if 'VS_VERSION_INFO'.encode('utf-16-le') not in raw:   # the version resource of mods/versionres.py
+            sys.exit('%s: no version resource' % path)
+        if not 1262304000 <= stamp <= time.time() + 86400:   # 2010 .. tomorrow: a real build date, not a hash
+            sys.exit('%s: PE timestamp %#x is not a plausible build date' % (path, stamp))
+        ref = os.environ.get('GITHUB_REF_NAME', '')
+        if re.fullmatch(r'v\d+(\.\d+)+', ref) and ref[1:].encode('utf-16-le') not in raw:   # a tag build carries its version
+            sys.exit('%s: version resource does not carry the tag %s' % (path, ref))
         if machine != 0x14C or not dll:
             sys.exit('%s: not an x86 DLL (machine %#x)' % (path, machine))
         if bad:
