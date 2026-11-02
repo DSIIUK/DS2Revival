@@ -5,12 +5,44 @@ replace files. No installer, no Python. Your settings are kept: they live in `DS
 create on the first start. The zip does not contain it, so an update never overwrites it. New settings are added to it with their
 comments, and the explanatory comments of an older file are brought up to date once (your values and your own comments stay).
 Don't own Broken World? Delete the `Broken World` folder from the zip.
-Broken World owners: put the expansion in the `Broken World` folder as before; only `DS2Revival.asi` is needed in
-`Broken World\scripts`.
+Broken World owners: put the expansion in the `Broken World` folder as before; `Broken World\version.ini` makes the
+loader there use the main `scripts` folder's plugins (the old `Broken World\scripts\DS2Revival.asi` is no longer needed and is
+renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: more frames per second, and SSAO together with anti-aliasing.**
+**{tag}: the long-session fix for translated games, crisp interface text, a smoother borderless window, and the fixes of 1.4.3 that was never released.**
+What changed since 1.4.2:
+
+- **Polish, Russian, Czech and other translated games: no more slowdown while you play** (`[Fixes] TextIndex=1`, `TextListLimit=400`, both on by default). Thanks to Bati, who found
+  the slowdown and helped to pin it down. These games draw their text with the game's own TrueType path, which keeps a list of every string it has drawn and searches it from
+  the start for each new one; the list only grows. In our Polish Broken World test (a conversation replayed again and again) the frame rate fell from 236 to 73 as the list
+  grew to 10,000 strings; with the fix the list stays at a few hundred strings and the frame time stays flat (measured on a 3440x1440 AMD PC and on an NVIDIA RTX 4070 PC).
+  Four 62-minute Polish Broken World sessions with real kills and loot (left on the ground or picked up) showed no frame-rate decline that depends on loot. We have not shown that
+  this explains every slowdown a player has seen: if your game still gets slower over hours, send `scripts\logs\DS2Revival.log` (it now has a line a minute, see below).
+  Also in this group: item labels are no longer redrawn over and over (`TextCacheKeep`, `TextMeasureCache`).
+- **Crisp interface text when the interface is scaled up** (`HudScale` above 1): headings and labels from the original Ringbearer TrueType font at your screen's full resolution, body text with a sharper upscale; the interface is drawn straight onto the screen (`[Display] HudText=ttf`, `HudRender=native`). The power bar's orbs are laid out again after the world loads. Fonts in `scripts\fonts`: Ringbearer by Pete Klassen (free, with its complete original archive), Cinzel by Natanael Gama (SIL Open Font License). Games that draw their text with TrueType themselves (Polish and the like) keep the game's text, enlarged as before.
+- **Smoother borderless and window mode on Windows** (`[Display] FlipModel=1`): the game draws with Direct3D 9Ex and the flip presentation model, so Windows can show a monitor-sized window directly like exclusive fullscreen. It is not used under DXVK, Wine / Proton, with a `d3d9.dll` from another program in the game folder, with the RTX Remix profile or in `Mode=fullscreen` / `Mode=off`; the log says why. One Direct3D device is kept for the whole session with it (`ReuseDevice`). If Windows refuses the flip device the plugin turns the flip model off for the session and the game's normal device is used (the log says so).
+- `Mode=fullscreen`: the pointer no longer runs to a corner, 32-bit colour is requested (no 16-bit modes on current drivers), `MaxFps=0` turns vsync off, leaving to the menu no longer fails with a lost device, and a reset that keeps failing gives up after 10 seconds.
+- Shift, Ctrl or Alt no longer stay "held" in the game after Alt+Tab (the camera wheel stopped working with one stuck).
+- Broken World: the speed fix works without a Steam `DungeonSiege2.exe` next to it (it is rebuilt from the Broken World exe's own copies; the log says where the bytes came from); the crossover master code (`CrossKey`) is kept on Steam, so the codes from dsii.uk/crossover work; new `[BrokenWorld] CrossoverShop` (0 = off, the default; 1 = the two armors, 2 = all ten) offers the crossover-code items at Kerth without a code, host only.
+- The news banner shows only on the menu.
+- Window mode: no "resolution higher than your desktop" box in `Mode=window` / `Mode=off`; under Linux / Proton resizing and maximizing keep the picture, the menu keeps its shape, and the minimap filter works.
+- **A line a minute in the log** (`[Logging] SessionLog=1`): frames per second, the slowest frames, memory, threads and the text list. A report of "it gets slower after hours" then arrives with numbers. An opt-in profiler (`[Fixes] Profile=1`, off by default) is for bug reports when we ask for it.
+- Fewer antivirus false positives: every plugin has a version resource, `Firewall setup.cmd` and `firewall-setup.ps1` are no longer in the zip (Windows asks to allow the game when you first host), and Broken World loads the plugins through `Broken World\version.ini`: the old `DS2Revival.asi` there is renamed to `.old` when the game starts through the Steam exe.
+- On the website (not in the zip): a page for every item and every creature (`/items`, `/bestiary`) with where it drops, `/ini` (edit your settings file in the browser), `/crossover` (codes for Broken World's crossover items) and `/decomp` (how far the decompilation is).
+
+**Default changes in 1.5.0.** These settings are on by default now. A `DS2Revival.ini` from 1.4.2 or earlier gets them once at the first start; a value you set yourself is kept.
+- Crisp text: `[Display] HudText=ttf` and `HudRender=native`. To turn it off: `HudText=game` (the game's own text) and `HudRender=layer` (the interface as in 1.4.2).
+- Flip model: `[Display] FlipModel=1`. To turn it off: `FlipModel=0`.
+- Translated games: `[Fixes] TextIndex=1` and `TextListLimit=400` (strings not drawn for 120 seconds are freed and drawn again when needed). To turn it off: `TextIndex=0` and `TextListLimit=0`.
+- `[Logging] SessionLog=1` writes the one line a minute.
+
+**Known limits.** The flip model and the freed-string list were tested on Windows with Direct3D 9, in English and in a Polish test setup, on the Steam game and Broken World; they are new in a release. If something looks wrong, the three switches above bring back the 1.4.2 behaviour, and `DS2Revival.log` helps us. Tooltips with the pointer over an item and item names lying on the ground were not part of the text tests.
+
+**Credits.** Bati: the Polish and translated-text slowdown. Finoderi: testing and detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen). ThirteenAG (Ultimate ASI Loader), the SMAA authors, Pete Klassen (Ringbearer), Natanael Gama (Cinzel), SiegeTheDay and the Dungeon Siege modding community whose mods showed how some problems were fixed. The full list of third-party parts is `THIRD-PARTY-NOTICES.txt` in the zip.
+
+**1.4.2: more frames per second, and SSAO together with anti-aliasing.**
 - **6-15% more frames per second** (measured on an NVIDIA PC with Windows' own Direct3D 9: +6% on Greilyn Beach,
   +11% in the Act 1 town; similar on an AMD PC with DXVK). Three costs in every frame are gone: the game read one setting
   from the Windows registry for every party member in every frame (now kept for a second, `[Fixes] ConfigReadCache=1`); two of our

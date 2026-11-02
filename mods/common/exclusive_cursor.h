@@ -105,6 +105,21 @@ inline State ApplySite(const Site& s, DWORD showCursorSlot) {
 
 }  // namespace detail
 
+// The game also treats exclusive fullscreen as "mouse fixed": every frame it reads the distance from the window centre and recentres the
+// real pointer (the helper before the SetCursorPos at Steam 0x5efc84, Broken World 0x614b5a), then moves the real pointer to its own with
+// IDirect3DDevice9::SetCursorPosition. On current Windows the next read sees that move as more distance, so the pointer runs to a corner of
+// the screen (cursor log, Mode=fullscreen, both with and without SteadyCameraDrag). Skipping the "fullscreen" half of the test (Steam 0x5efbcb,
+// Broken World 0x614aa1) makes the pointer move as it does in a window; the camera drag has its own flag, tested after this jump.
+inline bool ApplyFreePointer() {
+    DWORD at = ds2::FindUnique("8A 40 60 88 45 FE 0F B6 45 FE 85 C0 74 1C 8B 45 F0 8B 40 3C 83 E0 01");
+    if (!at) {
+        ds2::log().Write("SKIP exclusive cursor: mouse-fixed test not found");
+        return false;
+    }
+    const BYTE expect[2] = {0x74, 0x1C}, patch[2] = {0xEB, 0x1C};
+    return ds2::PatchBytes(at + 12, expect, patch, 2, "exclusive cursor: free pointer in fullscreen");
+}
+
 // Skips the two ShowCursor sites. Returns how many are now in the "skipped" state (0-2); logs every step.
 inline int Apply() {
     DWORD slot = ds2::ImportSlot("USER32.dll", "ShowCursor");

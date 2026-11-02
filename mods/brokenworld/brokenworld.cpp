@@ -6,12 +6,17 @@
 // which we hand to it as the (virtual) DS2 install directory - no registry script needed.
 // The Steam exe starts it automatically when that folder exists ([BrokenWorld] Launch=auto; hold Shift
 // while starting, or set Launch=off, for the original game).
+#include "../common/patch.h"
+#include <winternl.h>   // NTSTATUS for bcrypt.h
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include "../common/exclusive_cursor.h"
 #include "../common/plugin.h"
 #include "../common/vreg.h"
 #include <intrin.h>
 #include "cpuid_sites.h"
 #include "bind_tables.h"
+#include "kerth_shop.h"
 
 namespace {
 
@@ -272,14 +277,81 @@ using LaunchGetCommandLineA_t = LPSTR(WINAPI*)();
 LaunchGetCommandLineA_t g_launchGetCommandLineA;
 char g_bwExe[MAX_PATH];
 
-// One plugin set for both games: when Broken World\scripts holds DS2Revival.asi (it loads the main scripts folder's plugins into
-// Broken World), full copies of the plugins from an older install there would run instead of the main folder's (an older version
-// next to newer ones). The Steam game renames them to .asi.old just before it starts Broken World, when nothing of Broken World is
-// loaded yet (a direct start of the Broken World exe only logs them, see mods/revival_loader). The old .ini and .log files stay.
+// One plugin set for both games: Broken World's ASI loader loads the main game's plugins ("Broken World\version.ini",
+// LoadExtraPlugins=..\scripts\DS2....asi, see mods/common/bw_version.ini). Full copies of the plugins from an older install in
+// Broken World\scripts would load a second time or run instead of the main folder's (an older version next to newer ones). The
+// Steam game renames them to .asi.old just before it starts Broken World, when nothing of Broken World is loaded yet (a direct start
+// of the Broken World exe leaves them: a plugin that finds another module of its name loaded stays off, mods/common/plugin.h).
+// The old .ini and .log files stay.
+bool BwUsesMainPlugins(const char* bwDir) {
+    char ini[MAX_PATH], list[2048];
+    sprintf_s(ini, "%s\\version.ini", bwDir);
+    if (!ds2::FileExists(ini)) return false;
+    GetPrivateProfileStringA("GlobalSets", "LoadExtraPlugins", "", list, sizeof(list), ini);
+    _strlwr_s(list);
+    return std::strstr(list, "..\\scripts\\ds2") != nullptr;
+}
+
+// SHA-256 of a file (Windows CNG) as lower-case hex in `out` (65 bytes); false when the file cannot be read.
+bool FileSha256(const char* path, char* out) {
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+              BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
+    static BYTE buf[65536];
+    for (DWORD n = 0; ok && ReadFile(f, buf, sizeof(buf), &n, nullptr) && n;) ok = BCryptHashData(hash, buf, n, 0) == 0;
+    BYTE sum[32];
+    ok = ok && BCryptFinishHash(hash, sum, sizeof(sum), 0) == 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    CloseHandle(f);
+    if (!ok) return false;
+    for (int i = 0; i < 32; ++i) sprintf_s(out + i * 2, 3, "%02x", sum[i]);
+    return true;
+}
+
+// Versions 1.2.0 to 1.4.2 put a small plugin, Broken World\scripts\DS2Revival.asi, into the Broken World folder; it loaded the main
+// game's plugins. Since 1.5.0 the loader's version.ini does that, and the file is dead weight (a second loader that finds everything
+// loaded already). It is our own file, renamed only when it is byte-identical to a released one (SHA-256 below; the name alone proves
+// nothing about a file). Windows locks a loaded DLL, so this runs in the Steam game's process before Broken World starts. It is
+// renamed (DS2Revival.asi.old), never deleted; when that fails, leaving it does no harm.
+void RetireOldBrokenWorldLoader(const char* bwDir) {
+    static const char* const kReleased[] = {
+        "7f1440b8e61aeb30ab1e167fc2defeea45d6338fdf40901190f88b8d5dfb80a1",   // 1.2.0, 1.2.1
+        "1e6986b046b6f49227f21380dfa53d8aeab07df6b8352db652dc9c9d117a3957",   // 1.2.2, 1.3.0
+        "7ecc18c1cc3a600c7b5420bd6d33cc37a9adb3d05db478c50dbb2936727323c0",   // 1.4.0, 1.4.1, 1.4.2
+    };
+    char file[MAX_PATH], to[MAX_PATH], sum[65];
+    sprintf_s(file, "%s\\scripts\\DS2Revival.asi", bwDir);
+    if (!ds2::FileExists(file)) return;
+    if (!FileSha256(file, sum)) {
+        ds2::log().Write("Broken World: could not read %s to check it - left alone", file);
+        return;
+    }
+    bool released = false;
+    for (const char* h : kReleased) released = released || std::strcmp(sum, h) == 0;
+    if (!released) {
+        ds2::log().Write("Broken World: %s is not a file released by DS2Revival (SHA-256 %s) - left alone", file, sum);
+        return;
+    }
+    sprintf_s(to, "%s.old", file);
+    if (MoveFileExA(file, to, MOVEFILE_REPLACE_EXISTING))
+        ds2::log().Write("Broken World: the old loader plugin %s is not needed any more (version.ini loads the main game's plugins): renamed to DS2Revival.asi.old", file);
+    else
+        ds2::log().Write("Broken World: could not rename the old loader plugin %s (error %lu): it does no harm; delete it when the game is closed", file, GetLastError());
+}
+
 void RetireOldBrokenWorldCopies(const char* bwDir) {
-    char loader[MAX_PATH], main[MAX_PATH];
-    sprintf_s(loader, "%s\\scripts\\DS2Revival.asi", bwDir);
-    if (!ds2::FileExists(loader)) return;
+    char main[MAX_PATH];
+    const bool listed = BwUsesMainPlugins(bwDir);
+    if (!listed) {
+        char loader[MAX_PATH];   // the old loader alone (an extraction without version.ini) still loads the main plugins: keep it
+        sprintf_s(loader, "%s\\scripts\\DS2Revival.asi", bwDir);
+        if (!ds2::FileExists(loader)) return;
+    }
+    if (listed) RetireOldBrokenWorldLoader(bwDir);   // only when version.ini does its job, else Broken World would lose its plugins
     ds2::ExeDir(main, sizeof(main));
     static const char* const kNames[] = {"DS2Multiplayer", "DS2Widescreen", "DS2Graphics", "DS2Fixes", "DS2BrokenWorld", "DS2ModLoader", "DS2Controller"};
     static const char* const kFolders[] = {"", "\\scripts", "\\plugins", "\\update"};
@@ -509,8 +581,43 @@ void RestoreMouse(const ds2::Ini& ini) {
 // game Broken World runs from, see g_ds2Dir); we ship no Steam code bytes. Each slot is written only when it currently
 // holds its resolver stub or the expected target; otherwise it is skipped and logged (a different crack/version).
 
-// Build the clean copy of a devirtualised function in RWX memory from the player's Steam exe; 0 on any mismatch.
-void* BuildDevirt(const ds2bind::Devirt& d) {
+// The same function is compiled many times over in the engine (all 51 places the Steam exe has it), and the crack
+// virtualised only some: the rest of the running exe's own .text still holds it whole. Find those copies by the
+// shape  <prefix at the entry> + 30 bytes + <tail at the continuation>  (prefix and tail read from the live
+// entry stub, so nothing is embedded here) and take the 30 bytes only when at least two copies agree and none
+// disagrees. Builds the clean function in RWX memory; 0 when the live image does not show it.
+void* BuildDevirtFromImage(const ds2bind::Devirt& d, int* copies) {
+    auto base = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);                    // .text
+    const BYTE* text = base + sec->VirtualAddress;
+    DWORD tlen = sec->Misc.VirtualSize;
+    const BYTE* cont = reinterpret_cast<const BYTE*>(d.cont);
+    const BYTE* prefix = reinterpret_cast<const BYTE*>(d.entry);
+    const BYTE* mid = nullptr;
+    int n = 0;
+    for (DWORD i = d.stolenLen + d.prefixLen; i + d.tailLen <= tlen; ++i) {
+        if (text[i] != cont[0] || std::memcmp(text + i, cont, d.tailLen) != 0) continue;
+        if (std::memcmp(text + i - d.stolenLen - d.prefixLen, prefix, d.prefixLen) != 0) continue;
+        const BYTE* m = text + i - d.stolenLen;
+        if (!mid) mid = m;
+        else if (std::memcmp(mid, m, d.stolenLen) != 0) return nullptr;   // copies disagree: not the shape we think
+        ++n;
+    }
+    *copies = n;
+    if (n < 2) return nullptr;
+    DWORD total = d.prefixLen + d.stolenLen + d.tailLen;
+    BYTE* fn = static_cast<BYTE*>(VirtualAlloc(nullptr, total, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!fn) return nullptr;
+    std::memcpy(fn, prefix, d.prefixLen);
+    std::memcpy(fn + d.prefixLen, mid, d.stolenLen);
+    std::memcpy(fn + d.prefixLen + d.stolenLen, cont, d.tailLen);
+    return fn;
+}
+
+// Fallback: the same bytes from the player's Steam exe; 0 on any mismatch.
+void* BuildDevirtFromSteam(const ds2bind::Devirt& d) {
+    if (!g_ds2Dir[0]) return nullptr;
     char path[MAX_PATH];
     sprintf_s(path, "%s\\DungeonSiege2.exe", g_ds2Dir);
     HANDLE fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -576,12 +683,14 @@ void BindSlots(const ds2::Ini& ini) {
         if (cur == 0 || cur == c.value) { *reinterpret_cast<DWORD*>(c.slot) = c.value; ++consts; }
         else ++cskip;
     }
-    int devirt = 0, devirtSkip = 0, devirtFail = 0, devirtDone = 0;
+    int devirt = 0, devirtSkip = 0, devirtFail = 0, devirtDone = 0, fromImage = 0, fromSteam = 0, copies = 0;
     for (const ds2bind::Devirt& d : ds2bind::kDevirt) {
         DWORD cur = *reinterpret_cast<DWORD*>(d.slot);
         bool stubOrTarget = cur == d.entry || (cur >= 0x1850000 && cur < 0x1876000);
         if (!stubOrTarget) { ++devirtDone; continue; }    // already a clean copy (e.g. the clean research exe) - leave it
-        void* fn = BuildDevirt(d);
+        void* fn = BuildDevirtFromImage(d, &copies);
+        if (fn) ++fromImage;
+        else if ((fn = BuildDevirtFromSteam(d)) != nullptr) ++fromSteam;
         if (fn) { *reinterpret_cast<DWORD*>(d.slot) = reinterpret_cast<DWORD>(fn); ++devirt; }
         else { *reinterpret_cast<DWORD*>(d.slot) = d.entry; ++devirtSkip; ++devirtFail; }   // original inline VM; FastCpuid covers speed
     }
@@ -589,10 +698,14 @@ void BindSlots(const ds2::Ini& ini) {
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     int devirtTotal = sizeof(ds2bind::kDevirt) / sizeof(ds2bind::kDevirt[0]);
     g_slotsBound = skipped * 4 < bound && devirtFail == 0;   // mostly bound and no hot program left on the VM
+    char how[128] = "";
+    if (fromImage) sprintf_s(how, " (rebuilt from %d intact copies of the function in this exe)", copies);
+    else if (fromSteam) sprintf_s(how, " (rebuilt from the Steam v2.3 exe in %s)", g_ds2Dir);
+    else if (devirtFail) sprintf_s(how, " (not rebuilt: this exe holds no intact copy of the function and no Steam v2.3 DungeonSiege2.exe was found%s - inline VM kept)",
+                                   g_ds2Dir[0] ? " in the base game folder" : "; no base game folder either");
     ds2::log().Write("%s Broken World: bound %d/%d slots, %d/%d consts, devirt %d/%d%s%s (first skip @%08X)",
                      g_slotsBound ? "OK  " : "WARN", bound, bound + skipped, consts, consts + cskip, devirt + devirtDone,
-                     devirtTotal, devirtFail ? " (no Steam v2.3 exe - inline VM kept)" : "",
-                     g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
+                     devirtTotal, how, g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
 }
 
 void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
@@ -601,9 +714,18 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     ini.String("BrokenWorld", "BaseGame", "", base, sizeof(base));
     if (!base[0]) strcpy_s(base, plugin.baseDir);
     ds2::ExeDir(g_bwDir, sizeof(g_bwDir));
-    if (ds2::LooksLikeDs2Folder(base)) {
+    const bool rootLayout = !ds2::LooksLikeDs2Folder(base) && ds2::LooksLikeDs2Folder(g_bwDir);
+    if (rootLayout) {
+        // Broken World's files sit in the Dungeon Siege 2 folder itself (a common layout): that folder is the base game.
+        strcpy_s(g_ds2Dir, g_bwDir);
+        ds2::log().Write("Broken World: installed into the Dungeon Siege 2 folder itself (%s) - no separate Broken World folder", g_ds2Dir);
+    } else if (ds2::LooksLikeDs2Folder(base)) {
         strcpy_s(g_ds2Dir, base);
         ds2::log().Write("Broken World: base game in %s", g_ds2Dir);
+    } else {
+        ds2::log().Write("Broken World: no Dungeon Siege 2 (Resources/Logic.ds2res) in %s or %s - set [BrokenWorld] BaseGame", base, g_bwDir);
+    }
+    if (g_ds2Dir[0] && _stricmp(g_ds2Dir, g_bwDir) != 0) {
         // binkw32.dll / mss32.dll are delay-loaded by name from the exe's system folder; the expansion's
         // copies are identical to the base game's, so let the search find those instead of duplicating.
         char sys[MAX_PATH], own[MAX_PATH];
@@ -613,8 +735,6 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
             SetDllDirectoryA(sys);
             ds2::log().Detail("Broken World: DLL search includes %s", sys);
         }
-    } else {
-        ds2::log().Write("Broken World: no Dungeon Siege 2 (Resources/Logic.ds2res) in %s - set [BrokenWorld] BaseGame", base);
     }
     ds2::vreg::Install(ServeInstallPaths, true, true, "install paths");
     BindSlots(ini);                 // pre-bind every slot + devirtualise the hot VM program (generalises FastCpuid)
@@ -622,6 +742,7 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     AcceptSteamContentCrc(ini);     // wraps the (now pre-bound) content-CRC slot
     FastCpuid(ini);                 // fallback: only patches CPUID when BindSlots was skipped (see g_slotsBound)
     RestoreMouse(ini);
+    kerth::Install(ini.Int("BrokenWorld", "CrossoverShop", 0));
 }
 
 }  // namespace

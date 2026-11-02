@@ -191,3 +191,19 @@ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
 CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
+
+
+------------------------------------------------------------------------------
+scripts\fonts\Ringbearer - the Ringbearer font by Pete Klassen
+------------------------------------------------------------------------------
+Included unchanged with the complete contents of its original archive (readme.html, liesmich.html, file_id.diz and the
+pictures), as its licence requires: "You are allowed to distribute this font free of charge only, and only with the
+complete contents of the original archive file included. You are allowed to use this font for private use only.
+Commercial use and/or modification of this font are not allowed." DS2 Revival is free and non-commercial; the font file is
+not modified (the plugin draws its letters at run time). Ringbearer is based on the "Lord of the Rings" logo,
+(c) 2001-2003 New Line Cinema and Wingnut Films.
+
+------------------------------------------------------------------------------
+scripts\fonts\Cinzel - the Cinzel font by Natanael Gama
+------------------------------------------------------------------------------
+SIL Open Font License 1.1, see scripts\fonts\Cinzel\OFL.txt.

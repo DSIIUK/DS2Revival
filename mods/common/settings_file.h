@@ -169,7 +169,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 3;   // 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 6;   // 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -177,6 +177,8 @@ struct ChangedDefault {
 };
 constexpr ChangedDefault kChangedDefaults[] = {
     {"Graphics", "AntiAliasing", "smaa", "msaa4+smaa", 2, "v1.3"},                        // MSAA 4x + SMAA (1.2.x: SMAA only)
+    {"Display", "HudRender", "layer", "native", 4, "v1.5.0"},                             // crisp interface text needs it (a 1.4.3 test build wrote layer)
+    {"Display", "FlipModel", "0", "1", 5, "v1.5.0"},                                     // the flip presentation model is on by default (1.4.2 wrote 0; an explicit 0 of a newer file stays)
     {"BrokenWorld", "AcceptContentCrcs", "D4EE6791,75112728|D4EE6791", "", 2, "v1.3"},   // the known-editions table has both now
 };
 

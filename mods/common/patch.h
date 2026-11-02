@@ -439,6 +439,25 @@ inline void* Detour(DWORD site, const BYTE* expect, size_t len, void* hook, cons
     return tramp;
 }
 
+// Detour, or - when another plugin already detoured the same function (the site starts with its jmp rel32 instead of `expect`) - hook
+// behind that detour: the jump's target is redirected to `hook` and the old target is returned as the "original". So two plugins can
+// wrap the same game function in either load order (DS2Fixes' string-cache fix and the ds2dev probe both do).
+inline void* DetourOrChain(DWORD site, const BYTE* expect, size_t len, void* hook, const char* what) {
+    BYTE* p = reinterpret_cast<BYTE*>(site);
+    if (std::memcmp(p, expect, len) != 0 && p[0] == 0xE9) {
+        const DWORD target = site + 5 + *reinterpret_cast<LONG*>(p + 1);
+        DWORD old;
+        if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return nullptr;
+        *reinterpret_cast<LONG*>(p + 1) = static_cast<LONG>(reinterpret_cast<DWORD>(hook) - (site + 5));
+        VirtualProtect(p, 5, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), p, 5);
+        if (log().detail()) log().Write("OK   chained %s @%08X (behind the detour to %08X)", what, site, target);
+        else log().Feature(what);
+        return reinterpret_cast<void*>(target);
+    }
+    return Detour(site, expect, len, hook, what);
+}
+
 // Swap a function pointer stored in the image (vtable slot, callback table) after checking its value.
 inline bool PatchPointer(DWORD slot, DWORD expect, const void* replacement, const char* what) {
     DWORD repl = reinterpret_cast<DWORD>(replacement);
@@ -475,6 +494,7 @@ inline void* HookImport(const char* dll, const char* func, void* replacement, co
 class Ini {
 public:
     explicit Ini(const char* path) { lstrcpynA(path_, path, MAX_PATH); }
+    const char* Path() const { return path_; }   // the settings file (relative file names in it are from its folder)
     // legacySection: where the key used to live; a value there is the default for the new place (older files keep working).
     int Int(const char* section, const char* key, int def, const char* legacySection = nullptr) const {
         if (legacySection) def = Int(legacySection, key, def);
