@@ -622,6 +622,37 @@ D3DMATRIX Mul(const D3DMATRIX& a, const D3DMATRIX& b) {
     return r;
 }
 
+// HudRender=native: a window's own viewport inside the interface. The journal's map and the inventory's character View set a viewport
+// on the screen-sized back buffer given in layout pixels (survey, Broken World 3440x1440 at x2: `vp 100,110 500x430`, the map, and
+// `vp 205,132 157x154`, the View's model, both untransformed XYZ draws, fvf 0x142). In the layer those were layer pixels and the
+// composite enlarged them; drawn straight on the back buffer they landed at 1/scale size in the top-left part of their window
+// (1.5.0 report: map and View misplaced in borderless and fullscreen, not with HudScale 1). Such a viewport (inside the layout, not the
+// layout or the screen itself, on the screen-sized target) gets the composite's scaling: true and `scaled` filled.
+// Render target 0 is the screen-sized target (the back buffer or a plugin's stand-in of the same size).
+bool ScreenTarget(IDirect3DDevice9* dev) {
+    IDirect3DSurface9* rt = nullptr;
+    if (FAILED(dev->GetRenderTarget(0, &rt)) || !rt) return false;
+    D3DSURFACE_DESC rd{};
+    const bool screen = SUCCEEDED(rt->GetDesc(&rd)) && static_cast<int>(rd.Width) == g_fullW && static_cast<int>(rd.Height) == g_fullH;
+    rt->Release();
+    return screen;
+}
+
+bool ScaledSubViewport(IDirect3DDevice9* dev, const D3DVIEWPORT9& vp, D3DVIEWPORT9& scaled) {
+    if (!g_inUI || g_nativeRadar || !g_active || g_layerW <= 0 || g_layerH <= 0 || g_fullW <= 0 || g_fullH <= 0) return false;
+    if (!vp.Width || !vp.Height) return false;
+    if ((static_cast<int>(vp.Width) == g_fullW && static_cast<int>(vp.Height) == g_fullH) ||
+        (static_cast<int>(vp.Width) == g_layerW && static_cast<int>(vp.Height) == g_layerH))
+        return false;
+    if (vp.X + vp.Width > static_cast<DWORD>(g_layerW) || vp.Y + vp.Height > static_cast<DWORD>(g_layerH)) return false;
+    if (!ScreenTarget(dev)) return false;   // an offscreen pass (a map or portrait texture) keeps the game's pixels
+    const long l = std::lround(vp.X * g_sx), t = std::lround(vp.Y * g_sy);
+    const long r = std::min<long>(std::lround((vp.X + vp.Width) * g_sx), g_fullW), b = std::min<long>(std::lround((vp.Y + vp.Height) * g_sy), g_fullH);
+    if (r <= l || b <= t) return false;
+    scaled = {static_cast<DWORD>(l), static_cast<DWORD>(t), static_cast<DWORD>(r - l), static_cast<DWORD>(b - t), vp.MinZ, vp.MaxZ};
+    return true;
+}
+
 // Around one draw call of the radar: puts the scaling vertex shader in for a pre-transformed draw (or scales the projection of an
 // untransformed XYZ draw) and the game's state back after.
 struct NativeDraw {
@@ -641,6 +672,15 @@ struct NativeDraw {
     explicit NativeDraw(IDirect3DDevice9* d) : dev(d) {
         if ((!g_nativeRadar && !g_inUI) || !g_active) return;
         ui = !g_nativeRadar;
+        bool sub = false;   // a window's own viewport, scaled for this draw whatever its vertex format (ScaledSubViewport)
+        if (ui) {
+            D3DVIEWPORT9 cur{}, nv{};
+            if (SUCCEEDED(dev->GetViewport(&cur)) && ScaledSubViewport(dev, cur, nv) && SUCCEEDED(dev->SetViewport(&nv))) {
+                savedVp = cur;
+                vpChanged = true;
+                sub = true;
+            }
+        }
         if (FAILED(dev->GetFVF(&fvf))) return;
         const DWORD pos = fvf & D3DFVF_POSITION_MASK;
         if (pos != D3DFVF_XYZRHW && pos != D3DFVF_XYZ) return;
@@ -656,7 +696,7 @@ struct NativeDraw {
         const bool full = static_cast<int>(vp.Width) == g_fullW && static_cast<int>(vp.Height) == g_fullH;
         // The interface may set its viewport to the layout size (UIShell's screen): clip to the whole screen instead while it draws.
         const bool layout = ui && static_cast<int>(vp.Width) == g_layerW && static_cast<int>(vp.Height) == g_layerH;
-        if (!full && !layout) return;   // not the screen (an offscreen map texture)
+        if (!full && !layout && !sub) return;   // not the screen (an offscreen map texture)
         {   // The overlay map renders into its 512x512 texture with the screen-sized viewport still set (the game's own choice, clipped by
             // the target): a viewport larger than the render target means an offscreen pass, which keeps the game's pixels.
             IDirect3DSurface9* rt = nullptr;
@@ -682,7 +722,10 @@ struct NativeDraw {
                 bx = (g_ctl.biasX != -9999 ? g_ctl.biasX / 100.0f : kUiBiasX());
                 by = (g_ctl.biasY != -9999 ? g_ctl.biasY / 100.0f : kUiBiasY());
             }
-            float c[4] = {2.0f * g_sx / W, -2.0f * g_sy / H, 2.0f * bx / W, -2.0f * by / H};
+            // Clip space is the viewport's: in a window's scaled viewport the scaled pixel position is taken relative to its corner.
+            const float VX = sub ? static_cast<float>(vp.X) : 0.0f, VY = sub ? static_cast<float>(vp.Y) : 0.0f;
+            const float VW = sub ? static_cast<float>(vp.Width) : W, VH = sub ? static_cast<float>(vp.Height) : H;
+            float c[4] = {2.0f * g_sx / VW, -2.0f * g_sy / VH, 2.0f * (bx - VX) / VW, -2.0f * (by - VY) / VH};
             dev->SetVertexDeclaration(g_radarDecl[v]);
             dev->SetVertexShader(g_radarVS[v]);
             dev->SetVertexShaderConstantF(0, c, 1);
@@ -846,6 +889,37 @@ HRESULT STDMETHODCALLTYPE HookDIPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, U
     if (g_surveyFrame) SurveyDraw(dev, "DIPUP", t, c, f, g);
     NativeDraw nd(dev);
     return g_dipupHook.Original<DIPUP_t>(dev)(dev, t, a, b, c, d, e, f, g);
+}
+
+// Clears of the native interface pass (HudRender=native) are layout pixels like its draws. The inventory's character View clears the depth
+// of its rectangle (one rectangle, z 1, the viewport still the screen's: survey) and then draws the model in its own viewport
+// (ScaledSubViewport): unscaled, the clear missed the scaled model's area and the panel's depth hid the model. Clear without rectangles
+// clears the viewport: scaled with it when it is a window's own; a whole-screen clear stays as it is.
+using Clear_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
+HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
+ds2::VtableHook g_clearHook(43, reinterpret_cast<void*>(HookClear));
+HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
+    const Clear_t orig = g_clearHook.Original<Clear_t>(dev);
+    D3DVIEWPORT9 vp{}, nv{};
+    if (!g_inUI || g_nativeRadar || !g_active || count > 16 || (count && !rects) || FAILED(dev->GetViewport(&vp)))
+        return orig(dev, count, rects, flags, color, z, stencil);
+    if (g_surveyFrame)
+        ds2::log().Write("survey: Clear %lu rects (%ld,%ld,%ld,%ld) flags %lX z %.3f | vp %lu,%lu %lux%lu", static_cast<unsigned long>(count), count ? rects[0].x1 : 0L,
+                         count ? rects[0].y1 : 0L, count ? rects[0].x2 : 0L, count ? rects[0].y2 : 0L, static_cast<unsigned long>(flags), z, vp.X, vp.Y, vp.Width, vp.Height);
+    const bool sub = ScaledSubViewport(dev, vp, nv);
+    if (!sub) {
+        if (!count || !ScreenTarget(dev)) return orig(dev, count, rects, flags, color, z, stencil);
+        for (DWORD i = 0; i < count; ++i)
+            if (rects[i].x1 < 0 || rects[i].y1 < 0 || rects[i].x2 > g_layerW || rects[i].y2 > g_layerH) return orig(dev, count, rects, flags, color, z, stencil);
+    }
+    D3DRECT r[16];
+    for (DWORD i = 0; i < count; ++i)
+        r[i] = {std::lround(rects[i].x1 * g_sx), std::lround(rects[i].y1 * g_sy), std::min<long>(std::lround(rects[i].x2 * g_sx), g_fullW),
+                std::min<long>(std::lround(rects[i].y2 * g_sy), g_fullH)};
+    if (sub) dev->SetViewport(&nv);
+    const HRESULT hr = orig(dev, count, count ? r : nullptr, flags, color, z, stencil);
+    if (sub) dev->SetViewport(&vp);
+    return hr;
 }
 
 // ---- survey (diagnostics, driven through the control block; see Ctl) ------------------------------------------------
@@ -1145,6 +1219,7 @@ void InstallDrawHooks(IDirect3DDevice9* dev) {
     g_dipHook.Install(dev);
     g_dpupHook.Install(dev);
     g_dipupHook.Install(dev);
+    g_clearHook.Install(dev);   // a window's own viewport in native mode (ScaledSubViewport; returns at once outside the interface pass)
 }
 
 // The game is about to create its next device (front end <-> world): let go of the layer's textures, surfaces and state block now.

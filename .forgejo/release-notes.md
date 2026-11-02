@@ -11,7 +11,14 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: the long-session fix for translated games, crisp interface text, a smoother borderless window, and the fixes of 1.4.3 that was never released.**
+**{tag} is a hotfix for 1.5.0:** with the interface scaled up (`HudScale` above 1: by default on any screen from about 1080p up) the journal's **Map** tab
+and the inventory's **View** were drawn too small in the top-left corner of their windows, in borderless and exclusive fullscreen. Thanks to Finoderi, who found it
+and tracked it to the settings file. 1.5.0 draws the interface straight onto the screen (`HudRender=native`, the new default), and these two windows draw their picture
+into a small area of their own that was not enlarged with the rest. That area and its depth clear are now enlarged too, so the map fills the parchment and your hero
+stands in the View panel again. Older test builds showed the same fault when they read `HudRender=native` from a newer `DS2Revival.ini`. Tested in single player on
+Broken World at 2x and on the Steam game at 1.5x. Everything below is what 1.5.0 brought.
+
+**1.5.0: the long-session fix for translated games, crisp interface text, a smoother borderless window, and the fixes of 1.4.3 that was never released.**
 What changed since 1.4.2:
 
 - **Polish, Russian, Czech and other translated games: no more slowdown while you play** (`[Fixes] TextIndex=1`, `TextListLimit=400`, both on by default). Thanks to Bati, who found
