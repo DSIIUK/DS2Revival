@@ -4,7 +4,12 @@
 // plugin hooks the registry imports (the hooks chain through the exe's import table) and answers only the
 // values it owns. A key that is missing for real opens as a fixed fake handle that every plugin recognises, so
 // values served by different plugins (DS2Multiplayer: CD key; DS2BrokenWorld: install paths) share one key.
-// A real key always wins: its values are never touched.
+// A real key wins: its values are not touched, with one exception (Backfill below).
+//
+// Backfill: a key that exists but holds only part of the retail values (GenesisFR's RegPatchDS2.bat writes AppPath,
+// InstallationDirectory and a dummy PID, no DoubleHash, no DistroId) would leave the online CD key missing. A plugin may
+// install a Backfill; for a REAL handle of one of the two keys it then decides, per value, whether our own value replaces
+// the real answer (value missing, or only a dummy). A genuine retail value is never replaced.
 //
 // CrossKey (Broken World's crossover "master code", docs/analysis/crossover-codes.md): the game writes it with
 // RegSetValueEx into the install key and reads it back with RegQueryValueEx. On the fake key that write has no real
@@ -24,6 +29,9 @@ constexpr char kBwPath[] = "Software\\2K Games\\Dungeon Siege 2 Broken World";
 
 // Answers a value of a fake key, or ERROR_FILE_NOT_FOUND when it is not this plugin's.
 using Server = LSTATUS (*)(HKEY key, const char* name, LPDWORD type, LPBYTE data, LPDWORD size);
+// For a real key (kind = kDs2Key / kBwKey): true when our own value (Server with `kind`) should replace what the real key
+// answered (real = the real status, type/data/size = the real value when real is ERROR_SUCCESS).
+using Backfill = bool (*)(HKEY kind, const char* name, LSTATUS real, DWORD type, const BYTE* data, DWORD size);
 
 // Copies a value out RegQueryValueEx-style (size query, ERROR_MORE_DATA).
 inline LSTATUS Serve(DWORD type, const void* data, DWORD size, LPDWORD outType, LPBYTE out, LPDWORD outSize) {
@@ -48,8 +56,14 @@ using RegQueryValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBY
 using RegCloseKey_t = LSTATUS(WINAPI*)(HKEY);
 using RegSetValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 
+constexpr int kRealSlots = 16;
+
 struct State {
     Server serve = nullptr;
+    Backfill backfill = nullptr;
+    CRITICAL_SECTION lock = {};                  // guards realHandle / realKind (initialised by Install)
+    HKEY realHandle[kRealSlots] = {};            // real handles of the two keys, tracked only while a Backfill is installed
+    HKEY realKind[kRealSlots] = {};
     bool ds2 = false, bw = false;   // which keys this plugin fakes
     RegOpenKeyExA_t openEx = nullptr;
     RegOpenKeyA_t open = nullptr;
@@ -65,7 +79,41 @@ inline State& state() {
 
 inline bool IsFake(HKEY k) { return k == kDs2Key || k == kBwKey; }
 
+inline void TrackReal(HKEY h, HKEY kind) {
+    State& st = state();
+    EnterCriticalSection(&st.lock);
+    int slot = -1;
+    for (int i = 0; i < kRealSlots; ++i) {
+        if (st.realHandle[i] == h) { slot = i; break; }          // a handle value reused after a close that bypassed us
+        if (slot < 0 && !st.realHandle[i]) slot = i;
+    }
+    if (slot >= 0) { st.realHandle[slot] = h; st.realKind[slot] = kind; }
+    LeaveCriticalSection(&st.lock);
+}
+
+inline HKEY RealKind(HKEY h) {
+    State& st = state();
+    HKEY kind = nullptr;
+    EnterCriticalSection(&st.lock);
+    for (int i = 0; i < kRealSlots && !kind; ++i)
+        if (st.realHandle[i] == h) kind = st.realKind[i];
+    LeaveCriticalSection(&st.lock);
+    return kind;
+}
+
+inline void UntrackReal(HKEY h) {
+    State& st = state();
+    EnterCriticalSection(&st.lock);
+    for (int i = 0; i < kRealSlots; ++i)
+        if (st.realHandle[i] == h) st.realHandle[i] = nullptr;
+    LeaveCriticalSection(&st.lock);
+}
+
 inline LSTATUS Fake(LSTATUS r, HKEY root, LPCSTR sub, PHKEY out) {
+    if (r == ERROR_SUCCESS && state().backfill && root == HKEY_LOCAL_MACHINE && sub && out) {   // a real key: remember it for Backfill
+        if (state().ds2 && _stricmp(sub, kDs2Path) == 0) TrackReal(*out, kDs2Key);
+        else if (state().bw && _stricmp(sub, kBwPath) == 0) TrackReal(*out, kBwKey);
+    }
     if (r == ERROR_SUCCESS || root != HKEY_LOCAL_MACHINE || !sub || !out) return r;
     if (state().ds2 && _stricmp(sub, kDs2Path) == 0)
         *out = kDs2Key;
@@ -121,8 +169,30 @@ inline LSTATUS WINAPI SetValue(HKEY key, LPCSTR name, DWORD res, DWORD type, con
     return r;
 }
 
+// A value of a REAL key of ours: ask the real API first, let the plugin decide whether its own value replaces the answer.
+inline LSTATUS QueryReal(HKEY key, HKEY kind, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
+    BYTE buf[256];
+    DWORD t = 0, n = sizeof(buf);
+    LSTATUS r = state().query(key, name, res, &t, buf, &n);
+    if (r == ERROR_MORE_DATA)   // far larger than any value we back-fill: a genuine value, the real API answers
+        return state().query(key, name, res, type, data, size);
+    if (!state().backfill(kind, name ? name : "", r, t, buf, r == ERROR_SUCCESS ? n : 0))
+        return state().query(key, name, res, type, data, size);
+    static LONG logged = 0;
+    if (!InterlockedExchange(&logged, 1) && log().detail())
+        log().Write("vreg: the real %s key has no usable '%s' (status %ld): answering from our own per-user value (RegPatch-style key)",
+                    kind == kBwKey ? "Broken World" : "Dungeon Siege 2", name ? name : "", static_cast<long>(r));
+    return state().serve(kind, name ? name : "", type, data, size);
+}
+
 inline LSTATUS WINAPI Query(HKEY key, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
-    if (!IsFake(key)) return state().query(key, name, res, type, data, size);
+    if (!IsFake(key)) {
+        if (state().backfill) {
+            HKEY kind = RealKind(key);
+            if (kind) return QueryReal(key, kind, name, res, type, data, size);
+        }
+        return state().query(key, name, res, type, data, size);
+    }
     if (IsCrossKey(key, name)) {
         char vname[96];
         CrossKeyName(vname, sizeof(vname));
@@ -141,13 +211,19 @@ inline LSTATUS WINAPI Query(HKEY key, LPCSTR name, LPDWORD res, LPDWORD type, LP
     return r == ERROR_INVALID_HANDLE ? ERROR_FILE_NOT_FOUND : r;
 }
 
-inline LSTATUS WINAPI Close(HKEY key) { return IsFake(key) ? ERROR_SUCCESS : state().close(key); }
+inline LSTATUS WINAPI Close(HKEY key) {
+    if (IsFake(key)) return ERROR_SUCCESS;
+    if (state().backfill) UntrackReal(key);
+    return state().close(key);
+}
 }  // namespace detail
 
 // Hook the registry imports; `ds2Key` / `bwKey` choose which missing keys this plugin fakes.
-inline void Install(Server serve, bool ds2Key, bool bwKey, const char* who) {
+inline void Install(Server serve, bool ds2Key, bool bwKey, const char* who, Backfill backfill = nullptr) {
     auto& s = detail::state();
+    InitializeCriticalSection(&s.lock);
     s.serve = serve;
+    s.backfill = backfill;
     s.ds2 = ds2Key;
     s.bw = bwKey;
     char what[96];

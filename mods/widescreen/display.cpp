@@ -84,6 +84,10 @@ bool Install();
 void WorldFinished(IDirect3DDevice9* dev);
 }  // namespace widescreen::shellsync
 
+namespace widescreen::dimfix {
+bool Install();
+}  // namespace widescreen::dimfix
+
 namespace widescreen::remix {
 bool Wanted(const ds2::Ini& ini);
 void DeviceCreated(IDirect3DDevice9* dev, UINT width, UINT height);
@@ -1634,6 +1638,9 @@ void InstallDisplay(const ds2::Ini& ini) {
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
     bool hud = !remix && (hudMode || ini.Bool("HudDev", "HudTestWindowed", false)) && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
     bool photo = !remix && widescreen::photo::Wanted();
+    // The dim behind the pause / defeat menus covers the whole interface in every Mode and at every HudScale (dimfix.cpp: an event hook
+    // on the game's interface activation, no per-frame work)
+    widescreen::dimfix::Install();
     // Mode=window: the game's windowed world must have an interface the size of its screen (shellsync.cpp; the Wine/Proton case)
     const bool shellSync = !remix && g_mode == Mode::Window && !ini.Bool("HudDev", "HudTestWindowed", false) && widescreen::shellsync::Install();
     // Mode=window has no HUD layer, so the radar's point-sampled map would crawl while the camera turns: only the filter is applied (radarfilter.cpp)

@@ -11,7 +11,18 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} is a hotfix for 1.5.0:** with the interface scaled up (`HudScale` above 1: by default on any screen from about 1080p up) the journal's **Map** tab
+**{tag} is a test build, not a release.** It is 1.5.1 plus three changes that will be in the next release:
+- **Crisp text in translated games** (Polish, Czech, Hungarian, Russian and other games with a `Language.dll`), for players who find the interface text
+  blurry since 1.5.0. These games draw their text themselves as a small picture of each string; 1.5.0's `HudRender=native` enlarged that picture with a
+  soft filter. It is now enlarged with crisp edges again, as in 1.4.2 and earlier. New setting `[Display] HudTextLocalized`: `hd` (default, crisp; text at
+  your screen's full resolution is planned and falls back to this), `sharp` (the same), `game` (the soft look of 1.5.0). English and the western languages
+  are not changed. Checked in Polish Broken World at 1920x1080 (1.5x) and the Polish Steam game. Thanks to Bati for the report.
+- The dark backdrop behind the pause, defeat, teleport and message-box menus covers the whole screen at any size and `HudScale` (in Broken World it stopped
+  short of the edges).
+- Online login: a game whose registry key holds only patched placeholder data no longer stops at "Could not find a valid CDKey" (base game), and Broken
+  World no longer sends an all-zero key; genuine retail keys are still used as they are.
+
+**1.5.1 was a hotfix for 1.5.0:** with the interface scaled up (`HudScale` above 1: by default on any screen from about 1080p up) the journal's **Map** tab
 and the inventory's **View** were drawn too small in the top-left corner of their windows, in borderless and exclusive fullscreen. Thanks to Finoderi, who found it
 and tracked it to the settings file. 1.5.0 draws the interface straight onto the screen (`HudRender=native`, the new default), and these two windows draw their picture
 into a small area of their own that was not enlarged with the rest. That area and its depth clear are now enlarged too, so the map fills the parchment and your hero

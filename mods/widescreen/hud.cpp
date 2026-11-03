@@ -39,6 +39,12 @@ bool Install();
 IDirect3DBaseTexture9* Swap(IDirect3DDevice9* dev, float scale, int mode);
 void Release();
 }
+namespace hudloc {   // hudloc.cpp: [Display] HudTextLocalized (the text of translated games)
+bool Wanted(const ds2::Ini& ini);
+bool Install();
+bool InTtfDraw();
+int Sampling(int override_);
+}
 }
 
 namespace {
@@ -58,8 +64,9 @@ struct Ctl {
     volatile int cmd;         // 1 = write the bias to the log
     volatile int text;        // -1 = setting, else NFilter: sampling of the textures the game filters itself (fonts)
     volatile int ttf;         // -1 = setting, else the HudText atlas source: 0 game, 1 win, 2 ttf, 3 b1, 4 b2, 5 ofl (hudtext.cpp)
+    volatile int loc;         // -1 = setting, else the HudTextLocalized mode: 0 hd, 1 sharp, 2 game (hudloc.cpp)
 };
-Ctl g_ctl = {-1, -1, 0, -9999, -9999, 0, -1, -1};
+Ctl g_ctl = {-1, -1, 0, -9999, -9999, 0, -1, -1, -1};
 NFilter g_ntextSetting = NFilter::Game;   // HudNativeTextFilter
 bool g_inUI = false;                   // UIShell::Draw is running in HudRender=native mode
 bool g_surveyFrame = false;            // this frame's draws are logged (Ctl::survey)
@@ -785,6 +792,9 @@ struct NativeDraw {
         const bool art = magF == D3DTEXF_POINT;
         NFilter f = art ? (g_ctl.filter >= 0 ? static_cast<NFilter>(g_ctl.filter) : g_nfilterSetting)
                         : (g_ctl.text >= 0 ? static_cast<NFilter>(g_ctl.text) : g_ntextSetting);
+        // The texture of a string the game rendered itself (a translated game's TrueType text, hudloc.cpp) is drawn 1:1 at layout size: the layer
+        // enlarged it with the sharp composite, and the game's own filter (plain bilinear) makes it soft at 1.5x or 2x (report 1.5.0).
+        if (!art && widescreen::hudloc::InTtfDraw() && g_ctl.text < 0) f = widescreen::hudloc::Sampling(g_ctl.loc) == 2 ? NFilter::Game : NFilter::Sharp;
         if (f == NFilter::Point || f == NFilter::Game) return;
         {
             if (f == NFilter::Sharp && TrySharp()) return;
@@ -1091,6 +1101,7 @@ bool Wanted(const ds2::Ini& ini) {
     ini.String("Display", "HudRender", "native", v, sizeof(v));   // native by default since 1.5.0 (the TrueType text needs it)
     g_renderSetting = _stricmp(v, "native") == 0;
     widescreen::hudtext::Wanted(ini);
+    widescreen::hudloc::Wanted(ini);
     g_testWindowed = ini.Bool("HudDev", "HudTestWindowed", false);
     g_traceRect = ini.Bool("HudDev", "TraceRect", false);
     ini.String("HudDev", "HudNativeFilter", "sharp", v, sizeof(v));
@@ -1161,6 +1172,7 @@ bool Install() {
         }
     }
     if (g_traceRect) InstallRectTrace();
+    if (g_renderSetting) widescreen::hudloc::Install();
     if (g_renderSetting) widescreen::hudtext::Install();   // HudText=truetype (spike): the hook is harmless, the atlases are made only when asked for
     return true;
 }
