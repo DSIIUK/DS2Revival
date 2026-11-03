@@ -16,7 +16,7 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly', 'reconfs': 'DS2ReconFS'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # the plugins of scripts\ in the zip (tools/package.py)
 # "Broken World\scripts" holds no plugin in the zip: Broken World's ASI loader loads RELEASE (and the opt-in DS2Controller when it is
 # installed) from the main game's scripts folder through "Broken World\version.ini" (mods/common/bw_version.ini, LoadExtraPlugins).
@@ -64,7 +64,7 @@ def version_res(name, objdir):
 
 def build(folder, name):
     srcdir = os.path.join(ROOT, 'mods', folder)
-    srcs = ' '.join('"%s"' % s for s in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))))
+    srcs = ' '.join('"%s"' % s for s in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))) + sorted(glob.glob(os.path.join(srcdir, '*.c'))))   # .c: reconfs compiles zlib as C
     obj = os.path.join(OUT, 'obj', name) + '/'  # not os.sep: a trailing \" escapes the quote for cl
     os.makedirs(obj, exist_ok=True)
     out = os.path.join(OUT, name + '.asi')

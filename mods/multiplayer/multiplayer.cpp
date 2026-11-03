@@ -387,6 +387,33 @@ LSTATUS ServeCdKey(HKEY key, const char* name, LPDWORD type, LPBYTE data, LPDWOR
     return ERROR_FILE_NOT_FOUND;
 }
 
+// A real key that holds only RegPatch-style data (GenesisFR's RegPatchDS2.bat: AppPath, InstallationDirectory, a dummy
+// PID; no DoubleHash, no DistroId) leaves the online CD key missing ("Could not find a valid CDKey"; Broken World would send
+// 0000-0000-0000-0000 as every player's key). Our own per-user values answer where the real key has none or only a dummy
+// PID; a genuine retail value (an 8-byte non-zero DoubleHash, a PID with a digit other than 0, a DistroId) still wins.
+bool DummyPid(DWORD type, const BYTE* data, DWORD size) {
+    if (type != REG_SZ || !data) return false;
+    bool any = false;
+    for (DWORD i = 0; i < size && data[i]; ++i) {
+        if (data[i] != '0' && data[i] != '-') return false;
+        any = true;
+    }
+    return any;
+}
+
+bool BackfillCdKey(HKEY kind, const char* name, LSTATUS real, DWORD type, const BYTE* data, DWORD size) {
+    const bool missing = real != ERROR_SUCCESS;
+    if (_stricmp(name, "PID") == 0) return missing || DummyPid(type, data, size) || (type != REG_SZ);
+    if (_stricmp(name, "DistroId") == 0) return missing || type != REG_DWORD;
+    if (kind == ds2::vreg::kDs2Key && _stricmp(name, "DoubleHash") == 0) {
+        if (missing || type != REG_BINARY || size != 8) return true;
+        for (DWORD i = 0; i < size; ++i)
+            if (data[i]) return false;
+        return true;   // all zero: not a key hash
+    }
+    return false;
+}
+
 void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe) {
     // Identity: an explicit [Network] CdKeyHash wins; otherwise a per-user value kept in
     // HKCU\Software\DS2Revival (writable even when the game folder is not), generated on first run.
@@ -417,7 +444,7 @@ void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe) {
     ini.String("Network", "ProductId", "00000-000-0000000-00000", g_pid, sizeof(g_pid));
     // DistroId only gates the in-game version check (the news banner, news.cpp): non-zero when news is on.
     g_distroId = static_cast<DWORD>(ini.IntOrAuto("Network", "DistroId", mp::NewsEnabled(ini) ? 1 : 0));
-    ds2::vreg::Install(ServeCdKey, true, exe == ds2::Exe::BrokenWorld, "virtual CD key");
+    ds2::vreg::Install(ServeCdKey, true, exe == ds2::Exe::BrokenWorld, "virtual CD key", BackfillCdKey);
     ds2::log().Detail("virtual product key ready (CdKeyHash %llu)", g_cdKeyHash);
 }
 
