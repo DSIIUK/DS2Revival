@@ -26,6 +26,9 @@
 //     introduction of an older file are brought up to the current default text when they are text some version shipped
 //     (a comment you wrote or edited stays); values, your own settings and comments, blank lines and order are never touched.
 //     kSettingsVersion 3 made every file from 1.2.x / 1.3 get this once; later it is a no-op until the default text changes.
+//   * removed keys, once (settings version 8): 1.5.3 wrote [Online] HubServer / HubPort and [Multiplayer] Dedicated / DedicatedFps by
+//     mistake (experimental work that is not in the download). A file below version 8 loses them with their comment lines and the
+//     emptied [Online] section, but only while they still hold the values 1.5.3 wrote; a group with a value you set stays as it is.
 // Not done for a UTF-16 file (it is left exactly as it is) or in a test instance of the ds2dev harness (DS2DEV_DOCS
 // is set: developer tools write per-plugin inis there between runs; DS2_SETTINGS_AUTOCREATE=1 switches it on).
 #pragma once
@@ -169,7 +172,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 7;   // 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 8;   // 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -505,6 +508,81 @@ inline CommentRefresh RefreshComments(Doc& d, const Doc& tmpl) {
     return res;
 }
 
+// ---- keys that were taken out again (settings version 8) ----------------------------------------------------------------
+// 1.5.3 wrote two groups of settings into every player's file that belong to experimental work outside the download and do nothing
+// there ([Online] HubServer / HubPort; [Multiplayer] Dedicated / DedicatedFps - the dedicated host now reads [MultiplayerDev]).
+// RemoveStock153 takes a group out when every key of it that is present still holds the value 1.5.3 wrote, with the comment lines
+// directly above each key (when that is text some version shipped) and, after the [Online] keys, the emptied section with its
+// banner. A group with a value the player set is left exactly as it is. Run it for a file below settings version 8.
+struct StockKey {
+    const char *section, *key, *value;
+};
+constexpr StockKey kStockOnline[] = {{"Online", "HubServer", ""}, {"Online", "HubPort", "47900"}};
+constexpr StockKey kStockDedicated[] = {{"Multiplayer", "Dedicated", "0"}, {"Multiplayer", "DedicatedFps", "30"}};
+
+inline bool ShippedRun(const Doc& d, size_t a, size_t b) {   // lines [a, b) are a comment block some version shipped
+    const unsigned long long h = HashRun(d.lines, a, b);
+    return std::find(std::begin(kShippedCommentRuns), std::end(kShippedCommentRuns), h) != std::end(kShippedCommentRuns);
+}
+
+// Removes one group. True when it was removed; `kept` gets "[section] key=value" of the player's value that stopped it.
+template <size_t N>
+inline bool EraseStockGroup(Doc& d, const StockKey (&group)[N], std::string& kept) {
+    size_t at[N];
+    bool found = false;
+    for (size_t i = 0; i < N; ++i) {
+        std::string cur, name, k, v;
+        at[i] = std::string::npos;
+        for (size_t j = 0; j < d.lines.size() && at[i] == std::string::npos; ++j) {
+            if (IsSection(d.lines[j], &name)) cur = Lower(name);
+            else if (cur == Lower(group[i].section) && IsKey(d.lines[j], &k, &v) && Lower(k) == Lower(group[i].key)) {
+                at[i] = j;
+                if (!SameValue(v, group[i].value)) return kept = std::string("[") + group[i].section + "] " + group[i].key + "=" + v, false;
+            }
+        }
+        found = found || at[i] != std::string::npos;
+    }
+    for (size_t i = N; i-- > 0;) {   // the group is in file order: from its last key up, so the lines above stay where they are
+        if (at[i] == std::string::npos) continue;
+        size_t a = at[i];
+        while (a > 0 && IsComment(d.lines[a - 1])) --a;
+        if (a < at[i] && !ShippedRun(d, a, at[i])) a = at[i];   // a comment you wrote stays
+        d.lines.erase(d.lines.begin() + a, d.lines.begin() + at[i] + 1);
+    }
+    return found;
+}
+
+inline std::vector<std::string> RemoveStock153(Doc& d) {
+    std::vector<std::string> done;
+    std::string kept, name;
+    if (EraseStockGroup(d, kStockOnline, kept)) {
+        size_t s = 0;
+        while (s < d.lines.size() && !(IsSection(d.lines[s], &name) && Lower(name) == "online")) ++s;
+        size_t end = s + 1;
+        while (end < d.lines.size() && Trim(d.lines[end]).empty()) ++end;
+        size_t next = end;   // (the comments and blank lines after the keys are the banner of the next section)
+        while (next < d.lines.size() && (IsComment(d.lines[next]) || Trim(d.lines[next]).empty())) ++next;
+        if (s < d.lines.size() && (next >= d.lines.size() || IsSection(d.lines[next]))) {   // nothing else is left in [Online]
+            size_t p = s, q;
+            while (p > 0 && Trim(d.lines[p - 1]).empty()) --p;
+            for (q = p; q > 0 && IsComment(d.lines[q - 1]);) --q;
+            const size_t start = q < p && ShippedRun(d, q, p) ? q : s;   // with the banner above it
+            const bool atEnd = end >= d.lines.size();
+            d.lines.erase(d.lines.begin() + start, d.lines.begin() + end);
+            while (atEnd && !d.lines.empty() && Trim(d.lines.back()).empty()) d.lines.pop_back();
+        }
+        done.push_back("[Online] HubServer / HubPort removed (1.5.3 wrote them for experimental work that is not in the download; they held the default values)");
+    } else if (!kept.empty()) {
+        done.push_back(kept + " is your own value - the [Online] settings stay as they are");
+    }
+    kept.clear();
+    if (EraseStockGroup(d, kStockDedicated, kept))
+        done.push_back("[Multiplayer] Dedicated / DedicatedFps removed (1.5.3 wrote them; they held the default values; the dedicated host is a developer setting now)");
+    else if (!kept.empty())
+        done.push_back(kept + " is your own value - the [Multiplayer] dedicated settings stay as they are (the plugin no longer reads them there)");
+    return done;
+}
+
 // ---- files ----------------------------------------------------------------------------------------------------------
 inline bool ReadAll(const std::string& path, std::string& out) {
     HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -792,6 +870,8 @@ inline void Ensure(const std::string& gameDir, const std::string& scriptsDir, co
     }
     const int version = FileVersion(doc);
     std::vector<std::string> upgraded = UpgradeDefaults(doc);   // before MergeMissing (see there)
+    if (version < 8)   // 1.5.3's keys, once; told with the upgrade messages
+        for (const std::string& r : RemoveStock153(doc)) upgraded.push_back(r);
     CommentRefresh comments = RefreshComments(doc, tmpl);       // (before MergeMissing too: what that adds already has the new text)
     std::vector<std::string> moved;
     std::vector<std::string> added = MergeMissing(doc, tmpl, moved);

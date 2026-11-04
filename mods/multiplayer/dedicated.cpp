@@ -1,4 +1,4 @@
-// Dedicated host switch ([Multiplayer] Dedicated=1): a multiplayer server that has no hero of its own and does not burn a core on a screen
+// Dedicated host switch ([MultiplayerDev] Dedicated=1): a multiplayer server that has no hero of its own and does not burn a core on a screen
 // nobody looks at. Stage A1 of docs/mmo/design.md; the recipe, the evidence and the list of guarded sites: docs/multiplayer/dedicated-host.md
 // and docs/multiplayer/hostless-server.md.
 //
@@ -7,7 +7,7 @@
 //     (GoParty::RSRemoveMemberNow) and then marks each one for deletion (GoDb::SMarkForDeletion): the same two exported calls a script makes.
 //  2. the per-frame UI code that reads the screen party without testing it gets a guard: an early return when the party is null
 //     (sub_46fdd0, the UI pass over the party's children) and a skip of a null Go in the UIPartyManager slot loop (sub_4af57c).
-//  3. the frame rate is limited ([Multiplayer] DedicatedFps) by sleeping at the start of the application frame (sub_5efd3e), which also
+//  3. the frame rate is limited ([MultiplayerDev] DedicatedFps) by sleeping at the start of the application frame (sub_5efd3e), which also
 //     runs the message pump and the simulation: they keep running, the host just stops running them 150 times a second.
 // Nothing is installed with Dedicated=0 (the default), so the game behaves byte for byte as before. Single player never takes any of
 // these paths (the frame hook looks at IsMultiPlayer first, and is not even installed unless Dedicated=1).
@@ -138,12 +138,12 @@ BOOL __fastcall HookFrame(void* self, DWORD) {
 namespace mp {
 
 void InstallDedicated(const ds2::Ini& ini, ds2::Exe exe) {
-    if (!ini.Bool("Multiplayer", "Dedicated", false)) return;
+    if (!ini.Bool("MultiplayerDev", "Dedicated", false)) return;
     if (exe != ds2::Exe::Steam23) {
         ds2::log().Write("SKIP dedicated host: only the Steam v2.3 exe is supported");
         return;
     }
-    g_fps = ini.Int("Multiplayer", "DedicatedFps", 30);
+    g_fps = ini.Int("MultiplayerDev", "DedicatedFps", 30);
     HMODULE game = GetModuleHandleA(nullptr);
     g_getScreenParty = reinterpret_cast<GetScreenParty_t>(GetProcAddress(game, "?GetScreenParty@Server@@QAEPAVGo@@XZ"));
     g_getParty = reinterpret_cast<GetParty_t>(GetProcAddress(game, "?GetParty@Go@@QAEPAVGoParty@@XZ"));

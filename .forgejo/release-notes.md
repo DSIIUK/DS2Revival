@@ -11,7 +11,13 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: a mouse pointer that grows with the interface, the original Village font for body text, ambient occlusion on by default, a crash fix for heroes made with other game data, and more fixes.**
+**{tag} is a hotfix for 1.5.3:** 1.5.3 wrote two settings sections into `DS2Revival.ini` that belong to experimental work that is not in the download and
+did nothing: `[Online]` (`HubServer`, `HubPort`, under a banner for a plugin you do not have) and the lines `Dedicated` and `DedicatedFps` in `[Multiplayer]`.
+{tag} no longer lists them and removes them from your file once, at the first start (the settings version in the file becomes 8). Only lines that still hold
+the values 1.5.3 wrote are removed (empty hub server, port 47900, `Dedicated=0`, `DedicatedFps=30`); a value you changed yourself stays, with its section.
+The rest of the file is not touched.
+
+**1.5.3: a mouse pointer that grows with the interface, the original Village font for body text, ambient occlusion on by default, a crash fix for heroes made with other game data, and more fixes.**
 - **The mouse pointer keeps its size next to the interface** (new setting `[Display] CursorScale`, default `auto`). The game draws its pointer 32 pixels big
   whatever the screen, so at 1440p it looked small and at 4K tiny beside the enlarged interface. Now the pointer is enlarged by the whole number nearest to the
   interface scale (the `HudScale` in the world, the menus' own enlargement in the main menu; 1080p, 1440p and 2160p give 2, 2 and 3) with crisp pixels, and the tip stays
