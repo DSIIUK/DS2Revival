@@ -13,6 +13,7 @@ inline constexpr char kRevivalIniText[] =
     ";   [Graphics]                            DS2Graphics.asi\n"
     ";   [BrokenWorld]                         DS2BrokenWorld.asi\n"
     ";   [ModLoader]                           DS2ModLoader.asi\n"
+    ";   [Online]                              DS2Ghost.asi (EXPERIMENTAL, not in the download)\n"
     ";   [Logging]                             all of them (the log file)\n"
     "; (The controller plugin, an optional extra, has its own DS2Controller.ini.)\n"
     ";\n"
@@ -55,7 +56,7 @@ inline constexpr char kRevivalIniText[] =
     ";  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and\n"
     ";    TextListLimit (in [Fixes] below) come from that.\n"
     ";  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).\n"
-    ";  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Cinzel (Natanael Gama): the\n"
+    ";  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the\n"
     ";    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.\n"
     "\n"
     "\n"
@@ -125,6 +126,13 @@ inline constexpr char kRevivalIniText[] =
     "; When the host's game differs from yours (another DungeonSiege2.exe file, another version) the game used to stay silently\n"
     "; in the staging area when the host started; 1 = say so and go back to the game list. 0 = the game's own behaviour.\n"
     "JoinVersionMessage=1\n"
+    "; 1 = this PC runs a dedicated server: when it hosts an Internet or LAN game, the host's own hero is taken out of the world a few seconds after\n"
+    "; the world starts (the server keeps simulating for the players who joined), the screen is drawn at most DedicatedFps times a second,\n"
+    "; and the parts of the interface that need a hero are guarded. For a PC that only serves a world: do not use it to play. Online games only,\n"
+    "; Steam version only; single player and joining are never touched.\n"
+    "Dedicated=0\n"
+    "; Frame-rate limit of a dedicated server (frames per second, 0 = no limit). The world does not slow down: the game measures real time.\n"
+    "DedicatedFps=30\n"
     "\n"
     "\n"
     "; ======================================================================================================================\n"
@@ -173,6 +181,15 @@ inline constexpr char kRevivalIniText[] =
     "; frame everybody stands in the bind pose with the arms spread (on a slow next frame, e.g. shaders compiling for the first time, it stays\n"
     "; on the screen for a moment). 1 = that first world frame is not shown: the loading screen stays until the next, animated frame.\n"
     "HideFirstWorldFrame=1\n"
+    "; Casting a buff or debuff on someone who already holds the maximum is refused, and the game explains it with \"<name> cannot retain any more\n"
+    "; buffs/debuffs\" - but it looked at the caster's buffs instead of the target's, so the message was missing when the target was full. 1 = the\n"
+    "; message checks the target (the refusal and the limits are unchanged; only your own screen is affected). Fix first made by Amlidos' Remastered.\n"
+    "FixMaxBuffsMessage=1\n"
+    "; At every start the game spends a full second measuring the processor speed (busy-waiting on one core), and a second time on a first start. 1 = the\n"
+    "; measurement takes a tenth of a second; the speed it reports is the same. (First made by Amlidos' Remastered.)\n"
+    "FastCpuProbe=1\n"
+    "; Diagnostic, leave it 0: 1 = after each quick measurement the original one-second one runs too, and the log shows both speeds.\n"
+    "CpuProbeCompare=0\n"
     "; Only for a localised game that draws its text with TrueType (Polish, Russian with LANGUAGE.DLL, Czech, Hungarian, Asian): the game frees the\n"
     "; rendered picture of a string the moment any text widget lets go of it, so with dozens of item labels on the screen (they swap strings every\n"
     "; frame) it re-renders thousands of strings a second, and the frame rate falls while they are shown. 1 = a string nobody holds is kept for\n"
@@ -263,17 +280,32 @@ inline constexpr char kRevivalIniText[] =
     "; How the scaled interface is drawn (HudScale above 1). native = straight onto the screen at its full resolution (sharper, and\n"
     "; needed for HudText); layer = drawn at the layout size and then enlarged as one picture (the look of 1.4.2 and earlier).\n"
     "HudRender=native\n"
-    "; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = headings and labels from the original Ringbearer TrueType font\n"
-    "; (scripts\\fonts\\Ringbearer, by Pete Klassen) drawn at your screen's resolution, body text with a sharper upscale of the game's own\n"
-    "; letters; ofl = Cinzel (open licence) instead of Ringbearer; b1 = the sharper upscale only; game = the game's own text, as before.\n"
+    "; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = the game's letters redrawn from the original\n"
+    "; TrueType fonts at your screen's resolution (Ringbearer, Village and Sylfaen: the three font file settings below), so no part of the English text is\n"
+    "; enlarged from the small bitmap letters any more while all three fonts are found; b1 = the sharper upscale of the game's own letters for every face;\n"
+    "; game = the game's own text, as before.\n"
     "HudText=ttf\n"
-    "; The font files for HudText=ttf and HudText=ofl. A name without a drive is from this folder.\n"
+    "; The original Ringbearer TrueType font (by Pete Klassen, scripts\\fonts\\Ringbearer) that HudText=ttf draws the game's Ringbearer text from: headings,\n"
+    "; labels, button captions and item names. A name without a drive is from this folder.\n"
     "HudTextFontFile=scripts/fonts/Ringbearer/RINGM___.TTF\n"
-    "HudTextFontFile2=scripts/fonts/Cinzel/Cinzel.ttf\n"
+    "; The original Village TrueType font (by Mark F. Heiman, freeware, scripts\\fonts\\Village) that HudText=ttf draws the game's Village text from: the\n"
+    "; Handbook tips, the dialogue window and on-screen messages. A letter the file lacks keeps the upscale; an empty or missing file = the upscale for all of it.\n"
+    "HudTextVillageFontFile=scripts/fonts/Village/VillagePlain-4ZK9.ttf\n"
+    "; Sylfaen, the font the game's third face (Slyph) was made from: the quest-log pages and their page numbers, and the small counts. It is a Microsoft font\n"
+    "; that comes with Windows (the original game disc installed it too), so nothing is shipped: a bare file name is looked up in the Windows fonts folder\n"
+    "; (C:\\Windows\\Fonts). A letter it lacks keeps the upscale; an empty or missing file (for example Linux/Proton without Sylfaen) = the upscale for all of it,\n"
+    "; and the log says so.\n"
+    "HudTextSlyphFontFile=sylfaen.ttf\n"
     "; Text of a translated game (HudRender=native, HudScale above 1; games with a Language.dll such as Polish, Czech or Russian, which draw their text\n"
     "; themselves as small pictures of each string). hd = sharp at your screen's resolution; sharp = the small picture enlarged with crisp edges (the look\n"
     "; of 1.4.2 and earlier); game = the game's own soft enlargement (the look of 1.5.0). English and the western languages are not affected.\n"
     "HudTextLocalized=hd\n"
+    "; Size of the mouse pointer (the arrow you move around). The game draws it 32 pixels big whatever the screen, so on a large screen it looks tiny\n"
+    "; next to the interface. auto = the pointer is enlarged to match the interface: by the whole number nearest to how much the interface is\n"
+    "; enlarged (HudScale in the world, the menus' own enlargement in the main menu): a 1080p screen gets 2, 1440p gets 2, 2160p gets 3. Crisp pixels,\n"
+    "; no blur. 1 = the game's own small pointer. 2, 3 or 4 = exactly that many times as big, in every Mode. Where the interface is not enlarged at all\n"
+    "; (Mode=window, Mode=off) auto leaves the pointer at its normal size.\n"
+    "CursorScale=auto\n"
     "; After a failed graphics reset (alt-tab, overlay) retry for 10 seconds instead of ending at once; and never wait longer than\n"
     "; 3 seconds for a lost graphics device inside the game's window (the game waited for ever there: \"not responding\" after a\n"
     "; display change or alt-tab). 0 = the game's behaviour.\n"
@@ -317,7 +349,7 @@ inline constexpr char kRevivalIniText[] =
     "[Graphics]\n"
     "; DS2Graphics.asi: the graphics (GPU) options. Older files had these in [Display]; the plugin still reads them there when\n"
     "; [Graphics] lacks the key, and the plugins move them. DS2Graphics works without DS2Widescreen and in every Mode (borderless,\n"
-    "; window, off); SSAO is still experimental.\n"
+    "; window, off).\n"
     "; Smooths jagged edges of the 3D world (text and interface stay sharp). msaa4+smaa = 4x multisampling plus SMAA: the cleanest\n"
     "; picture (edges, and the leaf cut-outs that multisampling alone leaves jagged); msaa2 / msaa4 / msaa8 = multisampling only (sharp\n"
     "; textures, the same kind of anti-aliasing as dgVoodoo's); smaa = SMAA only (cheapest, slightly softer textures); off = none.\n"
@@ -331,11 +363,13 @@ inline constexpr char kRevivalIniText[] =
     "MenuAntiAliasing=auto\n"
     "; Contrast-adaptive sharpening of the 3D world after anti-aliasing. 0 = off, up to 1 = strongest.\n"
     "Sharpen=0.2\n"
-    "; Experimental ambient occlusion. off, on, or debug-depth / debug-ao (show the depth or the occlusion alone, for testing).\n"
-    "SSAO=off\n"
-    "; SSAO sample radius in game units and strength.\n"
-    "SSAORadius=1.5\n"
-    "SSAOIntensity=3.0\n"
+    "; Ambient occlusion (SSAO): soft shading where surfaces meet - corners, the foot of walls, under overhangs. on, off, or\n"
+    "; debug-depth / debug-ao (show the depth or the occlusion alone, for testing). On NVIDIA cards together with MSAA it costs\n"
+    "; about half a millisecond of processor time per frame (measured at 1080p), well within the frame limit; off saves it.\n"
+    "SSAO=on\n"
+    "; SSAO sample radius in game units and strength (1.5.1 and older: 1.5 and 3.0, hardly visible).\n"
+    "SSAORadius=2.5\n"
+    "SSAOIntensity=4.5\n"
     "; Anisotropic texture filtering (sharper ground textures at a slant). 16 = default, capped at what your graphics card\n"
     "; supports; 0 or 1 = the game's own filtering; 2, 4, 8 = weaker.\n"
     "Anisotropy=16\n"
@@ -474,6 +508,18 @@ inline constexpr char kRevivalIniText[] =
     "\n"
     "\n"
     "; ======================================================================================================================\n"
+    "; DS2Ghost.asi - EXPERIMENTAL, not in the download: other players as ghosts in a shared town (docs/mmo/world-service.md)\n"
+    "; ======================================================================================================================\n"
+    "\n"
+    "[Online]\n"
+    "; EXPERIMENTAL, only DS2Ghost.asi reads it (and only when DS2Ghost.ini has Enabled=1). Address of a ghost hub server (host name or IP):\n"
+    "; the plugin then sends where you are and how you look to it and shows the other players in your town as ghosts. Empty = off.\n"
+    "HubServer=\n"
+    "; UDP port of the hub server.\n"
+    "HubPort=47900\n"
+    "\n"
+    "\n"
+    "; ======================================================================================================================\n"
     "; All plugins - the log file\n"
     "; ======================================================================================================================\n"
     "\n"
@@ -496,62 +542,64 @@ inline constexpr char kRevivalIniText[] =
     "; setting, a value that is still the old default is changed once, then this number is raised so it is never done again (a file\n"
     "; without this line is from 1.2.x). Values you set yourself are never touched. (3: the explanatory comments of older files were\n"
     "; refreshed once; the plugins keep them current at later starts.)\n"
-    "Version=6\n";
+    "Version=7\n";
 // Hashes of the comment blocks earlier versions shipped (mods/common/ini_comment_history.txt, kept by
 // tools/ini_comment_history.py): the plugins refresh only such blocks in a player's file (settings_file.h RefreshComments).
 inline constexpr unsigned long long kShippedCommentRuns[] = {
     0x012F73757582E777ULL, 0x0217D0B5CE4F1780ULL, 0x0466B52023EF0273ULL, 0x062F905D261113A4ULL,
     0x06CB22ECE63134E6ULL, 0x06CCF54106BD9B48ULL, 0x071968A9CF3AC6C2ULL, 0x0A387F93706CCE26ULL,
     0x0AA666F42ED3A285ULL, 0x0C916E047B457058ULL, 0x0D3AEB65921C3F97ULL, 0x0E057E2A9450EA9DULL,
-    0x0F90C586B2806404ULL, 0x104AA70850C10ACCULL, 0x14878C5AD61E1FD2ULL, 0x152400DD87BAB42EULL,
-    0x16A2432CF48A0937ULL, 0x16A5BFE777B43A03ULL, 0x16C13792E482AC26ULL, 0x18D108A79CF08BDFULL,
-    0x19B1CB1E214BDD83ULL, 0x1C638E3457743848ULL, 0x1E0EDE8C69644245ULL, 0x2028C93A89919906ULL,
-    0x2199534EEF945BC6ULL, 0x21FBC97AEE245261ULL, 0x2309674E02F7EC47ULL, 0x241E22FBD4885B72ULL,
-    0x253FF65918E3A078ULL, 0x26A3AB49878C3227ULL, 0x272C3D1D081A93F7ULL, 0x275C6254C15A109BULL,
-    0x27DE43553A852326ULL, 0x29375DFDCBD23DE5ULL, 0x2AFFF2D626CE8067ULL, 0x2B0056B63CE84524ULL,
-    0x2B064E92DA9B84D4ULL, 0x2CEFF45263F68D2AULL, 0x2E38F1A52C490541ULL, 0x2E53C709FBB4DD56ULL,
-    0x2ED66CA566EE1C8DULL, 0x2FDBEBFB0F509834ULL, 0x30E509CF0A060822ULL, 0x3113817A4564269BULL,
-    0x31934870C2C735F9ULL, 0x319FD74071FE22D4ULL, 0x33764B93DCAEC98EULL, 0x33DBF9C5BABE5BEEULL,
-    0x349D5C75D6B6D213ULL, 0x34F9BC089EF8A6F7ULL, 0x3556D36A0AD41D13ULL, 0x35A8CB50B363A658ULL,
-    0x35DE7C528BC6D8CFULL, 0x368A593A21483930ULL, 0x3A31B15C672D4CC8ULL, 0x3B5887E2F07127F7ULL,
-    0x3BE9ED1A16C13147ULL, 0x3C88B8DE92DAE81BULL, 0x3C9AFBB90B02880BULL, 0x3D303D968A37D2BEULL,
-    0x3DAD884BF911B825ULL, 0x43628AA87D725C10ULL, 0x440D35A0BCF7F28EULL, 0x44C9E2E6EBBEECF3ULL,
-    0x45214468A304D844ULL, 0x45755C71005FD1F5ULL, 0x45EAA86FF582BA7CULL, 0x46E93975A61E10F5ULL,
-    0x46F2F51FC770432AULL, 0x47A9E7042B351100ULL, 0x4866F9B25A4ECA5CULL, 0x4867CC5BCDDCA16FULL,
-    0x4D4062BEF257937EULL, 0x4D800FCCA281AFF0ULL, 0x4D8022156FE763B9ULL, 0x525BF65831E0DA8BULL,
-    0x533058250FBB773BULL, 0x54ACD0DB476BA20BULL, 0x559D623A6B435377ULL, 0x5788DD93486BE9AAULL,
-    0x57E24FCDE6BEC989ULL, 0x586FE9EC6221D9FDULL, 0x590F9E54943F94B1ULL, 0x592DD2704A8C0F80ULL,
-    0x59D49AE125AC45DBULL, 0x5AC58756C7F23BA8ULL, 0x5ACE55FAF85214D1ULL, 0x5CF8240534F0FA8EULL,
-    0x5D85258381EE3F1DULL, 0x5FF0E6702E772A54ULL, 0x611549DCA650AF1DULL, 0x616C9272914F233DULL,
-    0x61727510473D08D0ULL, 0x6186E84D64DB2A90ULL, 0x6448C892B4F7BFD2ULL, 0x65034434688FB91FULL,
-    0x65302F4885A6DEF4ULL, 0x686B1E88DDB03966ULL, 0x68F1B603917BFF87ULL, 0x68F357513888B520ULL,
+    0x0F90C586B2806404ULL, 0x104AA70850C10ACCULL, 0x13365A08E94AFBFBULL, 0x14878C5AD61E1FD2ULL,
+    0x152400DD87BAB42EULL, 0x16A2432CF48A0937ULL, 0x16A5BFE777B43A03ULL, 0x16C13792E482AC26ULL,
+    0x18D108A79CF08BDFULL, 0x19B1CB1E214BDD83ULL, 0x1C638E3457743848ULL, 0x1E0EDE8C69644245ULL,
+    0x2028C93A89919906ULL, 0x2199534EEF945BC6ULL, 0x21FBC97AEE245261ULL, 0x2309674E02F7EC47ULL,
+    0x241E22FBD4885B72ULL, 0x253FF65918E3A078ULL, 0x26A3AB49878C3227ULL, 0x272C3D1D081A93F7ULL,
+    0x275C6254C15A109BULL, 0x27DE43553A852326ULL, 0x29375DFDCBD23DE5ULL, 0x2AFFF2D626CE8067ULL,
+    0x2B0056B63CE84524ULL, 0x2B064E92DA9B84D4ULL, 0x2CEFF45263F68D2AULL, 0x2E38F1A52C490541ULL,
+    0x2E53C709FBB4DD56ULL, 0x2ED66CA566EE1C8DULL, 0x2FDBEBFB0F509834ULL, 0x30E509CF0A060822ULL,
+    0x3113817A4564269BULL, 0x31934870C2C735F9ULL, 0x319FD74071FE22D4ULL, 0x33764B93DCAEC98EULL,
+    0x33DBF9C5BABE5BEEULL, 0x349D5C75D6B6D213ULL, 0x34F9BC089EF8A6F7ULL, 0x3556D36A0AD41D13ULL,
+    0x35A8CB50B363A658ULL, 0x35DE7C528BC6D8CFULL, 0x368A593A21483930ULL, 0x3A31B15C672D4CC8ULL,
+    0x3B5887E2F07127F7ULL, 0x3BC8187A76F14023ULL, 0x3BE9ED1A16C13147ULL, 0x3C88B8DE92DAE81BULL,
+    0x3C9AFBB90B02880BULL, 0x3D303D968A37D2BEULL, 0x3DAD884BF911B825ULL, 0x427B93A7FC888983ULL,
+    0x43628AA87D725C10ULL, 0x440D35A0BCF7F28EULL, 0x44C9E2E6EBBEECF3ULL, 0x45214468A304D844ULL,
+    0x45755C71005FD1F5ULL, 0x45EAA86FF582BA7CULL, 0x46E93975A61E10F5ULL, 0x46F2F51FC770432AULL,
+    0x47A9E7042B351100ULL, 0x4866F9B25A4ECA5CULL, 0x4867CC5BCDDCA16FULL, 0x4D4062BEF257937EULL,
+    0x4D800FCCA281AFF0ULL, 0x4D8022156FE763B9ULL, 0x525BF65831E0DA8BULL, 0x533058250FBB773BULL,
+    0x54ACD0DB476BA20BULL, 0x559D623A6B435377ULL, 0x5788DD93486BE9AAULL, 0x57E24FCDE6BEC989ULL,
+    0x586FE9EC6221D9FDULL, 0x590F9E54943F94B1ULL, 0x592DD2704A8C0F80ULL, 0x59D49AE125AC45DBULL,
+    0x5AC58756C7F23BA8ULL, 0x5ACE55FAF85214D1ULL, 0x5CF8240534F0FA8EULL, 0x5D85258381EE3F1DULL,
+    0x5FF0E6702E772A54ULL, 0x611549DCA650AF1DULL, 0x616C9272914F233DULL, 0x61727510473D08D0ULL,
+    0x6186E84D64DB2A90ULL, 0x6448C892B4F7BFD2ULL, 0x65034434688FB91FULL, 0x65302F4885A6DEF4ULL,
+    0x67D16406D6B4D8A6ULL, 0x686B1E88DDB03966ULL, 0x68F1B603917BFF87ULL, 0x68F357513888B520ULL,
     0x697925413FF1D389ULL, 0x6F1FE14CC0D1BF0FULL, 0x73CBD6C514945BD7ULL, 0x73D19F3713A8404FULL,
-    0x77320CC3AE14A19BULL, 0x775A6AE32C1E1D37ULL, 0x77744256F5FBCE41ULL, 0x78AAF6DB5008C11FULL,
-    0x7951A5B8F1E33DE8ULL, 0x79552C2107E5230EULL, 0x795BA7E6938CE5D8ULL, 0x7A6FB33445A65E89ULL,
-    0x7B0D4230B7D7FEEBULL, 0x7D05891B140FA4D4ULL, 0x7DB832E7CAC265F5ULL, 0x7EBE0052A0BB93D6ULL,
-    0x803016F5C025D3ACULL, 0x80817C49F149A999ULL, 0x864C11183DC558CEULL, 0x86F81486ABCA2501ULL,
-    0x875D5BE3CED759E2ULL, 0x87A78D7133D7CB86ULL, 0x895F912272ACE2C5ULL, 0x896271B51E3D0C33ULL,
-    0x89C889F7BDFE428CULL, 0x8A4277995688BD6DULL, 0x8B27437DA9A22FE5ULL, 0x9093DD2101D70825ULL,
-    0x90CDCD067919A988ULL, 0x918E51E7FEEA1C2DULL, 0x94309E99AF64A0CEULL, 0x94757BEC116E7DD2ULL,
-    0x9509916F8920ADB8ULL, 0x9544AD2908FF2319ULL, 0x958583354CC1A7B8ULL, 0x9585AE68A38543F4ULL,
-    0x9741F51445B5AAB3ULL, 0x9BEE8CFE5F944C1BULL, 0x9C06F688ED031E08ULL, 0x9D4840B29E375F6CULL,
-    0x9ED19B0EAB930FD1ULL, 0x9EE5ED6238E30C7AULL, 0x9F0364FC3D041C9DULL, 0xA1036C4249557E11ULL,
+    0x77320CC3AE14A19BULL, 0x775A6AE32C1E1D37ULL, 0x77744256F5FBCE41ULL, 0x788A8DFE5230A51EULL,
+    0x78AAF6DB5008C11FULL, 0x7951A5B8F1E33DE8ULL, 0x79552C2107E5230EULL, 0x795BA7E6938CE5D8ULL,
+    0x79F146371BED37D2ULL, 0x7A6FB33445A65E89ULL, 0x7B0D4230B7D7FEEBULL, 0x7D05891B140FA4D4ULL,
+    0x7DB832E7CAC265F5ULL, 0x7EBE0052A0BB93D6ULL, 0x803016F5C025D3ACULL, 0x80817C49F149A999ULL,
+    0x808FA8E36562CBF9ULL, 0x864C11183DC558CEULL, 0x86F81486ABCA2501ULL, 0x875D5BE3CED759E2ULL,
+    0x87A78D7133D7CB86ULL, 0x895F912272ACE2C5ULL, 0x896271B51E3D0C33ULL, 0x89C889F7BDFE428CULL,
+    0x8A4277995688BD6DULL, 0x8B27437DA9A22FE5ULL, 0x9093DD2101D70825ULL, 0x90CDCD067919A988ULL,
+    0x918E51E7FEEA1C2DULL, 0x94309E99AF64A0CEULL, 0x94757BEC116E7DD2ULL, 0x9509916F8920ADB8ULL,
+    0x9544AD2908FF2319ULL, 0x958583354CC1A7B8ULL, 0x9585AE68A38543F4ULL, 0x9741F51445B5AAB3ULL,
+    0x9BEE8CFE5F944C1BULL, 0x9C06F688ED031E08ULL, 0x9D4840B29E375F6CULL, 0x9ED19B0EAB930FD1ULL,
+    0x9EE5ED6238E30C7AULL, 0x9F0364FC3D041C9DULL, 0x9F0A294F75B19BA7ULL, 0xA1036C4249557E11ULL,
     0xA1CD7033749CF6BBULL, 0xA1EF014DE2223A73ULL, 0xA47278AD26D0EDEBULL, 0xAD7052415431DD71ULL,
     0xAD87CC0FDAA5ACD2ULL, 0xAE2CD912D56BF07BULL, 0xAF3D1947D3F0CD3FULL, 0xB2860DAEA2B810CAULL,
     0xB2FB8B3D65967B6BULL, 0xB33CA2FC344E29D9ULL, 0xB573E5E05274D361ULL, 0xB8231A4F9F947718ULL,
     0xB963C816EECE5D97ULL, 0xBB9C2A2B2607C92DULL, 0xBC88E9260138B1D5ULL, 0xBCBFCBE86CCCD73EULL,
-    0xBF1AB3E430A72721ULL, 0xC5D97B4CB648D314ULL, 0xC614B9E8D8DC4118ULL, 0xC718598DC7FD50A2ULL,
-    0xC87B9D6DAD1E5A74ULL, 0xC8CBB0C80799CAB7ULL, 0xC9EDDA830DADC0DFULL, 0xCEC2587E1209177BULL,
-    0xCEEFB8C0FB11E72CULL, 0xD4554685203E37E7ULL, 0xD4DBFA16E31D2CD5ULL, 0xD711D3EFDEAD9B08ULL,
-    0xD732D31F761E07B3ULL, 0xD7CAA94B5A49D68CULL, 0xD981431CECF9FFE6ULL, 0xDD2A2F54842A3E88ULL,
-    0xDE551E7E70C8BA55ULL, 0xDE63DB08A7511052ULL, 0xDE825A9A4CD92DD0ULL, 0xE059044025FC7557ULL,
-    0xE0E16E9C5BA30619ULL, 0xE1034DBBA75A5767ULL, 0xE1886A22373007CEULL, 0xE1BE907DDE2F1980ULL,
-    0xE3D7D08FE9E63387ULL, 0xE48DB595F52372BCULL, 0xE71109859CA3C567ULL, 0xEA08F7C49EE5FCC3ULL,
-    0xEA45EF5AAFE7B4BEULL, 0xEB9430B0472041C7ULL, 0xED12EBAAA76960CAULL, 0xEF4D24E8B838F958ULL,
-    0xEFEDFE0A16CB1BEFULL, 0xF090F5CB22AB4147ULL, 0xF12E7B67D35F8C15ULL, 0xF36B8969C4A3E102ULL,
-    0xF5871F60AA262F4FULL, 0xF5A3D6A78806A361ULL, 0xF5AC12225DD5F287ULL, 0xF61655BBA7DD02E1ULL,
-    0xF73B631A4FB22E12ULL, 0xF76883925BFCC8DEULL, 0xF8EB6F14E01A51C5ULL, 0xF99347E7B1D77869ULL,
-    0xFABDFAAA93B1F6FCULL, 0xFAD5984539462F62ULL, 0xFB66C1AF46E32A46ULL, 0xFCAE74810177DDC3ULL,
-    0xFF341E399EA11DA6ULL,
+    0xBF1AB3E430A72721ULL, 0xC4EF3104735CD0E2ULL, 0xC5D97B4CB648D314ULL, 0xC614B9E8D8DC4118ULL,
+    0xC718598DC7FD50A2ULL, 0xC87B9D6DAD1E5A74ULL, 0xC8CBB0C80799CAB7ULL, 0xC9EDDA830DADC0DFULL,
+    0xCEC2587E1209177BULL, 0xCEEFB8C0FB11E72CULL, 0xD4554685203E37E7ULL, 0xD4DBFA16E31D2CD5ULL,
+    0xD711D3EFDEAD9B08ULL, 0xD732D31F761E07B3ULL, 0xD7CAA94B5A49D68CULL, 0xD981431CECF9FFE6ULL,
+    0xDD2A2F54842A3E88ULL, 0xDE551E7E70C8BA55ULL, 0xDE63DB08A7511052ULL, 0xDE825A9A4CD92DD0ULL,
+    0xE059044025FC7557ULL, 0xE0E16E9C5BA30619ULL, 0xE1034DBBA75A5767ULL, 0xE1886A22373007CEULL,
+    0xE1BE907DDE2F1980ULL, 0xE3D7D08FE9E63387ULL, 0xE48DB595F52372BCULL, 0xE71109859CA3C567ULL,
+    0xEA08F7C49EE5FCC3ULL, 0xEA45EF5AAFE7B4BEULL, 0xEB9430B0472041C7ULL, 0xED12EBAAA76960CAULL,
+    0xEF4D24E8B838F958ULL, 0xEFEDFE0A16CB1BEFULL, 0xF090F5CB22AB4147ULL, 0xF12E7B67D35F8C15ULL,
+    0xF36B8969C4A3E102ULL, 0xF5871F60AA262F4FULL, 0xF5A3D6A78806A361ULL, 0xF5AC12225DD5F287ULL,
+    0xF61655BBA7DD02E1ULL, 0xF73B631A4FB22E12ULL, 0xF76883925BFCC8DEULL, 0xF8EB6F14E01A51C5ULL,
+    0xF99347E7B1D77869ULL, 0xFABDFAAA93B1F6FCULL, 0xFAD5984539462F62ULL, 0xFB66C1AF46E32A46ULL,
+    0xFCAE74810177DDC3ULL, 0xFF341E399EA11DA6ULL,
 };
 }  // namespace ds2

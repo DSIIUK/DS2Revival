@@ -1095,6 +1095,10 @@ namespace widescreen::hud {
 
 bool InstallBwPortraitShift();   // portrait.cpp
 
+// The scale the interface is drawn at now, or is about to be drawn at (the world has been entered, its first frame not yet: the pointer
+// must not flicker small meanwhile) (1 = none: the front end, or HudScale off); the mouse pointer follows it (cursor.cpp).
+float InterfaceScale() { return g_active || g_pending ? g_scale : 1.0f; }
+
 
 void SetWideMenus(bool on) {
     g_wideMenus = on;

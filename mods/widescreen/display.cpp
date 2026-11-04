@@ -50,6 +50,7 @@ void WorldFinished(IDirect3DDevice9* dev);
 bool BindInterface(IDirect3DDevice9* dev);
 bool BindRadar(IDirect3DDevice9* dev, void* radar);
 void UnbindInterface();
+float InterfaceScale();
 }  // namespace widescreen::hud
 
 namespace widescreen::winrobust {
@@ -90,9 +91,16 @@ bool Install();
 
 namespace widescreen::remix {
 bool Wanted(const ds2::Ini& ini);
+bool CursorFix();
 void DeviceCreated(IDirect3DDevice9* dev, UINT width, UINT height);
-bool OnSetCursor();
 }  // namespace widescreen::remix
+
+namespace widescreen::cursor {   // cursor.cpp: the pointer at the interface's size ([Display] CursorScale)
+bool Wanted(const ds2::Ini& ini, bool remix);
+void DeviceCreated(IDirect3DDevice9* dev, bool windowed);
+void Frame(IDirect3DDevice9* dev);
+bool OnSetCursor();
+}  // namespace widescreen::cursor
 
 namespace {
 
@@ -771,8 +779,11 @@ void OnBeforeReset(IDirect3DDevice9* dev) {
     widescreen::bwbackdrop::ReleaseAll();
 }
 
+bool g_cursorOn = false;   // cursor.cpp has its hooks ([Display] CursorScale is not 1)
+
 void OnCreated(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
     NoteBackBuffer(dev, pp, big);
+    if (g_cursorOn) widescreen::cursor::DeviceCreated(dev, pp->Windowed != FALSE);
     if (g_remix) {   // Remix profile: only the remix.cpp hooks (sky, off-screen passes)
         widescreen::remix::DeviceCreated(dev, pp->BackBufferWidth, pp->BackBufferHeight);
     } else if (g_hudOn) {
@@ -781,12 +792,20 @@ void OnCreated(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big)
     }
 }
 
-void OnAfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) { NoteBackBuffer(dev, pp, big); }
+void OnAfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
+    NoteBackBuffer(dev, pp, big);
+    if (g_cursorOn) widescreen::cursor::DeviceCreated(dev, pp->Windowed != FALSE);
+}
+
+bool g_frameHud = false;   // the Frame stage also serves the HUD layer (the cursor follows the interface scale in any case)
 
 void OnFrame(IDirect3DDevice9* dev) {
     const LONGLONG t0 = PerfOn() ? PerfNow() : 0;
-    widescreen::hud::Revalidate(dev);
-    widescreen::bwbackdrop::Frame(dev);
+    if (g_frameHud) {
+        widescreen::hud::Revalidate(dev);
+        widescreen::bwbackdrop::Frame(dev);
+    }
+    if (g_cursorOn) widescreen::cursor::Frame(dev);
     if (t0) g_perf.frameUs += (PerfNow() - t0) * 1e6 / g_perf.freq;
 }
 
@@ -847,8 +866,8 @@ LRESULT CALLBACK DisplayWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ReleaseStaleModifiers(h);
         return r;
     }
-    // RTX Remix: the game's D3D9 hardware cursor is set here (remix.cpp RemixCursor)
-    if (g_remix && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && widescreen::remix::OnSetCursor()) return TRUE;
+    // The Windows cursor of cursor.cpp (the Remix profile, or Direct3D refused the enlarged device cursor)
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && widescreen::cursor::OnSetCursor()) return TRUE;
     if (g_mode == Mode::Window) {
         if (!WinVirt()) return CallWindowProcA(g_origProc, h, msg, wp, lp);
         if (msg == WM_SIZE || msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED || msg == WM_EXITSIZEMOVE) {
@@ -1473,6 +1492,19 @@ void WorldSize(int* w, int* h) {
 // The world is drawn at the monitor's size / Resolution and the HUD scale applies: our borderless window, or the exclusive fullscreen of Mode=fullscreen.
 bool Borderless() { return (g_mode == Mode::Borderless && g_wnd) || g_mode == Mode::Fullscreen; }
 
+// The scale of the interface on screen now, for the mouse pointer (cursor.cpp): the front end's enlargement (the game's picture is
+// fitted into the real client area at Present: DestRect, Mode=borderless and the scaled front end of Mode=window) or the HUD scale
+// of the world, whichever is larger. 1 = the interface is drawn at the game's own size.
+float CursorInterfaceScale() {
+    float menu = 1.0f;
+    if (Virtualized(g_wnd) && g_vh > 0) {
+        const RECT d = DestRect();
+        menu = static_cast<float>(d.bottom - d.top) / static_cast<float>(g_vh);   // (the fit keeps the aspect: height = width ratio)
+    }
+    const float hud = widescreen::hud::InterfaceScale();
+    return menu > hud ? (menu < 1.0f ? 1.0f : menu) : hud;
+}
+
 bool WideMenusOn() { return g_wideMenus && g_inFrontEnd; }   // the wide front end is what the game is showing
 
 // WideMenus: the front end window is wider than its 4:3 layout (800x600 / 1024x768): the layout size and the window's size.
@@ -1638,6 +1670,17 @@ void InstallDisplay(const ds2::Ini& ini) {
     bool remixHooks = remix && widescreen::remix::Wanted(ini);
     bool hud = !remix && (hudMode || ini.Bool("HudDev", "HudTestWindowed", false)) && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
     bool photo = !remix && widescreen::photo::Wanted();
+    // The mouse pointer at the interface's size (cursor.cpp). The hooks are needed where the interface can be larger than the game's own
+    // size: an explicit CursorScale of 2 or more in any Mode, and auto where the menus or the HUD are enlarged (borderless, fullscreen, the
+    // scaled front end of Mode=window, the Remix profile); Mode=off and a plain window keep the game's own pointer under auto.
+    const bool cursorWanted = widescreen::cursor::Wanted(ini, remix);
+    char cursorScale[16];
+    ini.String("Display", "CursorScale", "auto", cursorScale, sizeof(cursorScale));
+    const bool cursorAuto = _stricmp(cursorScale, "auto") == 0;
+    const bool cursorOn = cursorWanted && (!remix || widescreen::remix::CursorFix()) &&
+                          (cursorAuto ? (remix || borderless || fullscreen || g_winMenus || hud) : std::atoi(cursorScale) >= 2);
+    g_cursorOn = cursorOn;
+    g_frameHud = hud;
     // The dim behind the pause / defeat menus covers the whole interface in every Mode and at every HudScale (dimfix.cpp: an event hook
     // on the game's interface activation, no per-frame work)
     widescreen::dimfix::Install();
@@ -1648,7 +1691,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     // A window can hold one flip swap chain: replacing the device needs the old one gone, and something (the owner's PC, 86 threads) keeps it
     // alive, so CreateDeviceEx is refused with 0x80070005 at the first world and the fallback device shows a black world.
     if (flipModel) reuseDevice = true;
-    if (menus || hud || photo || remixHooks || borderless || reuseDevice || shellSync || radarFilter || g_winMenus || flipModel) {
+    if (menus || hud || photo || remixHooks || borderless || reuseDevice || shellSync || radarFilter || g_winMenus || flipModel || cursorOn) {
         const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
         if (hub) {
             if (!g_revalidate) hub->SetRevalidate(false);
@@ -1672,15 +1715,15 @@ void InstallDisplay(const ds2::Ini& ini) {
             cb.name = "DS2Widescreen display";
             cb.priority = ds2::d3dhub::kPrioHud;
             if (menus || g_winMenus) cb.AdjustParams = OnAdjustParams;
-            if (menus || hud || remixHooks || reuseDevice || g_winMenus) {
+            if (menus || hud || remixHooks || reuseDevice || g_winMenus || cursorOn) {
                 cb.BeforeCreate = OnBeforeCreate;
                 cb.BeforeReset = OnBeforeReset;
                 cb.Created = OnCreated;
                 cb.AfterReset = OnAfterReset;
             }
-            if (hud) cb.Frame = OnFrame;
+            if (hud || cursorOn) cb.Frame = OnFrame;
             if (borderless || hud || g_winMenus) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
-            DWORD haveMain = (menus || hud || remixHooks || borderless || reuseDevice || g_winMenus) ? hub->Register(&cb) : 0;   // photo mode registers its own below
+            DWORD haveMain = (menus || hud || remixHooks || borderless || reuseDevice || g_winMenus || cursorOn) ? hub->Register(&cb) : 0;   // photo mode registers its own below
             if (hud) {
                 ds2::d3dhub::Callbacks h;
                 h.name = "DS2Widescreen HUD scale";

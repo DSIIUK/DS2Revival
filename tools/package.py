@@ -129,7 +129,7 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
   scripts\\DS2Graphics.asi       the picture: anti-aliasing (4x multisampling plus SMAA, no dgVoodoo needed)
                                  and sharpening of the 3D world (text and interface stay sharp; the 3D scenes of
                                  the hero menus are smoothed too), anisotropic texture filtering, the Video option "Shaders"
-                                 that the game forgot at every start, optional SSAO, shadow size, finer glow (built
+                                 that the game forgot at every start, ambient occlusion (SSAO, on by default; SSAO=off turns it off), shadow size, finer glow (built
                                  in memory, no files), and the black
                                  hero portraits above 1280 pixels wide. Works on its own too, in any
                                  window mode. Delete it for the game's own picture; DS2Widescreen then keeps
@@ -241,7 +241,7 @@ Firewall: the first time you host, Windows asks whether Dungeon Siege II may use
 players connect directly instead of through the relay (Relay=off in DS2Revival.ini [Network] to force that).
 
 Credits: Bati found the slowdown of Polish and other translated games over a long session and helped to pin it down. Finoderi tested DS2 Revival
-and sent detailed reports. Third-party parts (Ultimate ASI Loader by ThirteenAG, SMAA, the Ringbearer and Cinzel fonts) are listed in THIRD-PARTY-NOTICES.txt.
+and sent detailed reports. Third-party parts (Ultimate ASI Loader by ThirteenAG, SMAA, the Ringbearer and Village fonts) are listed in THIRD-PARTY-NOTICES.txt.
 Thanks also to SiegeTheDay and the Dungeon Siege community whose mods and posts showed how problems were fixed.
 
 Settings: the first time the game starts, the plugins create DS2Revival.ini next to DungeonSiege2.exe, the one settings file of all plugins,
@@ -320,8 +320,9 @@ def build(with_controller=False):
         f.write(README)
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
     # The fonts of [Display] HudText (scripts\\fonts): Ringbearer with the complete contents of its original archive (its
-    # licence allows free distribution only that way), Cinzel with its SIL Open Font License.
-    for face in ('Ringbearer', 'Cinzel'):
+    # licence allows free distribution only that way), Village (freeware, Mark F. Heiman) with its author's read-me.
+    # Cinzel (mods/widescreen/fonts/Cinzel) is kept private by the owner's decision of 2026-11-03: not in the zip, not in the public export.
+    for face in ('Ringbearer', 'Village'):
         shutil.copytree(os.path.join(ROOT, 'mods', 'widescreen', 'fonts', face), os.path.join(DIST, 'scripts', 'fonts', face))
     if with_controller:   # opt-in preview: a folder beside scripts\, never loaded until the player copies it in
         opt = os.path.join(DIST, 'Optional - controller')

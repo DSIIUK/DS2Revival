@@ -45,7 +45,26 @@ bool BuildB2(const Source& s, int K, std::vector<uint32_t>& out);
 struct TtfFace;
 TtfFace* LoadTtf(const wchar_t* path);   // AddFontResourceEx(FR_PRIVATE) + the family name from the file; null on failure
 void FreeTtf(TtfFace* f);
-bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, float gain = 0, float blur = 0);   // gain, blur: 0 = the tunables
+// Per-atlas drawing choices of BuildTtf.
+struct TtfStyle {
+    bool smallCaps = false;   // the atlas's lowercase cells hold small capitals (SmallCapsAtlas): draw the face's capital into them
+    bool fringeBox = false;   // the glyph is fitted to the game's ink box including the soft fringe just outside its solid part (Slyph; Ringbearer and Village keep the plain box)
+    bool lightDots = false;  // glyphs whose ink box is at most 3x3 atlas pixels (full stop, middle dot, apostrophe) get less of the extra weight, so they do not turn into blobs
+    bool shadow = true;      // a light atlas without a dark outline gets a soft dark shadow under the glyph (Village); off for a face that has none
+};
+// True when the atlas's lowercase letters are small capitals: the ascender letters (b d h k l) are as tall as the x-height letters (x z v w) in the
+// game's own cells (the 16 px Slyph atlases: 9 and 9 pixels; the 12 px ones, real lowercase: 8 and 5). Decided from the atlas, not from its name.
+bool SmallCapsAtlas(const Source& s);
+// True when the atlas's glyphs are dark ink with no lit strokes at all (the Slyph -black atlases: pure alpha, colour 0): the ink is then found by
+// its alpha, the glyph keeps the atlas's own dark colour and no outline or shadow is made.
+bool DarkInkAtlas(const Source& s);
+// gain, blur: 0 = the tunables. base: an atlas of the same size (such as BuildB1's) to start from: a cell with ink in the game's atlas but no glyph
+// in the face keeps the base's pixels, and its byte is appended to `fallback` (without a base such a cell stays empty).
+bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, float gain = 0, float blur = 0, const std::vector<uint32_t>* base = nullptr,
+              std::vector<int>* fallback = nullptr, const TtfStyle* style = nullptr);
+// Draw the glyph of Unicode character `unicode` for the Windows-1252 byte `c` (-1: the face has no glyph for c; the fallback stays). Per-face
+// corrections for a font whose character map differs from the original's.
+void TtfSubstitute(TtfFace& f, int c, int unicode);
 
 // Edge sharpness of one text line's coverage: the 10-90 percent edge width in pixels along the rows (median over edges); see hudatlas_test.
 }  // namespace widescreen::hudatlas

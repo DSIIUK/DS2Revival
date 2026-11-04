@@ -204,6 +204,17 @@ not modified (the plugin draws its letters at run time). Ringbearer is based on 
 (c) 2001-2003 New Line Cinema and Wingnut Films.
 
 ------------------------------------------------------------------------------
-scripts\fonts\Cinzel - the Cinzel font by Natanael Gama
+scripts\fonts\Village - the Village font by Mark F. Heiman (1994)
 ------------------------------------------------------------------------------
-SIL Open Font License 1.1, see scripts\fonts\Cinzel\OFL.txt.
+Freeware, included unchanged with the author's read-me (Village.wri) and a short README.txt. From the read-me: "This font is
+freeware. You may copy and distribute it to your heart's content with no obligation whatsoever. [...] Just don't claim it as your
+own work". Source: https://www.fontspace.com/village-font-f9456 . It is the face the game draws its body text in; the plugin
+draws the letters of that text from the file at run time.
+
+------------------------------------------------------------------------------
+Sylfaen - the Sylfaen font by Microsoft (NOT included)
+------------------------------------------------------------------------------
+Part of Windows (C:\Windows\Fonts\sylfaen.ttf); the original game disc installed it too. It is not included in DS2 Revival and
+nothing of it is copied: with [Display] HudTextSlyphFontFile the plugin reads the copy that is already on your PC and draws the
+letters of the game's Slyph text (quest-log pages, small counts) from it at run time. Without that file the text keeps the
+sharper upscale of the game's own letters.

@@ -13,10 +13,15 @@
 //   game  the game's own atlas (no swap)
 //   win   a Windows face (Palatino Linotype Bold) drawn by GDI into the cells, row colours from the game's cell, shadow
 //   ttf   Ringbearer headings/labels from the original TrueType (HudTextFontFile), fitted glyph by glyph to the game's glyph boxes;
-//         Village and Slyph (no TrueType exists) use b1
+//         Village body text (Handbook tips, dialogue, messages) from the original Village TrueType (HudTextVillageFontFile; a character
+//         the file lacks keeps its b1 cell, no file = b1 for all of it); Slyph (journal pages, tooltips, small counts) from Microsoft
+//         Sylfaen, which the original disc installs for it (HudTextSlyphFontFile, by default the copy in the Windows fonts folder: nothing is
+//         shipped; no file = b1). The 16 px Slyph atlases are small capitals (their lowercase cells hold capitals: hudatlas SmallCapsAtlas),
+//         the 12 px ones real lowercase; the -black atlases are dark ink with no lit stroke (hudatlas DarkInkAtlas)
 //   b1    the game's own atlas upscaled with an edge-preserving pixel-art filter
 //   b2    a signed distance field rebuilt from the game's glyph coverage, rendered crisp
-//   ofl   like ttf with another file (HudTextFontFile2: an OFL lookalike such as Cinzel) for the Ringbearer atlases
+//   ofl   like ttf with another file ([HudDev] HudTextFontFile2: an OFL lookalike such as Cinzel, not shipped) for the Ringbearer atlases;
+//         without that file the Ringbearer atlases are made as in ttf
 // Nothing of the game's data or fonts is copied: the atlases are generated at run time from the installed game's own texture.
 #include "../common/patch.h"
 #include "hudatlas.h"
@@ -26,8 +31,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -49,17 +56,25 @@ float g_shadow = 0.55f;
 int g_kSetting = 0;        // HudTextK: 0 = by the scale
 char g_fontFile[MAX_PATH] = "";    // HudTextFontFile: the TrueType of mode ttf (the original Ringbearer); HudTextFontFile2: mode ofl
 char g_fontFile2[MAX_PATH] = "";
+char g_villageFile[MAX_PATH] = "";   // HudTextVillageFontFile: the Village TrueType (modes ttf and ofl; a missing or empty file = b1)
+char g_slyphFile[MAX_PATH] = "";     // HudTextSlyphFontFile: Sylfaen (a bare file name = the Windows fonts folder; empty or missing = b1 for Slyph)
+float g_villageGain = 1.2f, g_villageBlur = 0.2f;   // the Village TrueType's weight
+float g_slyphGain = 1.5f, g_slyphBlur = 0.3f;       // Sylfaen's weight
 float g_oflGain = 2.6f, g_oflBlur = 0.42f;   // the lookalike (Cinzel) is lighter than Ringbearer: more weight
-hudatlas::TtfFace* g_ttf[2] = {};
-bool g_ttfTried[2] = {};
+hudatlas::TtfFace* g_ttf[4] = {};   // 0 Ringbearer, 1 the ofl lookalike, 2 Village, 3 Slyph (Sylfaen)
+bool g_ttfTried[4] = {};
 void* g_font = nullptr;   // the RapiFont drawing text right now (null outside its draw call)
 
 using DrawText_t = int(__fastcall*)(void* font, void* edx, int x, int y, const char* text, float scale, char flag);
 DrawText_t g_drawText = nullptr;
 
+bool g_trace = false;   // [HudDev] HudTextTrace=1: log which font draws which text (to see where each face is used), once per font per 1.5 s
+void TraceDraw(void* font, const char* text);
+
 int __fastcall HookDrawText(void* font, void* edx, int x, int y, const char* text, float scale, char flag) {
     void* prev = g_font;
     g_font = font;
+    if (g_trace) TraceDraw(font, text);
     int r = g_drawText(font, edx, x, y, text, scale, flag);
     g_font = prev;
     return r;
@@ -78,6 +93,26 @@ void* __fastcall HookFontByName(void* mgr, void* edx, const char* name, int arg8
         if (n >= 4) g_fontNames[r].assign(name, n);
     }
     return r;
+}
+
+void TraceDraw(void* font, const char* text) {
+    // once per font and 1.5 s, and in addition every new (font, text) pair (the first 39 characters; up to 800 of them), so a face that draws
+    // a few lines among many short ones (the small counts) is still seen
+    static std::unordered_map<void*, DWORD> last;
+    static std::set<std::pair<void*, std::string>> seen;
+    const DWORD now = GetTickCount();
+    DWORD& t = last[font];
+    char sample[40] = "";
+    if (text && !IsBadStringPtrA(text, 32)) {
+        lstrcpynA(sample, text, sizeof(sample));
+        for (char* c = sample; *c; ++c)
+            if (static_cast<unsigned char>(*c) < 32) *c = ' ';
+    }
+    const bool fresh = *sample && seen.size() < 800 && seen.insert({font, sample}).second;
+    if (!fresh && t && now - t < 1500) return;
+    t = now;
+    auto it = g_fontNames.find(font);
+    ds2::log().Write("hudtext: draw %s '%s'", it != g_fontNames.end() ? it->second.c_str() : "?", sample);
 }
 
 Face FaceOf(void* font) {
@@ -330,16 +365,33 @@ bool BuildWin(const hudatlas::Source& s, int K, std::vector<uint32_t>& dst) {
 }
 
 // ---- the TrueType files of mode ttf / ofl -------------------------------------------------------------------------------------
+// The Village file draws a few characters from other places than their own: its 'e' is an open, epsilon-like e, and the closed e of the
+// game's Village is the glyph it keeps at U+00AE (Mac Option-r); the byte 0xAE is then no registered sign (that cell keeps its b1 version).
+struct Subst {
+    int byte, unicode;
+};
+const Subst kVillageSubst[] = {{'e', 0xAE}, {0xAE, -1}};
+// Sylfaen: the game's Slyph apostrophe (byte 0x27) is the slanted, comma-like mark of a typographic apostrophe; Sylfaen's own U+0027 is a straight tick.
+const Subst kSlyphSubst[] = {{0x27, 0x2019}};
+
 hudatlas::TtfFace* TtfFor(int which) {
+    static const char* const kKey[4] = {"HudTextFontFile", "HudTextFontFile2", "HudTextVillageFontFile", "HudTextSlyphFontFile"};
     if (!g_ttfTried[which]) {
         g_ttfTried[which] = true;
-        const char* path = which ? g_fontFile2 : g_fontFile;
-        if (*path) {
+        const char* path = which == 3 ? g_slyphFile : which == 2 ? g_villageFile : which ? g_fontFile2 : g_fontFile;
+        if (*path && which == 3 && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+            // no Windows copy (Wine / Proton without Sylfaen, or a mistyped name): Slyph stays b1
+            ds2::log().Write("hudtext: %s '%s' not found: Slyph text stays b1", kKey[which], path);
+        } else if (*path) {
             wchar_t wp[MAX_PATH];
             if (MultiByteToWideChar(CP_ACP, 0, path, -1, wp, MAX_PATH)) g_ttf[which] = hudatlas::LoadTtf(wp);
-            ds2::log().Write("hudtext: %s '%s' %s", which ? "HudTextFontFile2" : "HudTextFontFile", path, g_ttf[which] ? "loaded" : "FAILED to load");
+            if (g_ttf[which] && which == 2)
+                for (const Subst& sub : kVillageSubst) hudatlas::TtfSubstitute(*g_ttf[which], sub.byte, sub.unicode);
+            if (g_ttf[which] && which == 3)
+                for (const Subst& sub : kSlyphSubst) hudatlas::TtfSubstitute(*g_ttf[which], sub.byte, sub.unicode);
+            ds2::log().Write("hudtext: %s '%s' %s", kKey[which], path, g_ttf[which] ? "loaded" : "FAILED to load");
         } else {
-            ds2::log().Write("hudtext: no %s set", which ? "HudTextFontFile2" : "HudTextFontFile");
+            ds2::log().Write("hudtext: no %s set", kKey[which]);
         }
     }
     return g_ttf[which];
@@ -354,6 +406,7 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
     std::vector<uint32_t> dst;
     const Face face = FaceOf(font);
     const char* how = kModeName[mode];
+    std::string fbInfo;   // Village: the cells that stayed b1 because the file has no glyph for them
     bool ok = false;
     switch (mode) {
     case kWin:
@@ -361,8 +414,48 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
         break;
     case kTtf:
     case kOfl: {
-        hudatlas::TtfFace* t = face == Face::Ringbearer ? TtfFor(mode == kOfl) : nullptr;
-        if (t) ok = mode == kOfl ? hudatlas::BuildTtf(sb.s, K, *t, dst, g_oflGain, g_oflBlur) : hudatlas::BuildTtf(sb.s, K, *t, dst);
+        // mode ofl draws Ringbearer atlases from HudTextFontFile2; without a usable file (it is no longer shipped) they come from
+        // HudTextFontFile as in mode ttf (TtfFor logs the missing file once)
+        hudatlas::TtfFace* t = nullptr;
+        bool useOfl = false;
+        if (face == Face::Ringbearer) {
+            if (mode == kOfl) t = TtfFor(1), useOfl = t != nullptr;
+            if (!t) t = TtfFor(0);
+            if (mode == kOfl && !useOfl) how = "ttf (HudTextFontFile2 not usable)";
+        } else if (face == Face::Village) {
+            t = TtfFor(2);
+        } else if (face == Face::Slyph) {
+            t = TtfFor(3);
+        }
+        if (t && (face == Face::Village || face == Face::Slyph)) {
+            // the b1 atlas first; the face's glyphs replace its cells, a cell the file has no glyph for stays as b1 made it
+            std::vector<uint32_t> base;
+            std::vector<int> fb;
+            hudatlas::TtfStyle style;
+            if (face == Face::Slyph) {
+                style.smallCaps = hudatlas::SmallCapsAtlas(sb.s);   // 16 px: capitals in the lowercase cells; 12 px: real lowercase
+                style.lightDots = true;
+                style.fringeBox = true;
+                style.shadow = false;                              // the Slyph atlases have no shadow of their own
+                how = style.smallCaps ? "sylfaen TrueType (small capitals) + b1 fallback" : "sylfaen TrueType + b1 fallback";
+                if (hudatlas::DarkInkAtlas(sb.s)) fbInfo = " [dark ink]";
+            } else {
+                how = "village TrueType + b1 fallback";
+            }
+            const float gain = face == Face::Slyph ? g_slyphGain : g_villageGain, blur = face == Face::Slyph ? g_slyphBlur : g_villageBlur;
+            ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, base) && hudatlas::BuildTtf(sb.s, K, *t, dst, gain, blur, &base, &fb, &style);
+            char buf[48];
+            std::snprintf(buf, sizeof(buf), ", %u cells kept as b1", static_cast<unsigned>(fb.size()));
+            fbInfo += buf;
+            if (!fb.empty()) {
+                fbInfo += " (bytes";
+                for (int c : fb) {
+                    std::snprintf(buf, sizeof(buf), " %02X", c);
+                    fbInfo += buf;
+                }
+                fbInfo += ")";
+            }
+        } else if (t) ok = useOfl ? hudatlas::BuildTtf(sb.s, K, *t, dst, g_oflGain, g_oflBlur) : hudatlas::BuildTtf(sb.s, K, *t, dst);
         else ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst), how = "b1 (no TrueType for this face)";
         break;
     }
@@ -390,8 +483,8 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
     g_buildMs += Ms() - t0;
     g_atlasMB += W * H * 4 / 1048576.0;
     auto nm = g_fontNames.find(font);
-    ds2::log().Write("hudtext: atlas %s %dx%d -> %ux%u (K=%d, mode %s via %s, cell %d) in %.1f ms, %.1f MB", nm != g_fontNames.end() ? nm->second.c_str() : "?", sb.s.w,
-                     sb.s.h, W, H, K, kModeName[mode], how, sb.s.cellH, Ms() - t0, W * H * 4 / 1048576.0);
+    ds2::log().Write("hudtext: atlas %s %dx%d -> %ux%u (K=%d, mode %s via %s, cell %d) in %.1f ms, %.1f MB%s", nm != g_fontNames.end() ? nm->second.c_str() : "?",
+                     sb.s.w, sb.s.h, W, H, K, kModeName[mode], how, sb.s.cellH, Ms() - t0, W * H * 4 / 1048576.0, fbInfo.c_str());
     return true;
 }
 
@@ -407,9 +500,21 @@ bool Wanted(const ds2::Ini& ini) {
             if (!_stricmp(v, kModeName[m])) g_setting = m;
     ini.String("HudDev", "HudTextFont", "Palatino Linotype", g_face, sizeof(g_face));
     ini.String("Display", "HudTextFontFile", "scripts/fonts/Ringbearer/RINGM___.TTF", g_fontFile, sizeof(g_fontFile));
-    ini.String("Display", "HudTextFontFile2", "scripts/fonts/Cinzel/Cinzel.ttf", g_fontFile2, sizeof(g_fontFile2));
+    // (not in DS2Revival.ini any more and the file is not shipped: kept for tests; [Display] HudTextFontFile2 of older ini files is not read)
+    ini.String("HudDev", "HudTextFontFile2", "scripts/fonts/Cinzel/Cinzel.ttf", g_fontFile2, sizeof(g_fontFile2));
+    ini.String("Display", "HudTextVillageFontFile", "scripts/fonts/Village/VillagePlain-4ZK9.ttf", g_villageFile, sizeof(g_villageFile));
+    // Sylfaen is part of Windows: a bare file name is looked up in the Windows fonts folder (nothing of it is shipped).
+    ini.String("Display", "HudTextSlyphFontFile", "sylfaen.ttf", g_slyphFile, sizeof(g_slyphFile));
+    if (*g_slyphFile && !std::strpbrk(g_slyphFile, "\\/:")) {
+        char full[MAX_PATH];
+        const UINT n = GetWindowsDirectoryA(full, MAX_PATH);
+        if (n && n + 8 + std::strlen(g_slyphFile) < MAX_PATH) {
+            std::snprintf(full + n, MAX_PATH - n, "\\Fonts\\%s", g_slyphFile);
+            lstrcpynA(g_slyphFile, full, MAX_PATH);
+        }
+    }
     // A relative file name is from the folder of DS2Revival.ini (the main game folder, also for Broken World, whose working folder differs).
-    for (char* f : {g_fontFile, g_fontFile2}) {
+    for (char* f : {g_fontFile, g_fontFile2, g_villageFile, g_slyphFile}) {
         for (char* c = f; *c; ++c)
             if (*c == '/') *c = '\\';
         if (!*f || f[0] == '\\' || (f[0] && f[1] == ':')) continue;
@@ -420,6 +525,11 @@ bool Wanted(const ds2::Ini& ini) {
         lstrcpynA(slash + 1, f, static_cast<int>(MAX_PATH - (slash + 1 - full)));
         lstrcpynA(f, full, MAX_PATH);
     }
+    g_trace = ini.Int("HudDev", "HudTextTrace", 0) != 0;
+    g_villageGain = ini.Int("HudDev", "HudTextVillageBold", 120) / 100.0f;
+    g_villageBlur = ini.Int("HudDev", "HudTextVillageBlur", 20) / 100.0f;
+    g_slyphGain = ini.Int("HudDev", "HudTextSlyphBold", 150) / 100.0f;
+    g_slyphBlur = ini.Int("HudDev", "HudTextSlyphBlur", 30) / 100.0f;
     g_kSetting = ini.Int("HudDev", "HudTextK", 0);
     g_weight = ini.Int("HudDev", "HudTextWeight", 700);
     g_gamma = ini.Int("HudDev", "HudTextGamma", 70) / 100.0f;

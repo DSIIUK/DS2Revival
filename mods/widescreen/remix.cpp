@@ -47,97 +47,14 @@ ds2::VtableHook g_dipHook(82, reinterpret_cast<void*>(HookDIP));
 ds2::VtableHook g_dpupHook(83, reinterpret_cast<void*>(HookDPUP));
 ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
 
-// Cursor ([Display] RemixCursor=on, default with the Remix profile): DS2 shows its mouse cursor with the D3D9
-// hardware cursor (sub_5199e0: SetCursorProperties(hotspot, 32x32 surface) + ShowCursor(TRUE)). Under Remix the
-// bridge forwards both calls to its 64-bit server, where dxvk's D3D9Cursor builds an HCURSOR and calls Win32
-// SetCursor - in the server process, which does not own the game window, so no cursor is shown (measured on
-// the RTX test PC: GetCursorInfo over the game window = not showing, hCursor 0; without Remix: showing). Here the same
-// cursor is built in the game process from the surface (read back on the client; the Windows arrow if that
-// fails) and set on WM_SETCURSOR (display.cpp window procedure) and whenever the game shows or hides it.
+// Cursor ([Display] RemixCursor=on, default with the Remix profile): DS2 shows its mouse cursor with the D3D9 hardware cursor
+// (sub_5199e0: SetCursorProperties(hotspot, 32x32 surface) + ShowCursor(TRUE)). Under Remix the bridge forwards both calls to its
+// 64-bit server, where dxvk's D3D9Cursor builds an HCURSOR and calls Win32 SetCursor - in the server process, which does not own the
+// game window, so no cursor is shown (measured on the RTX test PC: GetCursorInfo over the game window = not showing, hCursor 0;
+// without Remix: showing). cursor.cpp (the pointer's size, [Display] CursorScale, every Mode) builds the cursor in the game process
+// instead - from the surface read back on the client, the Windows arrow if that fails - and sets it on WM_SETCURSOR and whenever the
+// game shows or hides it. Here: only the on/off switch.
 bool g_cursorFix = false;
-bool g_cursorShown = false;
-HCURSOR g_cursor = nullptr;
-bool g_cursorOwned = false;   // g_cursor was created here (DestroyCursor), not loaded
-unsigned g_cursorLogs = 0;
-using SetCursorProperties_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, IDirect3DSurface9*);
-using ShowCursor_t = BOOL(STDMETHODCALLTYPE*)(IDirect3DDevice9*, BOOL);
-HRESULT STDMETHODCALLTYPE HookSetCursorProperties(IDirect3DDevice9* dev, UINT x, UINT y, IDirect3DSurface9* s);
-BOOL STDMETHODCALLTYPE HookShowCursor(IDirect3DDevice9* dev, BOOL show);
-ds2::VtableHook g_setCursorPropsHook(10, reinterpret_cast<void*>(HookSetCursorProperties));
-ds2::VtableHook g_showCursorHook(12, reinterpret_cast<void*>(HookShowCursor));
-
-// HCURSOR from a 32-bit cursor surface (as dxvk's D3D9Cursor does); null if the bits cannot be read or are empty.
-HCURSOR CursorFromSurface(IDirect3DSurface9* s, UINT hotX, UINT hotY) {
-    D3DSURFACE_DESC d{};
-    if (!s || FAILED(s->GetDesc(&d)) || d.Width == 0 || d.Width > 128 || d.Height == 0 || d.Height > 128 ||
-        (d.Format != D3DFMT_A8R8G8B8 && d.Format != D3DFMT_X8R8G8B8))
-        return nullptr;
-    D3DLOCKED_RECT lr{};
-    if (FAILED(s->LockRect(&lr, nullptr, D3DLOCK_READONLY)) || !lr.pBits) return nullptr;
-    // A 32x32 cursor is tiny on a 4K TV (the menus are scaled ~3.6x): scale by screen height / 1080, nearest.
-    int scale = GetSystemMetrics(SM_CYSCREEN) / 1080;
-    if (scale < 1) scale = 1;
-    if (scale > 4) scale = 4;
-    const UINT w = d.Width * scale, h = d.Height * scale;
-    DWORD* bits = new DWORD[w * h];
-    DWORD any = 0;
-    for (UINT row = 0; row < h; ++row) {
-        const DWORD* src = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(lr.pBits) + (row / scale) * lr.Pitch);
-        for (UINT col = 0; col < w; ++col) {
-            DWORD p = src[col / scale];
-            if (d.Format == D3DFMT_X8R8G8B8) p |= 0xFF000000;
-            bits[row * w + col] = p;
-            any |= p;
-        }
-    }
-    s->UnlockRect();
-    HCURSOR c = nullptr;
-    if (any & 0xFF000000) {   // some visible pixel: the bridge returned real data
-        ICONINFO info{};
-        info.fIcon = FALSE;
-        info.xHotspot = hotX * scale;
-        info.yHotspot = hotY * scale;
-        BYTE* mask = new BYTE[((w + 15) / 16) * 2 * h];
-        std::memset(mask, 0xFF, ((w + 15) / 16) * 2 * h);   // the colour bitmap's alpha decides
-        info.hbmMask = CreateBitmap(w, h, 1, 1, mask);
-        info.hbmColor = CreateBitmap(w, h, 1, 32, bits);
-        c = CreateIconIndirect(&info);
-        DeleteObject(info.hbmMask);
-        DeleteObject(info.hbmColor);
-        delete[] mask;
-    }
-    delete[] bits;
-    return c;
-}
-
-void ApplyCursor() {
-    SetCursor(g_cursorShown ? g_cursor : nullptr);
-}
-
-HRESULT STDMETHODCALLTYPE HookSetCursorProperties(IDirect3DDevice9* dev, UINT x, UINT y, IDirect3DSurface9* s) {
-    HRESULT hr = g_setCursorPropsHook.Original<SetCursorProperties_t>(dev)(dev, x, y, s);
-    HCURSOR c = CursorFromSurface(s, x, y);
-    bool fromGame = c != nullptr;
-    if (!c) c = LoadCursorA(nullptr, MAKEINTRESOURCEA(32512));   // IDC_ARROW
-    if (g_cursorOwned && g_cursor) DestroyCursor(g_cursor);
-    g_cursor = c;
-    g_cursorOwned = fromGame;
-    if (g_cursorLogs++ < 3) {
-        D3DSURFACE_DESC d{};
-        if (s) s->GetDesc(&d);
-        ds2::log().Detail("remix: cursor %ux%u fmt %d hotspot %u,%u -> %s", d.Width, d.Height, static_cast<int>(d.Format), x, y,
-                         fromGame ? "the game's cursor" : "Windows arrow (surface not readable)");
-    }
-    ApplyCursor();
-    return hr;
-}
-
-BOOL STDMETHODCALLTYPE HookShowCursor(IDirect3DDevice9* dev, BOOL show) {
-    BOOL prev = g_showCursorHook.Original<ShowCursor_t>(dev)(dev, show);
-    g_cursorShown = show != FALSE;
-    ApplyCursor();
-    return prev;
-}
 
 bool IsBackBuffer(IDirect3DDevice9* dev, IDirect3DSurface9* s) {
     IDirect3DSurface9* bb = nullptr;
@@ -278,25 +195,17 @@ bool Wanted(const ds2::Ini& ini) {
     }
     ds2::log().Write("remix: RemixSky=%d RemixSkipOffscreen=%d RemixCursor=%d RemixMenuLight=%s", g_sky ? 1 : 0,
                      g_skipOffscreen ? 1 : 0, g_cursorFix ? 1 : 0, g_menuLight ? ml : "off");
-    return g_sky || g_skipOffscreen || g_cursorFix || g_menuLight;
+    return g_sky || g_skipOffscreen || g_menuLight;
 }
 
-// WM_SETCURSOR over the client area (display.cpp window procedure): true if the cursor was set here.
-bool OnSetCursor() {
-    if (!g_cursorFix || !g_setCursorPropsHook.Installed()) return false;
-    ApplyCursor();
-    return true;
-}
+// [Display] RemixCursor: the Windows cursor of cursor.cpp is wanted with the Remix profile.
+bool CursorFix() { return g_cursorFix; }
 
 void DeviceCreated(IDirect3DDevice9* dev, UINT width, UINT height) {
     if (!dev) return;
     g_offscreen = false;
     g_frontEnd = (width <= 1024 && height <= 768) ? dev : nullptr;
     if (g_sky || g_menuLight) g_clearHook.Install(dev);
-    if (g_cursorFix) {
-        g_setCursorPropsHook.Install(dev);
-        g_showCursorHook.Install(dev);
-    }
     if (g_skipOffscreen) {
         g_setRtHook.Install(dev);
         g_dpHook.Install(dev);

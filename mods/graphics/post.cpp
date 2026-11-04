@@ -56,10 +56,12 @@ float g_sharpen = 0.0f;
 IDirect3DVertexShader9* g_casVS = nullptr;
 IDirect3DPixelShader9* g_casPS = nullptr;
 
-// SSAO ([Graphics] SSAO=off|on|debug-depth|debug-ao, SSAORadius, SSAOIntensity): prototype, off by default.
-enum class Ssao { Off, On, DebugDepth, DebugAo };
+// SSAO ([Graphics] SSAO=on|off|debug-depth|debug-ao|debug-zpack, SSAORadius, SSAOIntensity): on by default since 1.5.3 (2.5 / 4.5).
+// debug-zpack writes the linear view depth as a 24-bit number into RGB (1/65536 m units, white = nothing drawn) for offline tools;
+// use it with AntiAliasing=off and Sharpen=0 (those passes would blend the packed values). The projection is logged once.
+enum class Ssao { Off, On, DebugDepth, DebugAo, DebugZPack };
 Ssao g_ssao = Ssao::Off;
-float g_ssaoRadius = 1.5f, g_ssaoIntensity = 3.0f, g_ssaoFade = 150.0f;   // the camera sits 30-50 m away
+float g_ssaoRadius = 2.5f, g_ssaoIntensity = 4.5f, g_ssaoFade = 150.0f;   // the camera sits 30-50 m away
 IDirect3DTexture9* g_depth = nullptr;          // INTZ: the device's depth buffer, readable as a texture
 IDirect3DSurface9* g_depthS = nullptr;
 IDirect3DTexture9 *g_ao = nullptr, *g_ao2 = nullptr;
@@ -115,6 +117,7 @@ Phase g_phase = Phase::Idle;
 bool g_rtMs = false;                  // render target 0 is g_ms.rt right now
 bool g_dsDefault = false;             // the bound depth surface is the game's default one (g_ms.depth or its twin g_ms.ds)
 bool g_internal = false;              // our own device calls: not redirected
+bool g_worldPass = false;             // between a Present and the next world-finished point: the 3D world is being drawn
 bool g_msLogged = false;
 
 using SetRenderTarget_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DSurface9*);
@@ -530,9 +533,43 @@ HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDir
     return real(dev, surface);
 }
 
+// SSAO: the game's screen fader must not wipe the depth. The fader (Rapi: TimeMgr::AddRapiFader / AddPreGUIRapiFader; drawn at the end of
+// the world frame while the Rapi flag at +0x7fc is set, sub_42b4c4 at 0x42ba8a -> sub_5043c0) is a pre-transformed full-screen rectangle at
+// z = 0, drawn by sub_52bb20, which switches ZFUNC to ALWAYS for a z of 0 but leaves the world's depth writes on: every pixel's depth becomes 0.
+// A teleport turns the fader on and leaves it on afterwards with alpha 0 (invisible), so from the first teleport on SSAO found an empty depth
+// at the world-finished point and did nothing. With SSAO on, a pre-transformed draw with ZFUNC ALWAYS in the world pass is drawn without
+// depth writes: its colour is unchanged, and nothing reads that depth before the interface pass clears it (the radar, sub_4b492a, clears it to 0).
+// Returns true when it switched the depth writes off; the caller switches them back on after the draw.
+bool ScreenDrawKeepsDepth(IDirect3DDevice9* dev) {
+    if (!g_worldPass || g_ssao == Ssao::Off || g_internal || dev != g_worldDev) return false;
+    DWORD fvf = 0, zEnable = 0, zWrite = 0, zFunc = 0;
+    if (FAILED(dev->GetFVF(&fvf)) || (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) return false;
+    dev->GetRenderState(D3DRS_ZENABLE, &zEnable);
+    dev->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
+    dev->GetRenderState(D3DRS_ZFUNC, &zFunc);
+    if (!zEnable || !zWrite || zFunc != D3DCMP_ALWAYS) return false;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        ds2::log().Write("post: SSAO: a screen-space draw with ZFUNC ALWAYS in the world pass (the game's fader) is drawn without depth writes");
+    }
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    return true;
+}
+
+struct KeepDepth {
+    IDirect3DDevice9* dev;
+    bool on;
+    explicit KeepDepth(IDirect3DDevice9* d) : dev(d), on(ScreenDrawKeepsDepth(d)) {}
+    ~KeepDepth() {
+        if (on) dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    }
+};
+
 // Front end: indexed draws after the hero's clear mark "the scene has been drawn"; the next non-indexed draw (interface, particles) is
 // where the scene is anti-aliased - before any of the interface exists, so text stays sharp.
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
+    KeepDepth keep(dev);
     if (g_menuArmed) g_menuPending = true;
     auto real = g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev);
     HRESULT hr = real(dev, t, base, minIdx, numVerts, startIdx, count);
@@ -540,6 +577,7 @@ HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRI
     return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride) {
+    KeepDepth keep(dev);
     if (g_menuArmed) g_menuPending = true;
     auto real = g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev);
     HRESULT hr = real(dev, t, minIdx, numVerts, count, idx, f, v, stride);
@@ -547,6 +585,7 @@ HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DP
     return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count) {
+    KeepDepth keep(dev);
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
@@ -557,6 +596,7 @@ HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVET
     return hr;
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride) {
+    KeepDepth keep(dev);
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
@@ -643,13 +683,13 @@ bool Wanted(const ds2::Ini& ini) {
     // MenuAntiAliasing=auto|smaa|off: the front end's 3D scenes (hero selection / creation). auto = SMAA unless AntiAliasing=off.
     ini.String("Graphics", "MenuAntiAliasing", "auto", v, sizeof(v), "Display");
     g_menuAa = _stricmp(v, "off") != 0 && _stricmp(v, "0") != 0 && (g_enabled || g_msaa || _stricmp(v, "smaa") == 0);
-    ini.String("Graphics", "SSAO", "off", v, sizeof(v), "Display");
+    ini.String("Graphics", "SSAO", "on", v, sizeof(v), "Display");
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
-           : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : Ssao::Off;
+           : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : _stricmp(v, "debug-zpack") == 0 ? Ssao::DebugZPack : Ssao::Off;
     char f[16];
-    ini.String("Graphics", "SSAORadius", "1.5", f, sizeof(f), "Display");
+    ini.String("Graphics", "SSAORadius", "2.5", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
-    ini.String("Graphics", "SSAOIntensity", "3.0", f, sizeof(f), "Display");
+    ini.String("Graphics", "SSAOIntensity", "4.5", f, sizeof(f), "Display");
     g_ssaoIntensity = static_cast<float>(std::atof(f));
     ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));
@@ -657,7 +697,7 @@ bool Wanted(const ds2::Ini& ini) {
     return g_enabled || g_msaa || g_menuAa || g_sharpen > 0 || g_ssao != Ssao::Off;
 }
 
-bool MsaaWanted() { return g_msaa > 0 || g_menuAa; }   // (the draw / clear hooks are wanted)
+bool MsaaWanted() { return g_msaa > 0 || g_menuAa || g_ssao != Ssao::Off; }   // (the draw / clear hooks are wanted; SSAO: the fader guard)
 
 void InstallMsHooks(IDirect3DDevice9* dev) {
     if (!dev) return;
@@ -666,7 +706,7 @@ void InstallMsHooks(IDirect3DDevice9* dev) {
         g_setDsHook.Install(dev);
     }
     if (g_msaa || g_menuAa) g_clearHook.Install(dev);
-    if (g_menuAa || (g_msaa && g_ssao != Ssao::Off)) {   // (SSAO with MSAA: the draws that may be repeated into the depth twin)
+    if (g_menuAa || g_ssao != Ssao::Off) {   // (SSAO: the fader guard, and with MSAA the draws that may be repeated into the depth twin)
         g_dpHook.Install(dev);
         g_dipHook.Install(dev);
         g_dpuHook.Install(dev);
@@ -709,6 +749,7 @@ void AfterReset(IDirect3DDevice9* dev) {
 // a world that was drawn multisampled but never reached the world-finished point (a frame without the interface pass) is
 // resolved into the back buffer now, so Present shows it; the next frame starts again.
 void Frame(IDirect3DDevice9* dev) {
+    g_worldPass = true;   // the next frame's world follows
     if (!MsaaWanted()) return;
     InstallMsHooks(dev);
     g_menuArmed = g_menuPending = false;
@@ -790,6 +831,7 @@ void MenuAa(IDirect3DDevice9* dev) {
 
 void WorldDone(IDirect3DDevice9* dev) {
     if (!dev || dev != g_device) return;
+    g_worldPass = false;   // (the interface pass follows: its screen-space draws are left as they are)
     g_worldDev = dev;   // a device that runs the interface pass is a world device (not the front end)
     g_menuArmed = g_menuPending = false;
     // MSAA: the world was drawn into the multisampled twins. From here on, the real back buffer and depth are the game's again.
@@ -909,7 +951,13 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     const float metrics[4] = {1.0f / desc.Width, 1.0f / desc.Height, static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
     const float projTerms[4] = {p._11, p._22, p._33, p._43};
     const float params[4] = {g_ssaoRadius, g_ssaoIntensity, 0.05f, g_ssaoFade};
-    const float dbg[4] = {g_ssao == Ssao::DebugDepth ? 1.0f : 0.0f, 0, 0, 0};
+    const float dbg[4] = {g_ssao == Ssao::DebugZPack ? 2.0f : g_ssao == Ssao::DebugDepth ? 1.0f : 0.0f, 0, 0, 0};
+    static bool projLogged = false;
+    if (g_ssao == Ssao::DebugZPack && !projLogged) {   // the terms an offline tool needs to rebuild view positions from the packed depth
+        projLogged = true;
+        ds2::log().Write("post: SSAO debug-zpack: projection P11 %.6f P22 %.6f P33 %.6f P43 %.6f, target %ux%u", p._11, p._22, p._33, p._43,
+                         desc.Width, desc.Height);
+    }
     dev->SetVertexShaderConstantF(0, metrics, 1);
     dev->SetPixelShaderConstantF(0, metrics, 1);
     dev->SetPixelShaderConstantF(1, projTerms, 1);
@@ -929,7 +977,7 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
     dev->SetFVF(D3DFVF_XYZW | D3DFVF_TEX1);
     Sampler(dev, 0, g_depth, D3DTEXF_POINT);
-    if (g_ssao != Ssao::DebugDepth) {
+    if (g_ssao != Ssao::DebugDepth && g_ssao != Ssao::DebugZPack) {
         Pass(dev, g_aoS, false, g_fullVS, g_aoPS);
         Sampler(dev, 1, g_ao, D3DTEXF_POINT);
         const float h[4] = {1.0f / desc.Width, 0, 0, 0}, v[4] = {0, 1.0f / desc.Height, 0, 0};

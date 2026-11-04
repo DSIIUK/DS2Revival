@@ -63,5 +63,5 @@ DS2Multiplayer resolves the game's old GameSpy host names to the server in `[Net
 
 - Bati found the slowdown of Polish and other translated games over a long session and helped to pin it down (`TextIndex`, `TextListLimit`).
 - Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
-- ThirteenAG (Ultimate ASI Loader), the SMAA authors, Pete Klassen (Ringbearer font), Natanael Gama (Cinzel font): `tools/third_party/THIRD-PARTY-NOTICES.txt`.
+- ThirteenAG (Ultimate ASI Loader), the SMAA authors, Pete Klassen (Ringbearer font), Mark F. Heiman (Village font), Microsoft (Sylfaen font, used from Windows, not included): `tools/third_party/THIRD-PARTY-NOTICES.txt`.
 - SiegeTheDay and the Dungeon Siege modding community, whose published mods showed how some problems were fixed; none of their files are redistributed.

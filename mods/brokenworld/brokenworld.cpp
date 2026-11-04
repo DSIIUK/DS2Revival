@@ -201,11 +201,289 @@ bool InSinglePlayer() {
     return single;
 }
 
+// --- A party saved with other game data can name items this game does not have -----------------------------
+// The party's content check runs inside the party.ds2 reader (Steam 0x41ee0e), right before it loads the members (member loader
+// 0x4188bd, slots 0..5). A member file is one stream: the hero's own state, then every carried item as {flag byte 1, template
+// name, four zero bytes, the item's own state}, with no length in front of an item's state; the game reads an item's state with
+// the component list of its template. When that template does not exist (a data mod removed, another edition) the item is not
+// made, its bytes stay unread, and every later read is out of step: the hero's AI component (0x852ead, orders by name) reads
+// unrelated bytes as a string length (seen 0x01000000) and the stream read (0x408124, a memcpy that checks nothing against the
+// stream size in read mode) runs off the end: access violation at 0x408184 (stack: member loader 0x4188bd -> GoDb::CreateFromTemplate
+// 0x7f8685 -> 0x7f4551 -> component loop 0x873bf6 -> 0x852ead -> 0x41705c -> 0x408124). The same member data is parsed again when the
+// world creates the hero (Continue, Next), so the crash is not only in the menu preview. The original never meets this: its content
+// check hides every party of other data. Hypothesis (the stack is measured, the component order up to the AI one is not): the desync
+// starts at the first item of the missing template.
+// Fix (single player, parties accepted only through AcceptAnySaveSinglePlayer; g_foreignParty is set by the content check, the call
+// that sits right before the member loads, and cleared by every other answer of it): the member state is searched for item records
+// before the engine parses it, and a missing template stops the hero's creation (below). The party is then remembered by name:
+// the party screen skips it, the main menu shows no 3D hero, and a request to load a world for it is dropped.
+// Steam exe only: Broken World's own exe (2.30.0.4277) did not fault on the same kind of file (a Broken World hero with another
+// content id and one item template renamed to a missing one: main menu and world load without an exception, tested 2026-11-03),
+// and its party loader is protected code; nothing is hooked there.
+bool g_foreignParty;
+// The scan (below) runs only while a party's members are being made: inside the party load 0x420412 (g_loadDepth; the menu previews
+// create the heroes there) and inside the world's party creation 0x82ccc1 (g_makeDepth, only when the party just loaded for real was
+// foreign: g_pendingForeign). Outside these scopes every Go restored from a save or spawned from state passes untouched.
+int g_loadDepth, g_makeDepth;
+bool g_pendingForeign;
+
 // True when an otherwise unknown content CRC is let through (single player and the setting on).
 bool AcceptUnknownCrc(DWORD crc) {
     if (!g_acceptAnySave || !InSinglePlayer()) return false;
     if (FirstTime(crc)) ds2::log().Write("party content CRC %08lX: unknown game data, accepted in single player", crc);
+    g_foreignParty = true;
     return true;
+}
+
+// Game functions used (Steam addresses; the prologues are checked before a hook goes in):
+//  - party load 0x420412, __thiscall(GameSave*, gpwstring* partyName, bool preview) -> bool: the menus call it with preview=1 (the 3D
+//    hero), the world load with preview=0; names the party for the logs and the verdicts;
+//  - party.ds2 reader 0x41ee0e, __thiscall(const BYTE* data, int size, bool preview) -> bool: its data is the party's identity (a
+//    checksum of the file; a party saved again is looked at afresh);
+//  - WorldState::Request 0x7aadd6, __thiscall(eWorldState, double): 7 = load_map, 12 = loading_save_game.
+// A party that cannot be made is never given to the world: after the creation fails inside the world load the engine goes on without a
+// hero (measured with the reader returning failure: a default hero "Kendrick" in the world, and a later save would overwrite the
+// party), so the request to load a world for a party on the list (Continue, Start; the name is GameSave+0x30 or the active party at
+// UIFrontend helper+4) is dropped: the player stays in the menu, one log line says why. The party screen (0x449d1b) skips a party
+// whose preview load reports failure (measured) but dereferences a null preview list when it reports success without a hero, so a
+// party on the list answers "not loaded" to every preview load.
+using LoadParty_t = int(__fastcall*)(void* self, void* edx, void* name, int preview);
+using ReadParty_t = int(__fastcall*)(void* self, void* edx, const BYTE* data, int size, int preview);
+using Request_t = int(__fastcall*)(void* self, void* edx, int state, double delay);
+LoadParty_t g_loadParty;
+ReadParty_t g_readParty;
+Request_t g_request;
+constexpr DWORD kSteamLoadParty = 0x420412, kSteamReadParty = 0x41ee0e, kSteamRequest = 0x7aadd6;
+constexpr BYTE kLoadPartyBytes[] = {0x55, 0x8B, 0xEC, 0x56, 0x8B, 0xF1, 0x83, 0x3E, 0x00};   // push ebp; mov ebp,esp; push esi; mov esi,ecx; cmp [esi],0
+constexpr BYTE kReadPartyBytes[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x78, 0x8B, 0x45, 0x08};   // push ebp; mov ebp,esp; sub esp,0x78; mov eax,[ebp+8]
+constexpr BYTE kRequestBytes[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14, 0x83, 0x65, 0xFC, 0x00};   // ...; sub esp,0x14; and [ebp-4],0
+constexpr DWORD kSteamGameSave = 0xbcb224, kSteamFrontend = 0xbcb228;   // GameSave* (+0x30: party name), UIFrontend helper (+4: active party name)
+constexpr int kWsLoadMap = 7, kWsLoadingSaveGame = 12;
+using MakeParty_t = int*(__fastcall*)(void* self, void* edx, int arg);
+MakeParty_t g_makeParty;
+constexpr DWORD kSteamMakeParty = 0x82ccc1;   // Player party creation, __thiscall(Player*, char): makes the hero and members from the stored member data
+constexpr BYTE kMakePartyBytes[] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00};   // push ebp; mov ebp,esp; sub esp,0x138
+
+struct BrokenParty {
+    char name[64];
+    DWORD id;
+};
+char g_partyName[64];        // the party being loaded (set by the load, read by the reader and the member guard)
+DWORD g_partyId;             // checksum of its party.ds2
+BrokenParty g_broken[16];    // parties whose member could not be read in a preview (this run)
+int g_brokenCount;
+
+DWORD Checksum(const BYTE* data, int size) {
+    DWORD h = 2166136261u;   // FNV-1a
+    for (int i = 0; i < size; ++i) h = (h ^ data[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+int FindBroken(const char* name) {
+    for (int i = 0; i < g_brokenCount; ++i)
+        if (_stricmp(g_broken[i].name, name) == 0) return i;
+    return -1;
+}
+
+void ForgetBroken(int i) {
+    g_broken[i] = g_broken[--g_brokenCount];
+}
+
+// The text, as UTF-8, of a game wide string (the party names are gpwstring: the first word is the pointer to UTF-16 text)
+// at `p`; "" when unreadable.
+void StringAt(const void* p, char* out, size_t cap) {
+    out[0] = 0;
+    __try {
+        const wchar_t* text = p ? *static_cast<const wchar_t* const*>(p) : nullptr;
+        if (text && WideCharToMultiByte(CP_UTF8, 0, text, -1, out, static_cast<int>(cap), nullptr, nullptr) == 0) out[0] = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out[0] = 0;
+    }
+}
+
+void ArmRequestGuard();
+
+// Remember the party being loaded as one whose members cannot be read; true the first time.
+bool MarkBroken() {
+    if (FindBroken(g_partyName) >= 0 || g_brokenCount >= 16) return false;
+    strcpy_s(g_broken[g_brokenCount].name, g_partyName);
+    g_broken[g_brokenCount++].id = g_partyId;
+    ArmRequestGuard();
+    return true;
+}
+
+// GoDb::CreateFromTemplate 0x7f8685, __thiscall(GoCloneReq*, const char* template, Goid* zero, const BYTE* state, int stateLen) -> Goid;
+// the member loader's preview and the world's party creation (0x82ccc1) both make the hero from the member file through it. The
+// state is parsed inside (0x7f4551 -> component list 0x873bf6) after the engine has opened a "constructing" record (the GoDb's
+// per-thread context at +0x2b8/+0x2bc, a name registration, a critical section): a fault in the middle leaves all of it open, so
+// later creations return "invalid" and the party screen finds no preview (measured: the first preview after a caught fault is
+// empty). The parse therefore must not be started on state it cannot finish. Before it, for a party of other game data, the state
+// is searched for item records and each item's template is asked of ContentDb::DoesTemplateExist (0x7b735c). An item record is
+// {flag byte 1, u32 length, template name, four zero bytes, ...} (member_0.ds2 of a Steam hero: ring_tutorial, amulet_tutorial,
+// amr_bdy_merc ... each so); the name must be 3..47 identifier characters. A missing template -> the creation answers "invalid"
+// (the sentinel the engine uses for a failed creation, 0xbe3144; the member loader then registers no preview).
+using CreateFromTemplate_t = DWORD(__fastcall*)(void* self, void* edx, void* req, const char* tmpl, void* zero, const BYTE* state, int stateLen);
+CreateFromTemplate_t g_createFromTemplate;
+constexpr DWORD kSteamCreate = 0x7f8685, kSteamInvalidGoid = 0xbe3144, kSteamContentDb = 0xbcb220, kSteamDoesTemplateExist = 0x7b735c;
+constexpr BYTE kCreateBytes[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x54, 0xA1, 0x40, 0x8B, 0xBC, 0x00, 0x53};   // ...; sub esp,0x54; mov eax,[cookie]; push ebx
+constexpr BYTE kDoesTemplateExistBytes[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10, 0x83, 0x65, 0xF8, 0x00};
+DWORD g_invalidGoidAddr, g_contentDbAddr, g_doesTemplateExist;
+
+bool TemplateExists(const char* name) {
+    using Does_t = bool(__thiscall*)(void* self, const char* name);
+    void* db = *reinterpret_cast<void**>(g_contentDbAddr);
+    return db && reinterpret_cast<Does_t>(g_doesTemplateExist)(db, name);
+}
+
+// First item record in `state` whose template does not exist ("" -> none).
+bool FindMissingItem(const BYTE* state, int n, char* missing, size_t cap) {
+    __try {
+        for (int i = 0; i + 9 <= n; ++i) {
+            if (state[i] != 1) continue;
+            DWORD len = *reinterpret_cast<const DWORD*>(state + i + 1);
+            if (len < 3 || len > 47 || i + 5 + static_cast<int>(len) + 4 > n) continue;
+            const BYTE* name = state + i + 5;
+            bool ident = true;
+            for (DWORD k = 0; k < len && ident; ++k)
+                ident = (name[k] >= 'a' && name[k] <= 'z') || (name[k] >= 'A' && name[k] <= 'Z') || (name[k] >= '0' && name[k] <= '9') || name[k] == '_';
+            if (!ident || *reinterpret_cast<const DWORD*>(name + len) != 0) continue;
+            char tmpl[48];
+            memcpy(tmpl, name, len);
+            tmpl[len] = 0;
+            if (!TemplateExists(tmpl)) {
+                strcpy_s(missing, cap, tmpl);
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+DWORD __fastcall GuardedCreate(void* self, void* edx, void* req, const char* tmpl, void* zero, const BYTE* state, int stateLen) {
+    char missing[48];
+    const bool scan = (g_loadDepth > 0 && g_foreignParty) || (g_makeDepth > 0 && g_pendingForeign);
+    if (scan && state && stateLen > 0 && FindMissingItem(state, stateLen, missing, sizeof(missing))) {
+        if (MarkBroken()) {
+            ds2::log().Write("party \"%s\" (other game data): the item template \"%s\" of %s does not exist in this game: no 3D preview, "
+                             "and the party will not be loaded (its saved state cannot be read past that item)", g_partyName, missing,
+                             tmpl ? tmpl : "a member");
+        }
+        return *reinterpret_cast<DWORD*>(g_invalidGoidAddr);
+    }
+    return g_createFromTemplate(self, edx, req, tmpl, zero, state, stateLen);
+}
+
+int* __fastcall GuardedMakeParty(void* self, void* edx, int arg) {
+    ++g_makeDepth;
+    int* r = g_makeParty(self, edx, arg);
+    --g_makeDepth;
+    g_pendingForeign = false;
+    return r;
+}
+
+int __fastcall GuardedLoadParty(void* self, void* edx, void* name, int preview) {
+    StringAt(name, g_partyName, sizeof(g_partyName));
+    g_foreignParty = false;
+    ++g_loadDepth;
+    int ok = g_loadParty(self, edx, name, preview);
+    --g_loadDepth;
+    g_pendingForeign = !preview && g_foreignParty;   // a real load: the world makes the hero from this party next
+    g_foreignParty = false;
+    // The party screen (0x449d1b) reads the first preview hero right after a successful preview load and dereferences a null one:
+    // a party without a preview hero must report "not loaded" there (that screen then skips the 3D view and keeps the name).
+    if (ok && preview && FindBroken(g_partyName) >= 0) return 0;
+    return ok;
+}
+
+int __fastcall GuardedReadParty(void* self, void* edx, const BYTE* data, int size, int preview) {
+    g_partyId = Checksum(data, size);
+    g_foreignParty = false;
+    int i = FindBroken(g_partyName);
+    if (i >= 0 && g_broken[i].id != g_partyId) ForgetBroken(i);   // saved again since: look at it afresh
+    return g_readParty(self, edx, data, size, preview);
+}
+
+// The game's own message box of the front end (what Continue shows for "You must have a party active in order to continue", 0x4103c6):
+// manager = *(*0xbcb2d0 + 0x108); button list ctor 0x752850 (1 = one button, event "OK"); show 0x752300 (manager, buttons, "$MSG$..." text).
+void ShowBlockedMessage() {
+    static DWORD last = 0;
+    DWORD now = GetTickCount();
+    if (last && now - last < 1500) return;   // one request may come twice
+    last = now;
+    using StrCtor_t = void*(__fastcall*)(void* self, void* edx, const char* s);
+    using StrDtor_t = void(__fastcall*)(void* self);
+    using Buttons_t = void*(__fastcall*)(void* self, void* edx, int type, void* event, void* empty);
+    using Show_t = void(__fastcall*)(void* mgr, void* edx, void* buttons, void* text, int zero);
+    using VecDtor_t = void(__stdcall*)(void* array, int size, int count, void* dtor);
+    constexpr DWORD kFrontend = 0xbcb2d0, kStrCtor = 0x404829, kStrDtor = 0x4016c5, kButtons = 0x752850, kShow = 0x752300, kVecDtor = 0x40f53a, kEmpty = 0xbbea78;
+    void* manager = nullptr;
+    __try {
+        void* frontend = *reinterpret_cast<void**>(kFrontend);
+        manager = frontend ? *reinterpret_cast<void**>(static_cast<BYTE*>(frontend) + 0x108) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (!manager) return;
+    char* ev = nullptr;
+    char* text = nullptr;
+    alignas(8) BYTE buttons[0x30] = {};
+    reinterpret_cast<StrCtor_t>(kStrCtor)(&ev, nullptr, "OK");
+    reinterpret_cast<Buttons_t>(kButtons)(buttons, nullptr, 1, &ev, reinterpret_cast<void*>(kEmpty));
+    reinterpret_cast<StrDtor_t>(kStrDtor)(&ev);
+    reinterpret_cast<StrCtor_t>(kStrCtor)(&text, nullptr, "$MSG$This hero was made with other game data and uses items this game does not have, so it cannot be loaded.");
+    reinterpret_cast<Show_t>(kShow)(manager, nullptr, buttons, &text, 0);
+    reinterpret_cast<StrDtor_t>(kStrDtor)(&text);
+    reinterpret_cast<VecDtor_t>(kVecDtor)(buttons + 4, 4, 5, reinterpret_cast<void*>(kStrDtor));
+}
+
+int __fastcall GuardedRequest(void* self, void* edx, int state, double delay) {
+    if ((state == kWsLoadMap || state == kWsLoadingSaveGame) && g_brokenCount) {
+        char save[64], active[64];
+        StringAt(reinterpret_cast<BYTE*>(*reinterpret_cast<void**>(kSteamGameSave)) + 0x30, save, sizeof(save));
+        StringAt(reinterpret_cast<BYTE*>(*reinterpret_cast<void**>(kSteamFrontend)) + 4, active, sizeof(active));
+        if (FindBroken(save) >= 0 || FindBroken(active) >= 0) {
+            ds2::log().Write("party \"%s\" is not loaded: its members cannot be read (items of templates this game does not have, "
+                             "party made with other game data); choose another party", FindBroken(save) >= 0 ? save : active);
+            ShowBlockedMessage();
+            return 0;
+        }
+    }
+    return g_request(self, edx, state, delay);
+}
+
+// WorldState::Request is also detoured by DS2Multiplayer (the news banner), which loads after this plugin and takes the plain
+// Detour. So the load stop is put in only when a party first turns out unreadable (long after every plugin has loaded), behind
+// whatever detour is there: DetourOrChain.
+void ArmRequestGuard() {
+    static bool armed = false;
+    if (armed) return;
+    armed = true;
+    g_request = static_cast<Request_t>(ds2::DetourOrChain(kSteamRequest, kRequestBytes, sizeof(kRequestBytes),
+                                                          reinterpret_cast<void*>(GuardedRequest), "Steam: no world load for a party that cannot be read"));
+}
+
+template <class F>
+F HookParty(DWORD site, const BYTE* expect, size_t len, void* hook, const char* what) {
+    return static_cast<F>(ds2::Detour(site, expect, len, hook, what));
+}
+
+// Steam exe: the member guard, the party identity and the load stop.
+void GuardSteamParties() {
+    if (std::memcmp(reinterpret_cast<void*>(kSteamDoesTemplateExist), kDoesTemplateExistBytes, sizeof(kDoesTemplateExistBytes)) == 0) {
+        g_invalidGoidAddr = kSteamInvalidGoid;
+        g_contentDbAddr = kSteamContentDb;
+        g_doesTemplateExist = kSteamDoesTemplateExist;
+        g_createFromTemplate = HookParty<CreateFromTemplate_t>(kSteamCreate, kCreateBytes, sizeof(kCreateBytes),
+                                                               reinterpret_cast<void*>(GuardedCreate), "Steam: no hero creation from a member file that names missing item templates");
+    } else {
+        ds2::log().Write("SKIP Steam: ContentDb::DoesTemplateExist not found (different exe?)");
+    }
+    g_makeParty = HookParty<MakeParty_t>(kSteamMakeParty, kMakePartyBytes, sizeof(kMakePartyBytes),
+                                         reinterpret_cast<void*>(GuardedMakeParty), "Steam: party creation scope for the item check");
+    g_loadParty = HookParty<LoadParty_t>(kSteamLoadParty, kLoadPartyBytes, sizeof(kLoadPartyBytes),
+                                         reinterpret_cast<void*>(GuardedLoadParty), "Steam: party load names the party");
+    g_readParty = HookParty<ReadParty_t>(kSteamReadParty, kReadPartyBytes, sizeof(kReadPartyBytes),
+                                         reinterpret_cast<void*>(GuardedReadParty), "Steam: party.ds2 read identifies the party");
 }
 
 void RehookContentCheck() {
@@ -220,6 +498,7 @@ void RehookContentCheck() {
 }
 
 bool __fastcall BwContentCheck(void* self, void* edx, DWORD crc) {
+    g_foreignParty = false;
     bool known = g_bwContentCheck(self, edx, crc);
     RehookContentCheck();
     if (known) {
@@ -256,6 +535,7 @@ using SteamContentCheck_t = bool(WINAPI*)(DWORD crc);   // the game returns a bo
 SteamContentCheck_t g_steamContentCheck;
 
 bool WINAPI SteamContentCheck(DWORD crc) {
+    g_foreignParty = false;
     if (g_steamContentCheck(crc)) {
         NoteKnown(crc);
         return true;
@@ -268,6 +548,7 @@ void AcceptAnySaveSteam(const ds2::Ini& ini) {
     g_acceptAnySave = ini.Bool("BrokenWorld", "AcceptAnySaveSinglePlayer", true);
     g_engine = kSteamEngine;
     if (!g_acceptKnownEditions && !g_extraCrcCount && !g_acceptAnySave) return;
+    if (g_acceptAnySave) GuardSteamParties();
     g_steamContentCheck = static_cast<SteamContentCheck_t>(
         ds2::Detour(kSteamContentCheck, kSteamContentCheckBytes, sizeof(kSteamContentCheckBytes),
                     reinterpret_cast<void*>(SteamContentCheck), "Steam: accept parties made with the known editions' data (single player: any data)"));
@@ -708,6 +989,23 @@ void BindSlots(const ds2::Ini& ini) {
                      devirtTotal, how, g_slotsBound ? "" : " - FastCpuid fallback", firstSkip);
 }
 
+// The disc's Broken World exe and the RELOADED crack share one PE timestamp (0x449B02B3), so ds2::ExeKind() cannot tell them
+// apart. The retail exe keeps SecuROM 7 live in a section named ".securom" (its .text is still encrypted when a plugin loads, and
+// the slot/constant region 0x17fc000-0x1800000 belongs to SecuROM); the crack calls that same region ".rld". Every fix below
+// patches code or that region at fixed addresses, so none of them may run on the retail image (docs/brokenworld.md).
+bool IsLiveSecuRomImage() {
+    const IMAGE_NT_HEADERS32* nt = ds2::ExeHeaders();
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    bool securom = false, rld = false;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        char name[9] = {};
+        std::memcpy(name, sec[i].Name, 8);
+        if (_stricmp(name, ".securom") == 0) securom = true;
+        else if (_stricmp(name, ".rld") == 0) rld = true;
+    }
+    return securom && !rld;
+}
+
 void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
     // Base game = the parent folder, or [BrokenWorld] BaseGame.
     char base[MAX_PATH];
@@ -737,6 +1035,13 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
         }
     }
     ds2::vreg::Install(ServeInstallPaths, true, true, "install paths");
+    if (IsLiveSecuRomImage()) {
+        // Step 1 for the disc exe: only start. The install-path values above are what it needs; nothing that writes into its
+        // SecuROM section or into its still-encrypted code runs (no late patching, no retail feature support yet).
+        ds2::log().Write("SKIP Broken World: retail exe with live SecuROM (.securom section) - BindSlots, AcceptSteamParties, "
+                         "AcceptSteamContentCrc, FastCpuid, RestoreMouse and the Kerth shop not applied");
+        return;
+    }
     BindSlots(ini);                 // pre-bind every slot + devirtualise the hot VM program (generalises FastCpuid)
     AcceptSteamParties(ini);        // a no-op after BindSlots (it already wrote 0x3e to the party-format slot)
     AcceptSteamContentCrc(ini);     // wraps the (now pre-bound) content-CRC slot

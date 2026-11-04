@@ -75,6 +75,13 @@ float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
 }
 
 float4 DebugPS(float2 uv : TEXCOORD0) : COLOR {
+    if (debug.x > 1.5) {                                         // debug-zpack: linear view depth in 1/65536 m as a 24-bit number in RGB
+        float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;        // (for offline analysis; white = nothing drawn). Needs AntiAliasing=off
+        if (d >= 0.99999) return float4(1, 1, 1, 1);             // and Sharpen=0: later passes would blend the packed values.
+        float v = min(ViewZ(d), 255.0) * 65536.0;
+        float hi = floor(v / 65536.0), mid = floor((v - hi * 65536.0) / 256.0), lo = floor(v - hi * 65536.0 - mid * 256.0);
+        return float4(hi, mid, lo, 255) / 255.0;
+    }
     if (debug.x > 0.5) {
         float z = ViewZ(tex2Dlod(depthTex, float4(uv, 0, 0)).r);
         return float4(frac(z / 10), saturate(z / 80), 0, 1);     // depth bands every 10 m, ramp to 80 m

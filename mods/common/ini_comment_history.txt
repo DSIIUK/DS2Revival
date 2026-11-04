@@ -1212,3 +1212,93 @@
 ; dropped, without tearing). Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
 ; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics
 ; is unaffected. Use 0 if the game misbehaves. 0 = the game's behaviour.
+
+; Text of a translated game (HudRender=native, HudScale above 1; games with a Language.dll such as Polish, Czech or Russian, which draw their text
+; themselves as small pictures of each string). hd = sharp at your screen's resolution; sharp = the small picture enlarged with crisp edges (the look
+; of 1.4.2 and earlier); game = the game's own soft enlargement (the look of 1.5.0). English and the western languages are not affected.
+
+; The game's body text (journal, handbook, dialogue, tooltips) is drawn in its Village face. With HudText=ttf or HudText=ofl, a Village TrueType
+; file named here is drawn at your screen's resolution in place of the sharper upscale; a character that the file lacks keeps the upscale.
+; Empty = the sharper upscale of the game's own letters.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and
+;    TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the
+;    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = the game's letters redrawn from the original
+; TrueType fonts at your screen's resolution (Ringbearer and Village: the two font file settings below); Slyph text, the third face the game uses, keeps a
+; sharper upscale of the game's own letters; b1 = the sharper upscale for every face; game = the game's own text, as before.
+
+; The original Ringbearer TrueType font (by Pete Klassen, scripts\fonts\Ringbearer) that HudText=ttf draws the game's Ringbearer text from: headings,
+; labels, button captions and item names. A name without a drive is from this folder.
+
+; The original Village TrueType font (by Mark F. Heiman, freeware, scripts\fonts\Village) that HudText=ttf draws the game's Village text from: the
+; Handbook tips, the dialogue window and on-screen messages. A letter the file lacks keeps the upscale; an empty or missing file = the upscale for all of it.
+
+; Size of the mouse pointer (the arrow you move around). The game draws it 32 pixels big whatever the screen, so on a large screen it looks tiny
+; next to the interface. auto = the pointer is enlarged to match the interface: by the whole number nearest to how much the interface is
+; enlarged (HudScale in the world, the menus' own enlargement in the main menu): a 1080p screen gets 2, 1440p gets 2, 2160p gets 3. Crisp pixels,
+; no blur. 1 = the game's own small pointer. 2, 3 or 4 = exactly that many times as big, in every Mode. Where the interface is not enlarged at all
+; (Mode=window, Mode=off) auto leaves the pointer at its normal size.
+
+; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays). ttf = the game's letters redrawn from the original
+; TrueType fonts at your screen's resolution (Ringbearer, Village and Sylfaen: the three font file settings below), so no part of the English text is
+; enlarged from the small bitmap letters any more while all three fonts are found; b1 = the sharper upscale of the game's own letters for every face;
+; game = the game's own text, as before.
+
+; Sylfaen, the font the game's third face (Slyph) was made from: the quest-log pages and their page numbers, and the small counts. It is a Microsoft font
+; that comes with Windows (the original game disc installed it too), so nothing is shipped: a bare file name is looked up in the Windows fonts folder
+; (C:\Windows\Fonts). A letter it lacks keeps the upscale; an empty or missing file (for example Linux/Proton without Sylfaen) = the upscale for all of it,
+; and the log says so.

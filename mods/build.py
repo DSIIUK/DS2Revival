@@ -16,7 +16,7 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
-           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly', 'reconfs': 'DS2ReconFS'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
+           'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly', 'reconfs': 'DS2ReconFS', 'reconnema': 'DS2ReconNema', 'reconnamingkey': 'DS2ReconNamingKey', 'reconfilesys2': 'DS2ReconFilesys2', 'reconfueltext': 'DS2ReconFuelText', 'reconsno': 'DS2ReconSno', 'reconnemakeys': 'DS2ReconNemaKeys', 'reconimages': 'DS2ReconImages', 'ghost': 'DS2Ghost', 'fubiext': 'DS2FubiExt', 'reconcamera': 'DS2ReconCamera'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader']   # the plugins of scripts\ in the zip (tools/package.py)
 # "Broken World\scripts" holds no plugin in the zip: Broken World's ASI loader loads RELEASE (and the opt-in DS2Controller when it is
 # installed) from the main game's scripts folder through "Broken World\version.ini" (mods/common/bw_version.ini, LoadExtraPlugins).
