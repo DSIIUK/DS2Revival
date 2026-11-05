@@ -1427,6 +1427,9 @@ void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
 void InstallSessionLog(const ds2::Ini& ini, ds2::Exe exe);               // sessionlog.cpp
 void InstallMaxBuffsMessage();                   // buffmessage.cpp
 void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
+void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
+void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
+void InstallSaveStringGrowth(const ds2::Ini& ini);                       // savestrings.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1460,7 +1463,10 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
+    if (ini.Bool("Fixes", "SafeRadarSave", true)) InstallSafeRadarSave(plugin.exe);
     InstallSessionLog(ini, plugin.exe);
+    InstallVaultPages(ini, plugin.exe);
+    InstallSaveStringGrowth(ini);
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;

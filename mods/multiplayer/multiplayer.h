@@ -33,9 +33,6 @@ void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe);
 // DirectPlay relay (relay.cpp): tunnels joiners to hosts they cannot reach directly.
 void InstallRelay(const ds2::Ini& ini);
 
-// Dedicated host (dedicated.cpp): [MultiplayerDev] Dedicated, DedicatedFps (developer section, not in DS2Revival.ini). Steam v2.3 only; installs nothing with Dedicated=0.
-void InstallDedicated(const ds2::Ini& ini, ds2::Exe exe);
-
 // DirectPlay 8 shim (dp8shim.cpp): [Network] DirectPlay = auto (default) | native | shim.
 void InstallDirectPlayShim(const ds2::Ini& ini);
 // A shim DirectPlay8Client/Server/Address regardless of the mode (tools/dp8test).

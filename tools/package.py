@@ -120,7 +120,8 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  a failed graphics reset (alt-tab, overlay) is retried instead of crashing the
                                  game. The in-game interface is sized like a 720p screen at any resolution (HudScale,
                                  decimals allowed; HudFilter=sharp keeps text crisp). Wide screens show more to the sides (the original cut the top and bottom off); optional camera
-                                 settings: zoom out further, flatter or top-down view. Photo mode (Insert) and the
+                                 settings: zoom out further, flatter or top-down view. Inventory: Open All (V) with 4-6 heroes
+                                 shows the full-size panels on a wide interface (WideInventories). Photo mode (Insert) and the
                                  NVIDIA RTX Remix profile are here too. The game's own exclusive fullscreen (Mode=off) gets its
                                  mouse pointer back (ExclusiveCursor; Windows shows none there). Mode=off honours Resolution=.
                                  Mode=fullscreen is the game's exclusive fullscreen at your screen's size whatever the Steam
@@ -142,6 +143,10 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  data ends right at the end of the memory around it;
                                  and keeps saves working: a Documents path with Cyrillic or Chinese letters is given
                                  to the game as an ASCII path, and a blocked Documents folder is explained;
+                                 a party save no longer crashes the game when its radar file cannot be written (SafeRadarSave);
+                                 save files no longer grow by a byte per text at every load (FixSaveStringGrowth);
+                                 gives the Storage Vault pages with no 255-item limit, single player for now
+                                 (StashPages);
                                  Cyrillic text works with Windows' UTF-8 setting (TextCodepage); skips the
                                  Gas Powered Games sign-up form and the minimum-spec warning;
                                  and gives back the animation memory of far-away objects: every region you

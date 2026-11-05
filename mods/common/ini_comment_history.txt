@@ -1401,3 +1401,52 @@
 ; UDP port of the hub server.
 
 ; Diagnostic, leave it 0: 1 = after each quick measurement the original one-second one runs too, and the log shows both speeds.
+; Inventory: Open All (V) with 4 to 6 heroes. 1 = on an interface wide enough for them (about 1200 pixels or more once HudScale is applied: 1440p
+; and 1080p with HudScale=auto, ultrawide) the panels are the full-size ones of one to three heroes, spread evenly across the screen,
+; instead of the game's small compact view. Narrower interfaces (800x600, 1024x768, a big HudScale on a small screen) keep the compact
+; view. 0 = the game's own compact view for 4 to 6 heroes always.
+
+; Diagnostic, leave it 0: 1 = after each quick measurement the original one-second one runs too, and the log shows both speeds.
+
+; Inventory: Open All (V) with 4 to 6 heroes. 1 = on an interface wide enough for them (about 1200 pixels or more once HudScale is applied: 1440p
+; and 1080p with HudScale=auto, ultrawide) the panels are the full-size ones of one to three heroes, spread evenly across the screen,
+; instead of the game's small compact view. Narrower interfaces (800x600, 1024x768, a big HudScale on a small screen) keep the compact
+; view. 0 = the game's own compact view for 4 to 6 heroes always.
+
+; Inventory: Open All (V) with 4 to 6 heroes. 1 = when the interface is wide enough for them (4 heroes need a layout of about 1000 pixels,
+; 6 heroes about 1250, once HudScale is applied: 1080p and 1440p with HudScale=auto, ultrawide) the panels are the full-size ones of one to
+; three heroes, spread evenly across the screen, instead of the game's small compact view. Narrower interfaces (800x600, 6 heroes at
+; 1024x768, a big HudScale on a small screen) keep the compact view. 0 = the game's own compact view for 4 to 6 heroes always.
+
+; A party save (the multiplayer autosave every 2 minutes, and single-player saves) writes the hero's party file and its radar file, each first to a
+; temporary file. When something else keeps the radar one from being created (a second game on the same save folder, antivirus or cloud-sync software
+; holding the file, a read-only leftover) the game used to crash with "Exception Detected" instead of saving. 1 = the party is saved and the radar file
+; is skipped (it keeps its previous version; the log says so); 0 = the original behaviour.
+
+; Storage Vault (party stash) pages. 1 = the game's own single page (default). 2-8 = that many pages, with arrows and "Page N of M" on the vault
+; window. Items on pages above 1 are kept and saved by the game, but a game without this setting cannot show them: move them to page 1 first.
+
+; Storage Vault (party stash) pages. 1 = the game's own single page (default). 2 = two pages, with arrows and "Page N of M" on the vault
+; window (at most 2 for now: the game loads at most 255 stash items). Items on pages above 1 are kept and saved by the game, but a game without this setting cannot show them: move them to page 1 first.
+
+; Every text the game reads from a save came back one NUL character longer and was written back that way, so each load and save added
+; one byte per text to the save files (they grew for ever; the premade Broken World heroes carry up to 23 extra bytes per journal key).
+; 1 = texts keep their stored length, and the quest journal's keys and values lose the padding old saves already hold. 0 = the game's own reader.
+
+; Storage Vault (party stash) pages, 1 to 20 (default 9). 1 = the game's own single page. More: arrows and "Page N of M" on the vault window.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_vault_p<N>), so there is no
+; 255-item limit across pages (the game loads at most 255 items into one stash). Page 1 is always the real stash: a game without this plugin
+; shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+
+; Storage Vault (party stash) pages, 1 to 20 (default 1 = off for now: multiplayer is not tested yet). 1 = the game's own single page.
+; More: arrows and "Page N of M" on the vault window, e.g. 9.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_vault_p<N>), so there is no
+; 255-item limit across pages (the game loads at most 255 items into one stash). Page 1 is always the real stash: a game without this plugin
+; shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+
+; Storage Vault (party stash) pages, 1 to 20 (default 9; 1 = the game's own single page). Arrows and "Page N of M" on the vault window.
+; Pages work in single player. In multiplayer (hosting or joining, also a Party Mode game alone) the vault shows page 1 only for now, as in the
+; unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_vault_p<N>), so there is no
+; 255-item limit across pages (the game loads at most 255 items into one stash). Page 1 is always the real stash: a game without this plugin
+; shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.

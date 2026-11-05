@@ -510,7 +510,7 @@ inline CommentRefresh RefreshComments(Doc& d, const Doc& tmpl) {
 
 // ---- keys that were taken out again (settings version 8) ----------------------------------------------------------------
 // 1.5.3 wrote two groups of settings into every player's file that belong to experimental work outside the download and do nothing
-// there ([Online] HubServer / HubPort; [Multiplayer] Dedicated / DedicatedFps - the dedicated host now reads [MultiplayerDev]).
+// there ([Online] HubServer / HubPort; [Multiplayer] Dedicated / DedicatedFps - the dedicated host is part of the separate, unshipped plugin DS2Online and reads its own DS2Online.ini).
 // RemoveStock153 takes a group out when every key of it that is present still holds the value 1.5.3 wrote, with the comment lines
 // directly above each key (when that is text some version shipped) and, after the [Online] keys, the emptied section with its
 // banner. A group with a value the player set is left exactly as it is. Run it for a file below settings version 8.

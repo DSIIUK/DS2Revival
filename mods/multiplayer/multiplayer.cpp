@@ -458,7 +458,6 @@ void ApplySteamOnly(const ds2::Ini& ini) {
         ds2::RedirectCall(kSiteDisableMpButton, kUIButton_DisableButton, kUIButton_EnableButton,
                           "main menu: enable Multiplayer button");
     }
-    mp::InstallDedicated(ini, ds2::Exe::Steam23);
 }
 
 // Patches that work in every build: import hooks and signature-located code.

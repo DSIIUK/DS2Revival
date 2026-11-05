@@ -11,11 +11,32 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} is a hotfix for 1.5.3:** 1.5.3 wrote two settings sections into `DS2Revival.ini` that belong to experimental work that is not in the download and
-did nothing: `[Online]` (`HubServer`, `HubPort`, under a banner for a plugin you do not have) and the lines `Dedicated` and `DedicatedFps` in `[Multiplayer]`.
-{tag} no longer lists them and removes them from your file once, at the first start (the settings version in the file becomes 8). Only lines that still hold
-the values 1.5.3 wrote are removed (empty hub server, port 47900, `Dedicated=0`, `DedicatedFps=30`); a value you changed yourself stays, with its section.
-The rest of the file is not touched.
+**{tag}: a bigger Storage Vault, save files that no longer grow, a crash fix for saving, and full-size inventories for 4 to 6 heroes.**
+- **The Storage Vault has pages** (new setting `[Fixes] StashPages`, default `9`, up to `20`; `1` = the game's single page). Arrows and
+  "Page N of M" sit on the vault window, in the game's own look. The game loads at most 255 items into the vault and silently drops the
+  rest, which is how older stash mods lost items, so only the page you are looking at holds real items: the other pages are kept in your
+  save file (in its journal) and come back when you turn to them, with no 255-item limit across pages. Page 1 is always the real vault,
+  so a game without the plugin still shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+  **Single player only for now:** in a multiplayer game (hosting, joining, or Party Mode alone) the vault shows page 1, exactly like the
+  unmodified game, and your other pages wait in the save until you play single player again. Tested in Dungeon Siege II and Broken World
+  (single player: pages, saving, restarting, more than 255 items in total; multiplayer: the single page on host and joiner, other pages
+  untouched). A single page can still hold more than 255 items if it is filled with spell books full of spells; the game itself has the
+  same limit. Suggested by Finoderi; the older Uberstash and Storage Vault mods found the 255-item limit first.
+- **Save files no longer grow at every load** (`[Fixes] FixSaveStringGrowth=1`). Since the original release, every text the game reads
+  from a save came back one character longer and was written out again, so each load and save added a byte per text to your party file,
+  for ever. The premade Broken World heroes on the game disc already carry up to 23 extra bytes per quest-journal entry. Texts now keep
+  their stored length, and the quest journal of an old save loses its padding at the next save (a premade Broken World hero's journal
+  shrinks by about half). Tested in single player in both games and in multiplayer with the fix on one side only, both ways.
+- **Fixed: a crash ("Exception Detected") when the game saves** and something else holds the hero's radar (minimap) file: antivirus or
+  cloud-sync software, a second game on the same save folder, or a read-only leftover (`[Fixes] SafeRadarSave=1`). The party is saved
+  and the radar file keeps its previous version until a save succeeds again. Tested in Broken World multiplayer and Dungeon Siege II
+  single player; not in a Dungeon Siege II multiplayer game.
+- **Open All (V) with 4 to 6 heroes shows the full-size inventory panels** of one to three heroes, spread across the screen, when the
+  interface is wide enough (`[Display] WideInventories=1`; about 1000 pixels of layout for 4 heroes, 1250 for 6, after `HudScale`: 1080p
+  and 1440p with `HudScale=auto`, ultrawide). Narrower interfaces keep the game's compact view. Not tested in multiplayer.
+
+**1.5.4 was a hotfix for 1.5.3:** it removed two experimental settings sections (`[Online]` and `Dedicated` / `DedicatedFps` in
+`[Multiplayer]`) that 1.5.3 had written into `DS2Revival.ini`, once, and only while they still held the values 1.5.3 wrote.
 
 **1.5.3: a mouse pointer that grows with the interface, the original Village font for body text, ambient occlusion on by default, a crash fix for heroes made with other game data, and more fixes.**
 - **The mouse pointer keeps its size next to the interface** (new setting `[Display] CursorScale`, default `auto`). The game draws its pointer 32 pixels big
