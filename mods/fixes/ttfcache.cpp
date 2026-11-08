@@ -19,6 +19,12 @@
 // and each measure of a TrueType string takes a device context (GetDC, SelectObject, ReleaseDC) and walks the glyph map: 16 microseconds,
 // a fifth of the frame time with a hundred labels. The result for a given font and text never changes, so it is remembered
 // ([Fixes] TextMeasureCache, default on).
+// The third cost is the advance of a single character (Steam 0x527260, Broken World 0x53eb10): a text box that lays out its text (word wrap,
+// size to the text) asks it for every character, and the TrueType version takes a device context for each one (GetDC, SelectObject,
+// CreateCompatibleDC, GetTextMetrics, DeleteDC, ReleaseDC: 25 microseconds). The rollover box that the game shows at the top of the screen
+// while the cursor is on a hero or an enemy does this every frame for all of its characters (about 100 a frame), which was the whole of the
+// frame-rate loss Bati reported when the highlight appeared (docs/analysis/hover-perf.md). The answer for a font and a character pair is
+// remembered too (same switch, [Fixes] TextMeasureCache).
 // [Fixes] TextCacheKeep = 1 (default) | 0 off.
 #include "../common/plugin.h"
 #include <algorithm>
@@ -39,6 +45,9 @@ Lookup_t g_Lookup;
 Release_t g_Release;
 Clear_t g_Clear;
 Measure_t g_Measure;
+using CharAdv_t = int(__thiscall*)(void*, int, int);
+CharAdv_t g_CharAdv;
+bool g_advOn = true;   // runtime switch (DS2Fixes_TtfAdv)
 std::unordered_map<std::string, std::pair<int, int>> g_measureMemo;   // font pointer (4 bytes) + the narrow text -> width, height
 unsigned long long g_measureHits;
 bool g_keepOn = true, g_memoOn = true;   // runtime switches (DS2Fixes_TtfFix, used by the test harness for A/B runs in one session)
@@ -371,8 +380,33 @@ int __fastcall HookMeasure(void* font, void*, const char* text, int* w, int* h) 
     return r;
 }
 
+// Font::GetCharAdvance(char, next char): the answer of a TrueType font depends only on the font and the two characters. The original also fills the
+// font's glyph map on its first call for a character (which makes later answers come from the map), so the memo is taken from the SECOND original
+// answer of a pair: what it remembers is what the game itself would answer from then on.
+struct Adv { int value; int seen; DWORD scale; };
+std::unordered_map<void*, std::unordered_map<unsigned long long, Adv>> g_advMemo;
+unsigned long long g_advHits;
+int __fastcall HookCharAdv(void* font, void*, int ch, int next) {
+    if (!g_advOn || !font || !*reinterpret_cast<void* const*>(static_cast<BYTE*>(font) + 0xc24)) return g_CharAdv(font, ch, next);   // bitmap fonts: untouched
+    const DWORD scale = *reinterpret_cast<const DWORD*>(static_cast<BYTE*>(font) + 0xcb4);   // the font's size factor (a change drops the entry)
+    const unsigned long long key = (static_cast<unsigned long long>(static_cast<DWORD>(ch)) << 32) | static_cast<DWORD>(next);
+    auto& m = g_advMemo[font];
+    auto it = m.find(key);
+    if (it != m.end() && it->second.seen >= 2 && it->second.scale == scale) {
+        ++g_advHits;
+        return it->second.value;
+    }
+    const int r = g_CharAdv(font, ch, next);
+    if (m.size() > 70000) m.clear();
+    Adv& a = m[key];
+    if (a.seen == 0 || a.scale != scale) { a.seen = 1; a.scale = scale; } else if (a.value == r) ++a.seen; else a.seen = 1;
+    a.value = r;
+    return r;
+}
+
 int __fastcall HookClear(void* font) {   // the Font is being destroyed: forget what is pending for it
     g_measureMemo.clear();
+    g_advMemo.clear();
     g_idx.erase(font);
     for (void*& slot : g_fonts)
         if (slot == font) slot = nullptr;
@@ -398,6 +432,10 @@ void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe) {
     static const BYTE cl[10] = {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x81, 0x30, 0x0C, 0x00, 0x00};   // clear all: ...; mov eax,[ecx+0xc30]
     static const BYTE ms[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};                   // measure: ...; sub esp,14h
     if (memo) g_Measure = static_cast<Measure_t>(ds2::DetourOrChain(steam ? 0x526c30 : 0x53e4e0, ms, sizeof(ms), reinterpret_cast<void*>(HookMeasure), "TrueType string measure (memo)"));
+    if (memo) {
+        static const BYTE ca[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C};                   // char advance: ...; sub esp,2Ch
+        g_CharAdv = static_cast<CharAdv_t>(ds2::DetourOrChain(steam ? 0x527260 : 0x53eb10, ca, sizeof(ca), reinterpret_cast<void*>(HookCharAdv), "TrueType character advance (memo)"));
+    }
     if (!keep && !g_indexOn) return;
     g_Clear = static_cast<Clear_t>(ds2::DetourOrChain(steam ? 0x528360 : 0x53fc10, cl, sizeof(cl), reinterpret_cast<void*>(HookClear), "TrueType string cache clear (keep fix)"));
     g_Release = static_cast<Release_t>(ds2::DetourOrChain(steam ? 0x5281c0 : 0x53fa70, rl, sizeof(rl), reinterpret_cast<void*>(HookRelease), "TrueType string release (keep fix)"));
@@ -485,5 +523,11 @@ unsigned long long TtfCacheKept() { return g_kept; }
 extern "C" __declspec(dllexport) void __stdcall DS2Fixes_TtfFix(int keep, int memo) {
     g_keepOn = keep != 0;
     g_memoOn = memo != 0;
-    if (!g_memoOn) g_measureMemo.clear();
+    if (!g_memoOn) { g_measureMemo.clear(); g_advMemo.clear(); }
+}
+
+// Test harness switch (ds2dev "ttfadv 0|1"): the character-advance memo on or off at run time.
+extern "C" __declspec(dllexport) void __stdcall DS2Fixes_TtfAdv(int on) {
+    g_advOn = on != 0;
+    if (!g_advOn) g_advMemo.clear();
 }

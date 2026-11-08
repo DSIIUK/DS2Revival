@@ -11,7 +11,37 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: a bigger Storage Vault, save files that no longer grow, a crash fix for saving, and full-size inventories for 4 to 6 heroes.**
+**{tag}: pages for your heroes' inventories, no more crash with too many items, a smoother game when hovering in translated versions, and a safeguard for the Kalrathia rebellion quest.**
+- **Hero inventories have pages** (new setting `[Fixes] InventoryPages`, default `9`, up to `20`; `1` = the game's single pack). Arrows and
+  "Page N of M" sit under the pack in the inventory (`I`) and under each hero's panel in Open All (`V`); hired companions get their own pages too, pets
+  keep the game's own. It works like the Storage Vault pages of 1.5.5: only the page you are looking at holds real items, the other pages are kept in
+  your save file (in its journal), and page 1 is always the real pack, so a game without the plugin shows page 1 and keeps the other pages untouched in
+  the save; with the plugin back they return. Worn items, spell-book spells and stasis items are never moved. Saving always stores page 1 in the pack.
+  **Single player only for now:** in multiplayer the pack is the game's single page and your other pages wait in the save. Tested in Dungeon Siege II
+  and Broken World (switching, saving on another page, restarting, dismissing and rehiring a companion in the same session, 2 and 4 heroes in `V`), and in
+  a multiplayer game on host and joiner (no arrows, pages untouched in the save).
+- **No more crash when a hero carries too many items** (`[Fixes] RescueOversizedHeroes=1`). The game can load at most 255 things into one hero: carried
+  and worn items and the spells inside spell books all count. A hero with more (easy with an inventory-enlarging mod) made the game hang or crash while
+  loading, often already on the hero-select screen or before the main menu, because that screen builds the hero with all its gear. Now the items above
+  the limit are moved to the hero's inventory pages while the save loads, and the game starts normally; nothing is lost (a save is refused while the moved
+  items are not safely stored yet). With `InventoryPages=1` the moved items wait in the save until pages are turned on. When the inventory window is
+  open the plugin also warns at 250 and refuses a page that would take a hero past the limit. Tested with a player's real save (290 items, with the
+  1920x1080 inventory mod installed) in Broken World and with 305 items in Dungeon Siege II. Not active in multiplayer: an oversized hero joining a
+  multiplayer game still fails as in the unmodified game. Thanks to NukeXIII for the save files.
+- **Translated versions: the frame rate no longer drops while the cursor is on a hero or an enemy** (part of `[Fixes] TextMeasureCache=1`, on by
+  default). In Polish, Czech, Russian and the other versions with a `Language.dll`, the box at the top of the screen that names what is under the cursor
+  measured every one of its characters through Windows on every frame. Measured in Polish Broken World with the cursor on the hero: 93 fps before, 159
+  fps after (161 with the cursor on the ground); on an enemy 88 -> 186 fps; Polish Dungeon Siege II 194 -> 268 fps. English was not affected. Thanks to
+  Bati for the report.
+- **Kalrathia, the rebellion quest (Act 3): a safeguard for Morden that stay green** (`[Fixes] FixRebellionMorden=1`). Players report that two of the
+  Morden stay friendly and cannot be killed, so the count never reaches 29 and "Clear the Morden" cannot be finished. While that task is active and the
+  count is 23 or more, a Morden that stays neutral next to your party for 20 seconds gets the game's own switch sent again, and a count that is already
+  past 29 (old saves) finishes the task the way the last kill does. Nothing changes in a game that works. The original bug was not reproduced in our
+  tests (the safeguard was tested with forced neutral Morden in single player); not tested in multiplayer.
+- **Known:** with ambient occlusion on (the default since 1.5.3), some players see a dark smudge on bright ground around characters. A fix is being
+  worked on; until then `[Graphics] SSAO=off`, or `SSAORadius=1.5` and `SSAOIntensity=3.0` for the subtler look of 1.5.2, removes or softens it.
+
+**1.5.5: a bigger Storage Vault, save files that no longer grow, a crash fix for saving, and full-size inventories for 4 to 6 heroes.**
 - **The Storage Vault has pages** (new setting `[Fixes] StashPages`, default `9`, up to `20`; `1` = the game's single page). Arrows and
   "Page N of M" sit on the vault window, in the game's own look. The game loads at most 255 items into the vault and silently drops the
   rest, which is how older stash mods lost items, so only the page you are looking at holds real items: the other pages are kept in your

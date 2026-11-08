@@ -1450,3 +1450,28 @@
 ; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_vault_p<N>), so there is no
 ; 255-item limit across pages (the game loads at most 255 items into one stash). Page 1 is always the real stash: a game without this plugin
 ; shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+
+; Hero inventory pages (the carried items, not the worn ones), 1 to 20 (default 9; 1 = the game's own single pack). Arrows and "Page N of M" on the
+; inventory window (I). Pages work in single player. In multiplayer (hosting or joining, also a Party Mode game alone) the pack shows page 1 only,
+; as in the unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_pack_<hero>_p<N>). Page 1 is
+; always the real pack: a game without this plugin shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+
+; The game loads at most 255 items into one hero (worn items and spell-book contents count too); a hero with more, for example with an inventory-
+; enlarging mod, crashed the game while loading. 1 = the items above the limit are moved to the hero's pages instead of crashing (they are kept in your
+; save and appear on pages 2 and up; the log says so); 0 = the game's own behaviour.
+
+; The same games measure every label's text each frame through a device context (16 microseconds each, a fifth of the frame with a hundred
+; labels on the screen), and the box at the top of the screen that appears while the cursor is on a hero or an enemy asks the width of each of
+; its characters, about a hundred a frame, through a device context as well (the frame rate fell by a third to a half while it was shown).
+; 1 = the result is remembered per font and text, and per font and character.
+
+; Kalrathia, the rebellion quest (Act 3): players report that two of the Morden stay green and cannot be killed, so the kill count never reaches 29 and the
+; quest cannot be finished (a reload clears it; not reproduced in the unmodified game). 1 = while "Clear the Morden" is active, the host looks at the town's
+; Morden once the count is 23 or more: a Morden that is still neutral and invincible is made hostile (what the game's own switch does), and a count that is
+; already past 29 (old saves), or no Morden left alive for 15 seconds, finishes the task the way the last kill does. Nothing changes in a game that works.
+
+; Kalrathia, the rebellion quest (Act 3): players report that two of the Morden stay green and cannot be killed, so the kill count never reaches 29 and the
+; quest cannot be finished (a reload clears it; not reproduced in the unmodified game). 1 = while "Clear the Morden" is active and the count is 23 or more,
+; the host re-sends the game's own switch for a Morden that stays neutral next to your party for 20 seconds, and a count that is already past 29 (old saves)
+; finishes the task the way the last kill does. Nothing changes in a game that works.

@@ -1430,6 +1430,7 @@ void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
 void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
 void InstallSaveStringGrowth(const ds2::Ini& ini);                       // savestrings.cpp
+void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1467,6 +1468,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallSessionLog(ini, plugin.exe);
     InstallVaultPages(ini, plugin.exe);
     InstallSaveStringGrowth(ini);
+    InstallRebellionMorden(ini);   // after LevelUpRevive: both wrap Victory::Update
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;

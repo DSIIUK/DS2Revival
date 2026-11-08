@@ -95,6 +95,7 @@ IfaceVisible_t g_ifaceVisible;
 using IsMulti_t = bool(__cdecl*)();
 IsMulti_t g_isMulti;                  // ?IsMultiPlayer@@YA_NXZ: reads the Server singleton's first byte, false while there is no server
 bool g_mpLogged = false;              // the "multiplayer session" line was written for this session
+bool g_mpLoggedPack = false, g_mpLoggedRescue = false;   // the same for the pack pages and for the load-time rescue
 alignas(8) BYTE g_ifaceName[16];      // gpbstring "party_stash", made on the first frame (the game's allocator is up by then)
 bool g_ifaceNameMade = false;
 
@@ -104,7 +105,7 @@ bool g_failed = false;            // an exception in the per-frame code: the fea
 // True while the game is in a multiplayer session. Stage 3c: nothing of the vault code runs then.
 bool Multiplayer() {
     const bool mp = g_isMulti && g_isMulti();
-    if (!mp) g_mpLogged = false;
+    if (!mp) g_mpLogged = g_mpLoggedPack = g_mpLoggedRescue = false;
     return mp;
 }
 
@@ -351,11 +352,11 @@ void DeleteAllItems(void* inv, const std::vector<DWORD>* keepGoids = nullptr) {
 
 // The stash Go as the engine's byte stream (the writer the party save uses: a grid item is written with its cell, an item on another
 // engine page with that page and its cell).
-bool Serialize(void* stash, std::vector<unsigned char>& out) {
+bool SerializeWith(GoXfer_t xfer, void* obj, std::vector<unsigned char>& out) {
     alignas(8) BYTE w[0x40] = {};
     g_wctor(w);
     *reinterpret_cast<DWORD*>(w + 0x14) = g_streamVersion;
-    const bool ok = (g_goXfer(stash, w) & 0xFF) != 0;
+    const bool ok = (xfer(obj, w) & 0xFF) != 0;
     BYTE* buf = *reinterpret_cast<BYTE**>(w);
     const DWORD pos = *reinterpret_cast<DWORD*>(w + 0xC);
     out.clear();
@@ -363,6 +364,7 @@ bool Serialize(void* stash, std::vector<unsigned char>& out) {
     if (buf) g_free(buf);
     return !out.empty();
 }
+bool Serialize(void* stash, std::vector<unsigned char>& out) { return SerializeWith(g_goXfer, stash, out); }
 
 // The same stream read back into the live stash: the items are created one by one (so each one is a root of its own, not a child of the
 // stash, and the 255 cap does not apply) and queued with their cells; the placer then puts them on the grid.
@@ -371,17 +373,18 @@ DWORD g_excAddr = 0;
 int LogExc(EXCEPTION_POINTERS* e);
 int VaultFilter(EXCEPTION_POINTERS* e);
 
-bool ReadStream(void* stash, const BYTE* data, DWORD n) {
+bool ReadStreamWith(GoXfer_t xfer, void* obj, const BYTE* data, DWORD n) {
     alignas(8) BYTE r[0x20] = {};
     *reinterpret_cast<const BYTE**>(r) = data;
     *reinterpret_cast<DWORD*>(r + 4) = n;
     __try {
-        return (g_goXfer(stash, r) & 0xFF) != 0;
+        return (xfer(obj, r) & 0xFF) != 0;
     } __except (VaultFilter(GetExceptionInformation())) {
         g_readFaulted = true;
         return false;
     }
 }
+bool ReadStream(void* stash, const BYTE* data, DWORD n) { return ReadStreamWith(g_goXfer, stash, data, n); }
 
 // Reading creates items, which looks things up in the game's resource data; after the window has been open for minutes that lookup can
 // fault (measured: C0000005 at the .LQD lookup, Steam 0x63729B, only after minutes of inactivity). The first fault is survived: what the
@@ -617,6 +620,1070 @@ bool Migrate(void* uim, char* inv, void* stash) {
     return true;
 }
 
+// ======================================================================================================================================
+// Hero pack pages ([Fixes] InventoryPages = 1..20, 1 = off). docs/handoff/inventory-pages.md has the design and the evidence.
+//
+// The same idea as the vault's pages, for the carried items (the "pack": il_main items that are not worn) of a hero. The hero's GoInventory
+// component writes and reads itself with the same xfer the party save uses (vtable slot 5 of the component, Steam 0x8083c6); the plugin calls
+// it directly on the component, not on the whole Go, so a page switch never touches the hero's skills, life or equipment. The stream of a
+// whole inventory holds worn items too, so the stream is cut apart: the item records are walked (the layout is the documented one,
+// docs/formats/party.md "GoInventory character xfer"), those that are carried and not worn are kept as the page, the rest is dropped. The
+// page keeps the engine's own item records (modifiers, reagents, names, spell-book contents, cells), as the vault's pages do. When a page
+// is read back, the stream is the hero's LIVE header (grid origin, page fields, head, selected slot, skin tone, gold: so reading it changes
+// none of them) followed by the page's records.
+// ======================================================================================================================================
+using GetEquip_t = int(__thiscall*)(void* inv, void* go);
+using GetGo_t = void*(__thiscall*)(void* goid);
+using GetName_t = void(__thiscall*)(void* common, void* gpbstringOut);
+using GetTpl_t = const char*(__thiscall*)(void* go);
+using GetMembers_t = int(__thiscall*)(void* player, void* gopColl);
+GetEquip_t g_getEquipped;
+GetGo_t g_getGo;
+GetName_t g_getScreenName;
+GetTpl_t g_getTpl;
+ThisPtr_t g_getLocalPlayer;
+ThisInt_t g_getColumns, g_getRows, g_getBoxW, g_getBoxH, g_getInvW, g_getInvH;
+ThisPtr_t g_getGui;
+GetMembers_t g_getPartyMembers;
+ThisPtr_t g_getCommon, g_getActor, g_getSelChar;
+ThisBool_t g_isHero;
+Singleton_t g_upm;
+int g_packPages = 1;                                // [Fixes] InventoryPages
+DWORD g_pkStoredKey = 0;                            // the hero whose stored page count the pager has cached (0 = recount)
+
+constexpr DWORD kEquipNone = 13;                    // eEquipSlot "none"
+constexpr char kPackIface[] = "character_inventory";   // the single-hero inventory window (I)
+alignas(8) BYTE g_packIfaceName[16];
+bool g_packIfaceMade = false;
+
+DWORD Crc32Of(const std::string& s) {
+    DWORD c = 0xFFFFFFFFu;
+    for (unsigned char b : s) {
+        c ^= b;
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+struct PackHero {
+    DWORD key = 0;           // identity hash (HeroKey)
+    DWORD goid = 0;          // this run's goid
+    int cur = 0;             // the shown page, 0-based
+    bool keep = false;       // the shown page could not be read back: its journal value stays
+    bool adopted = false;    // PackOpened has looked at the journal for this hero in this run
+    bool blocked = false;    // the journal and the pack disagree in a way that is not safe to resolve: no page switches for this hero
+    bool warned = false;     // the over-the-limit warning was logged
+};
+std::vector<PackHero> g_pk;
+PackHero& PkState(DWORD key) {
+    for (PackHero& h : g_pk) if (h.key == key) return h;
+    g_pk.emplace_back();
+    g_pk.back().key = key;
+    return g_pk.back();
+}
+
+// The identity of a hero across loads, reorders and disbanding: template name + screen name (see the design note: GoActor's saveId is 0
+// in every sample and goids change at every load).
+bool HeroKey(void* hero, DWORD& key) {
+    if (!hero) return false;
+    const char* tpl = g_getTpl(hero);
+    std::string id = tpl ? tpl : "";
+    if (void* com = g_getCommon(hero)) {
+        alignas(8) BYTE s[16] = {};
+        g_strCtor(s, "");
+        g_getScreenName(com, s);
+        const char* d = *reinterpret_cast<const char* const*>(s);
+        if (d) id += std::string("|") + d;
+        g_strDtor(s);
+    }
+    key = Crc32Of(id);
+    return true;
+}
+
+// Who gets pack pages: the heroes and the hired companions (Drevin has a pack of his own: template "drevin", GoActor::GetIsHero false, measured), not
+// the pets (templates "pet_*": the game pages a pet's pack itself).
+bool PackOwner(void* go) {
+    if (!go || !g_getActor) return false;
+    void* actor = g_getActor(go);
+    if (!actor) return false;
+    if (g_isHero(actor)) return true;
+    const char* tpl = g_getTpl(go);
+    return tpl && *tpl && std::strncmp(tpl, "pet_", 4) != 0;
+}
+
+std::string PKey(DWORD key, int page) {                // page 0-based, journal key 1-based
+    char k[48];
+    std::snprintf(k, sizeof(k), "revival_pack_%08lx_p%d", static_cast<unsigned long>(key), page + 1);
+    return k;
+}
+std::string PTok(DWORD key) {
+    char k[48];
+    std::snprintf(k, sizeof(k), "revival_pack_%08lx_cur", static_cast<unsigned long>(key));
+    return k;
+}
+
+GoXfer_t CompXfer(void* inv) { return reinterpret_cast<GoXfer_t>((*reinterpret_cast<void***>(inv))[5]); }
+
+std::vector<void*> PackItems(void* inv) {               // carried and not worn
+    std::vector<void*> out;
+    for (void* it : Items(inv))
+        if (static_cast<DWORD>(g_getEquipped(inv, it)) == kEquipNone) out.push_back(it);
+    return out;
+}
+
+void DeletePackItems(void* inv) {
+    void* db = g_goDb();
+    for (void* it : PackItems(inv)) {
+        if (g_isBook(it)) {
+            void* bi = g_getInventory(it);
+            if (bi) for (void* c : Items(bi)) g_markDel(db, c);
+        }
+        g_markDel(db, it);
+    }
+    CommitDeletions();
+}
+
+// ---- walking the engine's inventory stream ----------------------------------------------------------------------------------------
+struct Rd {
+    const BYTE* p; size_t n; size_t i = 0; bool ok = true;
+    Rd(const BYTE* d, size_t len) : p(d), n(len) {}
+    BYTE u8() { if (i + 1 > n) { ok = false; return 0; } return p[i++]; }
+    DWORD u32() { if (i + 4 > n) { ok = false; return 0; } DWORD v; std::memcpy(&v, p + i, 4); i += 4; return v; }
+    void str() { const DWORD l = u32(); if (!ok || l > n - i) { ok = false; return; } i += l; }
+};
+struct InvHdr { bool grid = false; size_t sizeOff = 0; DWORD count = 0; };
+struct PkItem { size_t b = 0, e = 0; DWORD loc = 0, slot = 0, kids = 0; bool zero = false; size_t cellOff = 0; int cellKind = 0; DWORD cl = 0, ct = 0; size_t tplB = 0, tplLen = 0; };   // cellKind 1 = has_item (left, top), 2 = page entry; cellOff = the has_item byte   // kids: this record + the records nested in it (what a load creates)
+
+bool ParseHeader(Rd& r, bool skin, InvHdr& h) {
+    h.grid = r.u8() != 0;
+    if (h.grid) { r.u32(); r.u32(); }
+    r.u8(); r.u32(); r.u32(); r.str(); r.str();          // m_IsPackOnly, m_InventoryPages, m_currentInventoryPage, head, selected slot
+    if (skin) r.str();                                   // skin_tone_suffix (the hero's own inventory only)
+    r.u32();                                             // gold
+    h.sizeOff = r.i;
+    h.count = r.u32();
+    return r.ok && h.count < 100000;
+}
+
+bool ParseItems(Rd& r, bool grid, DWORD count, int depth, std::vector<PkItem>* top, DWORD* kidsOut = nullptr) {
+    if (depth > 3) return false;
+    DWORD sum = 0;
+    for (DWORD k = 0; k < count && r.ok; ++k) {
+        PkItem it;
+        it.b = r.i;
+        if (!r.u8()) { it.zero = true; it.e = r.i; if (top) top->push_back(it); continue; }   // can_save_in_inventory = 0: nothing follows
+        it.kids = 1;
+        { const size_t t0 = r.i; r.str(); it.tplB = t0 + 4; it.tplLen = r.i - t0 - 4; }
+        r.str(); r.u32();                                // variation, goid
+        it.loc = r.u32(); it.slot = r.u32();
+        r.u32(); r.u32(); r.u32();                       // gold value, item level, potion amount
+        if (r.u8()) {                                    // has_magic
+            r.str(); r.str(); r.str(); r.str();
+            const DWORD rc = r.u32();
+            if (rc > 64) return false;
+            for (DWORD q = 0; q < rc && r.ok; ++q) r.str();
+        }
+        r.str();                                         // custom name
+        if (r.u8()) {                                    // save_spellbook: the book's own inventory, same layout
+            InvHdr nh;
+            DWORD nk = 0;
+            if (!ParseHeader(r, false, nh) || !ParseItems(r, nh.grid, nh.count, depth + 1, nullptr, &nk)) return false;
+            if (r.u8() != 0) return false;               // has_corpse
+            it.kids += nk;
+        }
+        r.u32();                                         // selected_location
+        if (grid) {
+            it.cellOff = r.i;
+            if (r.u8()) { it.cellKind = 1; it.cl = r.u32(); it.ct = r.u32(); }
+            else if (r.u8()) { it.cellKind = 2; r.u32(); it.cl = r.u32(); it.ct = r.u32(); }
+        }
+        it.e = r.i;
+        if (!r.ok) return false;
+        sum += it.kids;
+        if (top) top->push_back(it);
+    }
+    if (kidsOut) *kidsOut = sum;
+    return r.ok;
+}
+
+// The whole stream must be understood to the last byte (has_corpse = 0 at its end), or nothing is paged.
+bool ParsePackStream(const std::vector<unsigned char>& s, InvHdr& h, std::vector<PkItem>& items) {
+    for (int skin = 1; skin >= 0; --skin) {
+        Rd r(s.data(), s.size());
+        items.clear();
+        if (ParseHeader(r, skin != 0, h) && ParseItems(r, h.grid, h.count, 0, &items) && r.u8() == 0 && r.ok && r.i == s.size()) return true;
+    }
+    items.clear();
+    return false;
+}
+
+// What a whole inventory stream holds: `total` = every record the load would create (carried + worn + stasis + spell-book contents; the engine's
+// 255-children-per-root cap counts all of them), `packKids` = those that belong to the carried items (what a page switch removes).
+struct PackInfo { DWORD total = 0, packKids = 0; };
+
+// The live header of the hero's inventory stream and the page made of its carried items: [grid flag u8][count u32][records].
+bool PackCapture(void* inv, std::vector<unsigned char>& hdr, std::vector<unsigned char>& page, DWORD& kept, PackInfo* info = nullptr) {
+    std::vector<unsigned char> s;
+    if (!SerializeWith(CompXfer(inv), inv, s)) return false;
+    InvHdr h;
+    std::vector<PkItem> items;
+    if (!ParsePackStream(s, h, items)) {
+        ds2::log().Write("FAIL InventoryPages: the hero's inventory stream (%u bytes) is not in the layout the pages understand; not paging", static_cast<unsigned>(s.size()));
+        return false;
+    }
+    hdr.assign(s.begin(), s.begin() + h.sizeOff);
+    page.clear();
+    page.push_back(h.grid ? 1 : 0);
+    kept = 0;
+    DWORD total = 0, packKids = 0;
+    for (const PkItem& it : items) {
+        total += it.kids;
+        if (!it.zero && it.loc == 16 && it.slot == kEquipNone) { ++kept; packKids += it.kids; }
+    }
+    for (int b = 0; b < 4; ++b) page.push_back(static_cast<unsigned char>(kept >> (8 * b)));
+    for (const PkItem& it : items)
+        if (!it.zero && it.loc == 16 && it.slot == kEquipNone) page.insert(page.end(), s.begin() + it.b, s.begin() + it.e);
+    if (info) { info->total = total; info->packKids = packKids; }
+    return true;
+}
+
+// The children a stored page ([grid flag][count][records]) will create when it is read.
+bool PageKids(const std::vector<unsigned char>& page, DWORD& kids) {
+    kids = 0;
+    if (page.size() < 5) return false;
+    Rd r(page.data() + 5, page.size() - 5);
+    DWORD count;
+    std::memcpy(&count, page.data() + 1, 4);
+    std::vector<PkItem> items;
+    if (count > 100000 || !ParseItems(r, page[0] != 0, count, 0, &items) || r.i != r.n) return false;
+    for (const PkItem& it : items) kids += it.kids;
+    return true;
+}
+
+constexpr DWORD kChildLimit = 250;                   // children (everything the hero's load creates) a hero may hold; the game's cap is 255
+char g_pkNotice[48];
+DWORD g_pkNoticeUntil = 0;
+void PkNotice(const char* text) {
+    std::snprintf(g_pkNotice, sizeof(g_pkNotice), "%s", text);
+    g_pkNoticeUntil = GetTickCount() + 5000;
+}
+
+// Read a stored page ([grid flag][count][records]) into the hero's pack: the live header + the records, then the placer.
+// The live grid's rectangle in layout pixels (the UIGridbox is a UIWindow).
+bool GridRect(char* inv, int& l, int& t, int& r, int& b) {
+    void* grid = *reinterpret_cast<void**>(inv + kInvGrid);
+    if (!grid || !g_getPosX) return false;
+    l = g_getPosX(grid); t = g_getPosY(grid);
+    r = l + g_getWidth(grid); b = t + g_getHeight(grid);
+    return r > l && b > t;
+}
+
+// A page made under a bigger grid (a mod's 24x27 pack) holds cells the live grid does not have; the game would clamp those items into the corner cell.
+// Cells whose top-left lies outside the live grid are dropped from the records (has_item = 0, page_has_item = 0) so the placer puts the items on free cells.
+std::vector<unsigned char> StripOutsideCells(const std::vector<unsigned char>& page, int gl, int gt, int gr, int gb, unsigned* stripped) {
+    *stripped = 0;
+    if (page.size() < 5 || !page[0]) return page;
+    DWORD count;
+    std::memcpy(&count, page.data() + 1, 4);
+    Rd r(page.data() + 5, page.size() - 5);
+    std::vector<PkItem> items;
+    if (count > 100000 || !ParseItems(r, true, count, 0, &items) || r.i != r.n) return page;
+    std::vector<unsigned char> out(page.begin(), page.begin() + 5);
+    for (const PkItem& it : items) {
+        const unsigned char* base = page.data() + 5;
+        const int cl = static_cast<int>(it.cl), ct = static_cast<int>(it.ct);
+        if (!it.zero && it.cellKind && (cl < gl || ct < gt || cl >= gr || ct >= gb)) {
+            out.insert(out.end(), base + it.b, base + it.cellOff);
+            out.push_back(0);
+            out.push_back(0);
+            ++*stripped;
+        } else {
+            out.insert(out.end(), base + it.b, base + it.e);
+        }
+    }
+    return out;
+}
+
+bool PackReadOnce(char* inv, const std::vector<unsigned char>& hdr, const std::vector<unsigned char>& page) {
+    std::vector<unsigned char> stream(hdr);
+    stream.insert(stream.end(), page.begin() + 1, page.end());
+    stream.push_back(0);                             // has_corpse
+    g_readFaulted = false;
+    bool ok = ReadStreamWith(CompXfer(inv), inv, stream.data(), static_cast<DWORD>(stream.size()));
+    if (g_readFaulted) {
+        ds2::log().Write("InventoryPages: the read faulted; deleting what it made and reading again");
+        DeletePackItems(inv);
+        g_readFaulted = false;
+        ok = ReadStreamWith(CompXfer(inv), inv, stream.data(), static_cast<DWORD>(stream.size()));
+    }
+    ok = ok && !g_readFaulted;
+    g_step = 13;
+    if (g_placer) g_placer(inv);
+    g_step = 14;
+    return ok;
+}
+
+// A page holds only what fits the LIVE grid. The game draws an item only when it has a cell, and a cell-less, off-grid or overlapping one stays owned but
+// invisible (or stacked into the corner), so nothing can be done with it. FitPack checks the carried items of the shown page against the live grid and
+// fixes what does not fit: records whose cell is outside the grid, misaligned or overlapping get the first free spot of the item's inventory size, and
+// what has no room is taken out of the pack as pages for the journal (each page sized to fit an empty grid). The page is captured again (the writer asks
+// the live grid), the items are matched to the records in order (templates must agree), and the page is read back with the new cells.
+struct FitResult {
+    std::vector<std::vector<unsigned char>> spill;      // pages [grid flag][count][records] for what did not fit
+    std::vector<unsigned char> hdr, orig;                // the live header and the page as it was (to undo)
+    unsigned moved = 0, spilled = 0;
+    bool changed = false;
+};
+
+bool PackReadOnce(char* inv, const std::vector<unsigned char>& hdr, const std::vector<unsigned char>& page);
+
+void FitUndo(char* inv, const FitResult& fr) {
+    ResetGrid(inv);
+    DeletePackItems(inv);
+    PackReadOnce(inv, fr.hdr, fr.orig);
+}
+
+bool FitPack(char* inv, FitResult& fr) {
+    fr = FitResult();
+    if (!g_getColumns || !g_getRows || !g_getBoxW || !g_getBoxH || !g_getGui || !g_getInvW || !g_getInvH) return false;
+    std::vector<unsigned char> h2, cap;
+    DWORD kept = 0;
+    if (!PackCapture(inv, h2, cap, kept) || cap.size() < 5 || !cap[0]) return false;
+    Rd r(cap.data() + 5, cap.size() - 5);
+    DWORD count;
+    std::memcpy(&count, cap.data() + 1, 4);
+    std::vector<PkItem> recs;
+    if (count > 100000 || !ParseItems(r, true, count, 0, &recs) || r.i != r.n) return false;
+    const std::vector<void*> its = PackItems(inv);
+    if (its.size() != recs.size()) {
+        ds2::log().Write("WARN InventoryPages: cannot check the page against the grid (%u items, %u records)", static_cast<unsigned>(its.size()), static_cast<unsigned>(recs.size()));
+        return false;
+    }
+    int gl, gt, gr, gb;
+    if (!GridRect(inv, gl, gt, gr, gb)) return false;
+    void* grid = *reinterpret_cast<void**>(inv + kInvGrid);
+    const int cols = g_getColumns(grid), rows = g_getRows(grid), bw = g_getBoxW(grid), bh = g_getBoxH(grid);
+    if (cols <= 0 || rows <= 0 || cols > 200 || rows > 200 || bw <= 0 || bh <= 0) return false;
+    const unsigned char* base = cap.data() + 5;
+    std::vector<int> sw(recs.size()), sh(recs.size());
+    for (size_t i = 0; i < recs.size(); ++i) {
+        const char* tpl = g_getTpl(its[i]);
+        const PkItem& pr = recs[i];
+        if (!tpl || std::strlen(tpl) != pr.tplLen || std::memcmp(tpl, base + pr.tplB, pr.tplLen) != 0) {
+            ds2::log().Write("WARN InventoryPages: cannot check the page against the grid (record %u is %.*s, the item is %s)", static_cast<unsigned>(i), static_cast<int>(pr.tplLen), base + pr.tplB, tpl ? tpl : "?");
+            return false;
+        }
+        void* gui = g_getGui(its[i]);
+        sw[i] = gui ? g_getInvW(gui) : 1;
+        sh[i] = gui ? g_getInvH(gui) : 1;
+        if (sw[i] < 1) sw[i] = 1;
+        if (sh[i] < 1) sh[i] = 1;
+    }
+    auto fits = [&](const std::vector<char>& occ, int c, int rr, int w, int h) {
+        if (c < 0 || rr < 0 || c + w > cols || rr + h > rows) return false;
+        for (int y = rr; y < rr + h; ++y) for (int x = c; x < c + w; ++x) if (occ[static_cast<size_t>(y) * cols + x]) return false;
+        return true;
+    };
+    auto mark = [&](std::vector<char>& occ, int c, int rr, int w, int h) {
+        for (int y = rr; y < rr + h; ++y) for (int x = c; x < c + w; ++x) occ[static_cast<size_t>(y) * cols + x] = 1;
+    };
+    auto firstFit = [&](const std::vector<char>& occ, int w, int h, int& fc, int& fr2) {
+        for (int y = 0; y + h <= rows; ++y) for (int x = 0; x + w <= cols; ++x) if (fits(occ, x, y, w, h)) { fc = x; fr2 = y; return true; }
+        return false;
+    };
+    std::vector<char> occ(static_cast<size_t>(cols) * rows, 0);
+    std::vector<int> cellC(recs.size(), -1), cellR(recs.size(), -1);   // -1 = needs a cell
+    for (size_t i = 0; i < recs.size(); ++i) {                           // first the cells that are valid
+        const PkItem& pr = recs[i];
+        if (pr.cellKind != 1) continue;
+        const int dl = static_cast<int>(pr.cl) - gl, dt = static_cast<int>(pr.ct) - gt;
+        if (dl < 0 || dt < 0 || dl % bw || dt % bh) continue;
+        const int c = dl / bw, rr = dt / bh;
+        if (!fits(occ, c, rr, sw[i], sh[i])) continue;
+        mark(occ, c, rr, sw[i], sh[i]);
+        cellC[i] = c; cellR[i] = rr;
+    }
+    std::vector<size_t> spillIdx;
+    for (size_t i = 0; i < recs.size(); ++i) {
+        if (cellC[i] >= 0) continue;
+        int fc, frr;
+        if (firstFit(occ, sw[i], sh[i], fc, frr)) { mark(occ, fc, frr, sw[i], sh[i]); cellC[i] = fc; cellR[i] = frr; ++fr.moved; }
+        else spillIdx.push_back(i);
+    }
+    if (!fr.moved && spillIdx.empty()) return true;                      // everything is where the grid has room for it
+    auto rec = [&](std::vector<unsigned char>& out, size_t i, int c, int rr) {
+        const PkItem& pr = recs[i];
+        if (pr.cellKind == 1 && static_cast<int>(pr.cl) == gl + c * bw && static_cast<int>(pr.ct) == gt + rr * bh) { out.insert(out.end(), base + pr.b, base + pr.e); return; }
+        out.insert(out.end(), base + pr.b, base + pr.cellOff);
+        out.push_back(1);
+        const DWORD left = static_cast<DWORD>(gl + c * bw), top = static_cast<DWORD>(gt + rr * bh);
+        for (int b = 0; b < 4; ++b) out.push_back(static_cast<unsigned char>(left >> (8 * b)));
+        for (int b = 0; b < 4; ++b) out.push_back(static_cast<unsigned char>(top >> (8 * b)));
+    };
+    std::vector<unsigned char> body, out(cap.begin(), cap.begin() + 1);
+    DWORD keptN = 0;
+    for (size_t i = 0; i < recs.size(); ++i)
+        if (cellC[i] >= 0) { rec(body, i, cellC[i], cellR[i]); ++keptN; }
+    for (int b = 0; b < 4; ++b) out.push_back(static_cast<unsigned char>(keptN >> (8 * b)));
+    out.insert(out.end(), body.begin(), body.end());
+    // what has no room: pages that each fit an empty grid
+    std::vector<char> pocc;
+    std::vector<unsigned char> pbody;
+    DWORD pn = 0;
+    auto closePage = [&]() {
+        if (!pn) return;
+        std::vector<unsigned char> raw(1, cap[0]);
+        for (int b = 0; b < 4; ++b) raw.push_back(static_cast<unsigned char>(pn >> (8 * b)));
+        raw.insert(raw.end(), pbody.begin(), pbody.end());
+        fr.spill.push_back(raw);
+        pbody.clear(); pn = 0;
+    };
+    for (size_t i : spillIdx) {
+        if (pocc.empty()) pocc.assign(static_cast<size_t>(cols) * rows, 0);
+        int fc, frr;
+        if (!firstFit(pocc, sw[i], sh[i], fc, frr)) {
+            closePage();
+            pocc.assign(static_cast<size_t>(cols) * rows, 0);
+            if (!firstFit(pocc, sw[i], sh[i], fc, frr)) { fc = 0; frr = 0; }   // bigger than the whole grid: alone on a page, the game will clamp it
+        }
+        if (fc + sw[i] <= cols && frr + sh[i] <= rows) mark(pocc, fc, frr, sw[i], sh[i]);
+        rec(pbody, i, fc, frr);
+        ++pn;
+        ++fr.spilled;
+    }
+    closePage();
+    fr.hdr = h2;
+    fr.orig = cap;
+    ResetGrid(inv);
+    DeletePackItems(inv);
+    if (!PackReadOnce(inv, h2, out)) {
+        FitUndo(inv, fr);
+        fr = FitResult();
+        return false;
+    }
+    fr.changed = true;
+    return true;
+}
+
+// The first free journal pages for `pages` (never `avoid`, the page that is shown after the change). False when there are not enough.
+bool StoreSpill(DWORD key, const std::vector<std::vector<unsigned char>>& pages, int avoid, int* firstPage) {
+    std::vector<int> freeIdx;
+    for (int q = 0; q < kMaxPages; ++q)
+        if (q != avoid && JGet(PKey(key, q).c_str()).empty()) freeIdx.push_back(q);
+    if (freeIdx.size() < pages.size()) return false;
+    for (size_t i = 0; i < pages.size(); ++i) {
+        const std::string text = vault::Encode(pages[i].data(), pages[i].size());
+        JSet(PKey(key, freeIdx[i]).c_str(), text);
+        if (JGet(PKey(key, freeIdx[i]).c_str()) != text) {
+            for (size_t k = 0; k <= i; ++k) JSet(PKey(key, freeIdx[k]).c_str(), "");
+            return false;
+        }
+    }
+    if (firstPage && !freeIdx.empty()) *firstPage = freeIdx[0];
+    g_pkStoredKey = 0;
+    return true;
+}
+
+// Read a stored page into the pack: cells outside the live grid are dropped, then FitPack lays the page out; what does not fit comes back in `fr.spill`.
+bool PackReadPage(char* inv, const std::vector<unsigned char>& hdr, const std::vector<unsigned char>& pageIn, FitResult& fr) {
+    std::vector<unsigned char> page = pageIn;
+    int gl = 0, gt = 0, gr = 0, gb = 0;
+    unsigned stripped = 0;
+    if (GridRect(inv, gl, gt, gr, gb)) page = StripOutsideCells(pageIn, gl, gt, gr, gb, &stripped);
+    bool ok = PackReadOnce(inv, hdr, page);
+    fr = FitResult();
+    if (ok && !FitPack(inv, fr)) ds2::log().Detail("InventoryPages: the page could not be checked against the grid");
+    if (stripped || fr.moved || fr.spilled)
+        ds2::log().Detail("InventoryPages: %u items had cells outside the live grid (%d,%d)-(%d,%d); %u items were given another cell, %u did not fit (%u pages)", stripped, gl, gt, gr, gb, fr.moved, fr.spilled, static_cast<unsigned>(fr.spill.size()));
+    return ok;
+}
+
+bool PackSwitch(void* uim, void* hero, int target) {
+    if (g_busy || target < 0 || target >= kMaxPages) return false;
+    DWORD key;
+    if (!HeroKey(hero, key)) return false;
+    char* inv = static_cast<char*>(g_getInventory(hero));
+    if (!inv || !*reinterpret_cast<void**>(inv + kInvGrid)) return false;
+    g_busy = true;
+    struct Done { ~Done() { g_busy = false; } } done;
+    PackHero& st = PkState(key);
+    st.goid = GoidOf(hero);
+    if (st.blocked) {
+        PkNotice("Pages locked");
+        ds2::log().Write("InventoryPages: hero %08lx is locked (its journal and pack disagree); not switching", static_cast<unsigned long>(key));
+        return false;
+    }
+    if (st.cur != 0) {                                   // the journal's token must say so (another party's load resets it)
+        char want[16];
+        std::snprintf(want, sizeof(want), "%d", st.cur + 1);
+        if (JGet(PTok(key).c_str()) != want) {
+            ds2::log().Write("InventoryPages: the journal does not know page %d of hero %08lx (a different game was loaded); the pack is page 1", st.cur + 1, static_cast<unsigned long>(key));
+            st.cur = 0;
+            st.keep = false;
+        }
+    }
+    if (target == st.cur) return false;
+    const std::string tv = JGet(PKey(key, target).c_str());
+    std::vector<unsigned char> tblob;
+    if (!tv.empty() && !vault::Decode(tv.c_str(), tblob)) {
+        ds2::log().Write("FAIL InventoryPages: page %d of hero %08lx is stored but damaged; staying on page %d", target + 1, static_cast<unsigned long>(key), st.cur + 1);
+        PkNotice("Page store damaged");
+        return false;
+    }
+    std::vector<unsigned char> hdr, page;
+    DWORD kept = 0;
+    PackInfo info;
+    if (!PackCapture(inv, hdr, page, kept, &info)) return false;
+    if (!tblob.empty()) {
+        DWORD tk = 0;
+        if (tblob.size() < 5 || tblob[0] != page[0] || !PageKids(tblob, tk)) {
+            ds2::log().Write("FAIL InventoryPages: stored page %d does not fit this hero's grid or is not readable; staying", target + 1);
+            PkNotice("Page store damaged");
+            return false;
+        }
+        if (info.total - info.packKids + tk > kChildLimit) {      // the game creates at most 255 children for a hero when it loads
+            ds2::log().Write("WARN InventoryPages: page %d (%u items with book contents) would give the hero %u children (limit %u); not switching",
+                             target + 1, tk, info.total - info.packKids + tk, kChildLimit);
+            PkNotice("Page won't fit");
+            return false;
+        }
+    }
+    if (!st.keep) {
+        std::string text;
+        if (kept) {
+            std::vector<unsigned char> check;
+            text = vault::Encode(page.data(), page.size());
+            if (!vault::Decode(text.c_str(), check) || check != page) {
+                ds2::log().Write("FAIL InventoryPages: page %d did not survive its own encoding; staying", st.cur + 1);
+                return false;
+            }
+        }
+        JSet(PKey(key, st.cur).c_str(), text);
+        if (JGet(PKey(key, st.cur).c_str()) != text) {
+            ds2::log().Write("FAIL InventoryPages: the journal did not take page %d; staying", st.cur + 1);
+            return false;
+        }
+        ds2::log().Detail("InventoryPages: hero %08lx page %d stored: %u items, %u characters", static_cast<unsigned long>(key), st.cur + 1, kept, static_cast<unsigned>(text.size()));
+    } else {
+        ds2::log().Write("InventoryPages: page %d keeps its stored value (it could not be read back earlier)", st.cur + 1);
+    }
+    g_step = 11;
+    ResetGrid(inv);
+    DeletePackItems(inv);
+    g_step = 12;
+    st.keep = false;
+    if (!tblob.empty()) {
+        FitResult fr;
+        const bool ok = PackReadPage(inv, hdr, tblob, fr);
+        if (ok && !fr.spill.empty()) {
+            int first = -1;
+            if (!StoreSpill(key, fr.spill, target, &first)) {
+                // No free journal page for what does not fit: the switch is refused and the page we came from is put back.
+                ds2::log().Write("WARN InventoryPages: page %d has %u items that do not fit the grid and every journal page is taken; not switching", target + 1, fr.spilled);
+                if (!st.keep) {
+                    ResetGrid(inv);
+                    DeletePackItems(inv);
+                    FitResult back;
+                    PackReadPage(inv, hdr, page, back);
+                    if (!back.spill.empty()) FitUndo(inv, back);              // never drop anything: the old page as it was
+                    JSet(PKey(key, st.cur).c_str(), "");
+                } else {
+                    FitUndo(inv, fr);
+                }
+                PkNotice("No free page for overflow");
+                Highlights(uim, inv);
+                g_pkStoredKey = 0;
+                return false;
+            }
+            ds2::log().Write("InventoryPages: hero %08lx page %d: %u items did not fit the grid and were moved to journal page%s starting at page %d", static_cast<unsigned long>(key), target + 1, fr.spilled,
+                             fr.spill.size() == 1 ? "" : "s", first + 1);
+            PkNotice("Overflow moved to a page");
+        }
+        if (!ok) {
+            ds2::log().Write("FAIL InventoryPages: page %d did not load back; its stored value stays", target + 1);
+            st.keep = true;
+        } else {
+            JSet(PKey(key, target).c_str(), "");
+        }
+        ds2::log().Detail("InventoryPages: hero %08lx page %d loaded: %u carried items (reader said %d)", static_cast<unsigned long>(key), target + 1, static_cast<unsigned>(PackItems(inv).size()), ok ? 1 : 0);
+    }
+    st.cur = target;
+    char tok[16];
+    std::snprintf(tok, sizeof(tok), "%d", target + 1);
+    JSet(PTok(key).c_str(), target ? std::string(tok) : std::string());
+    Highlights(uim, inv);
+    g_pkStoredKey = 0;
+    return true;
+}
+
+// The first time a hero is looked at in a run: what the journal says about the pack in front of us.
+//  - token "N" (N >= 2) and no stored page N: the game was saved with page N shown (hook bypassed, another thread, ...): the pack IS page N, and the journal's
+//    page 1 is the real page 1, which must not be overwritten.
+//  - a stored page 1 while the pack is page 1 (no token): an earlier run ended in the middle of a switch; the stored page is read back in (when it fits).
+bool PackOpenedCore(void* uim, void* hero) {
+    DWORD key;
+    if (!HeroKey(hero, key)) return false;
+    char* inv = static_cast<char*>(g_getInventory(hero));
+    if (!inv || !*reinterpret_cast<void**>(inv + kInvGrid)) return false;
+    PackHero& st = PkState(key);
+    st.goid = GoidOf(hero);
+    if (st.adopted) return false;
+    st.adopted = true;
+    const int t = std::atoi(JGet(PTok(key).c_str()).c_str());
+    if (t >= 2 && t <= kMaxPages) {
+        if (JGet(PKey(key, t - 1).c_str()).empty()) {
+            st.cur = t - 1;
+            ds2::log().Write("InventoryPages: hero %08lx was saved with page %d shown; the pack holds page %d", static_cast<unsigned long>(key), t, t);
+        } else {
+            st.blocked = true;
+            ds2::log().Write("WARN InventoryPages: hero %08lx: the journal says page %d is shown but also holds a stored page %d; pages locked for this hero", static_cast<unsigned long>(key), t, t);
+        }
+        return true;
+    }
+    const std::string p1 = JGet(PKey(key, 0).c_str());
+    if (p1.empty()) return true;
+    std::vector<unsigned char> blob, hdr, page;
+    DWORD kept = 0, pk = 0;
+    PackInfo info;
+    if (!vault::Decode(p1.c_str(), blob) || !PackCapture(inv, hdr, page, kept, &info) || blob.size() < 5 || blob[0] != page[0] || !PageKids(blob, pk)) {
+        st.blocked = true;
+        ds2::log().Write("WARN InventoryPages: hero %08lx has a stored page 1 that cannot be read back; pages locked for this hero (the stored value is kept)", static_cast<unsigned long>(key));
+        return true;
+    }
+    if (info.total + pk > kChildLimit) {
+        st.blocked = true;
+        PkNotice("Page 1 stored, no room");
+        ds2::log().Write("WARN InventoryPages: hero %08lx has a stored page 1 (an interrupted switch) but reading it would give %u children (limit %u); pages locked, the value is kept",
+                         static_cast<unsigned long>(key), info.total + pk, kChildLimit);
+        return true;
+    }
+    FitResult fr;
+    bool ok = PackReadPage(inv, hdr, blob, fr);
+    if (ok && !fr.spill.empty()) {
+        int first = -1;
+        if (!StoreSpill(key, fr.spill, 0, &first)) {
+            FitUndo(inv, fr);
+            PkNotice("No free page for overflow");
+            ds2::log().Write("WARN InventoryPages: hero %08lx: the stored page 1 has items that do not fit the grid and every journal page is taken", static_cast<unsigned long>(key));
+        }
+    }
+    if (ok) {
+        JSet(PKey(key, 0).c_str(), "");
+        JSet(PTok(key).c_str(), "");
+        Highlights(uim, inv);
+    } else {
+        st.blocked = true;
+    }
+    ds2::log().Write("InventoryPages: hero %08lx: recovered stored page 1 (an earlier run ended during a page switch): %u items were carried, now %u (reader said %d)",
+                     static_cast<unsigned long>(key), kept, static_cast<unsigned>(PackItems(inv).size()), ok ? 1 : 0);
+    return true;
+}
+
+void* HeroOfGoid(DWORD goid) { return goid ? g_getGo(reinterpret_cast<void*>(goid)) : nullptr; }
+
+// The first sight of a hero: the journal's word (PackOpenedCore), then the pack the game loaded is laid out on the live grid: items it left without a cell, on
+// cells outside the grid or on top of each other get a free spot, and what does not fit goes to journal pages (never owned-but-not-drawn).
+void PackOpened(void* uim, void* hero) {
+    if (!PackOpenedCore(uim, hero)) return;
+    DWORD key;
+    if (!HeroKey(hero, key)) return;
+    PackHero& st = PkState(key);
+    char* inv = static_cast<char*>(g_getInventory(hero));
+    if (st.blocked || !inv || !*reinterpret_cast<void**>(inv + kInvGrid)) return;
+    FitResult fr;
+    if (!FitPack(inv, fr) || !fr.changed) return;
+    if (!fr.spill.empty()) {
+        int first = -1;
+        if (!StoreSpill(key, fr.spill, st.cur, &first)) {
+            FitUndo(inv, fr);
+            PkNotice("No free page for overflow");
+            ds2::log().Write("WARN InventoryPages: hero %08lx: %u carried items do not fit the grid and every journal page is taken; they stay where the game put them", static_cast<unsigned long>(key), fr.spilled);
+            return;
+        }
+        ds2::log().Write("InventoryPages: hero %08lx: %u carried items did not fit the grid (%u were given another cell); they are on journal page%s starting at page %d",
+                         static_cast<unsigned long>(key), fr.spilled, fr.moved, fr.spill.size() == 1 ? "" : "s", first + 1);
+        PkNotice("Overflow moved to a page");
+    } else {
+        ds2::log().Write("InventoryPages: hero %08lx: %u carried items were given another cell on the grid", static_cast<unsigned long>(key), fr.moved);
+    }
+    Highlights(uim, inv);
+}
+
+// Every hero that is on a page other than the first goes back to it (window closed, before a save); returns the (goid, page) list to restore.
+struct PkBack { DWORD goid; int page; };
+struct PkSaved { PkBack e[16]; int n = 0; };            // plain data: HookSaveCore has __try blocks and may not hold objects with destructors
+void PackAllToFirst(PkSaved* back) {
+    void* uim = g_uim();
+    if (!uim) return;
+    for (size_t i = 0; i < g_pk.size(); ++i) {
+        const DWORD key = g_pk[i].key;
+        if (g_pk[i].cur == 0 && !g_pk[i].keep) continue;
+        void* hero = HeroOfGoid(g_pk[i].goid);
+        DWORD k2;
+        if (!hero || !HeroKey(hero, k2) || k2 != key) continue;
+        const int from = g_pk[i].cur;
+        ds2::log().Detail("InventoryPages: hero %08lx page %d -> 1", static_cast<unsigned long>(key), from + 1);
+        if (PackSwitch(uim, hero, 0) && PkState(key).cur == 0 && back && back->n < 16) back->e[back->n++] = {PkState(key).goid, from};
+    }
+}
+// Before a save: every hero this run has looked at must be able to load again. The game creates at most 255 children for a hero; the excess is lost
+// or crashes the load (docs/handoff/vault-capacity.md stage 2a), and the plugin cannot drop items silently: it warns and tells the player.
+void PackCheckOne(void* go, DWORD key) {
+    char* inv = static_cast<char*>(g_getInventory(go));
+    if (!inv) return;
+    std::vector<unsigned char> hdr, page;
+    DWORD kept;
+    PackInfo info;
+    if (!PackCapture(inv, hdr, page, kept, &info)) return;
+    if (info.total > 255) {
+        ds2::log().Write("WARN InventoryPages: %s %08lx is being saved with %u children (items, worn items and spell-book contents); the game loads at most 255 and the rest of the hero file will be misread. Move items to another page",
+                         g_getTpl(go), static_cast<unsigned long>(key), info.total);
+        PkNotice("Too many items to save");
+    }
+}
+// Every member of the local player's party, and every hero seen earlier in the run that is not in it any more (a dismissed hero is saved too).
+void PackCheckSave() {
+    std::vector<void*> done;
+    void* server = g_server();
+    void* player = server && g_getLocalPlayer ? g_getLocalPlayer(server) : nullptr;
+    if (player && g_getPartyMembers) {
+        alignas(8) BYTE coll[64] = {};
+        if (g_getPartyMembers(player, coll)) {
+            void** first = *reinterpret_cast<void***>(coll);
+            void** last = *reinterpret_cast<void***>(coll + 4);
+            for (void** q = first; first && last >= first && last - first < 64 && q < last; ++q) {
+                DWORD key = 0;
+                HeroKey(*q, key);
+                done.push_back(*q);
+                PackCheckOne(*q, key);
+            }
+        }
+    }
+    for (size_t i = 0; i < g_pk.size(); ++i) {
+        void* hero = HeroOfGoid(g_pk[i].goid);
+        DWORD k2;
+        if (!hero || !HeroKey(hero, k2) || k2 != g_pk[i].key) continue;
+        bool seen = false;
+        for (void* d : done) seen = seen || d == hero;
+        if (!seen) PackCheckOne(hero, g_pk[i].key);
+    }
+}
+void PackRestore(const PkSaved& back) {
+    void* uim = g_uim();
+    if (!uim) return;
+    for (int i = 0; i < back.n; ++i)
+        if (void* hero = HeroOfGoid(back.e[i].goid)) PackSwitch(uim, hero, back.e[i].page);
+}
+
+bool g_pkReqClosed = false, g_pkReqOpen = false, g_pkReqCount = false;
+int g_pkReqTarget = -1;
+DWORD g_pkReqGoid = 0;
+bool g_pkWasOpen = false;
+bool g_pkFailed = false;                            // an exception in the pack code: the pack pages stay off for the rest of the run (the vault is not affected)
+
+void PackRequests() {
+    const bool closed = g_pkReqClosed, open = g_pkReqOpen, count = g_pkReqCount;
+    const int target = g_pkReqTarget;
+    const DWORD goid = g_pkReqGoid;
+    g_pkReqClosed = g_pkReqOpen = g_pkReqCount = false;
+    g_pkReqTarget = -1;
+    void* uim = g_uim();
+    void* hero = HeroOfGoid(goid);
+    if (open && uim && hero) PackOpened(uim, hero);
+    if (closed) PackAllToFirst(nullptr);
+    if (target >= 0 && g_pkWasOpen && uim && hero) {
+        DWORD key;
+        const int from = HeroKey(hero, key) ? PkState(key).cur : 0;
+        PackSwitch(uim, hero, target);
+        ds2::log().Detail("InventoryPages: page %d -> %d (arrow)", from + 1, HeroKey(hero, key) ? PkState(key).cur + 1 : 0);
+    }
+    if (count && hero) {                              // the watch: a hero over the limit is told so while the window is open
+        char* inv = static_cast<char*>(g_getInventory(hero));
+        DWORD key;
+        std::vector<unsigned char> hdr, page;
+        DWORD kept;
+        PackInfo info;
+        if (inv && HeroKey(hero, key) && PackCapture(inv, hdr, page, kept, &info) && info.total > kChildLimit) {
+            PkNotice("Over 250 items");
+            PackHero& st = PkState(key);
+            if (!st.warned) {
+                st.warned = true;
+                ds2::log().Write("WARN InventoryPages: hero %08lx holds %u children (items, worn items, spell-book contents); the game loads at most 255 and the rest of the hero file is misread",
+                                 static_cast<unsigned long>(key), info.total);
+            }
+        }
+    }
+}
+void RunPackRequests() {
+    __try {
+        PackRequests();
+    } __except (VaultFilter(GetExceptionInformation())) {
+        g_pkFailed = true;
+        ds2::log().Write("FAIL InventoryPages: exception %08lX at %08lX in the pack pages (step %d), turned off for this run", GetExceptionCode(), g_excAddr, g_step);
+    }
+}
+
+// ======================================================================================================================================
+// Load-time rescue ([Fixes] RescueOversizedHeroes, default on). docs/handoff/inventory-pages.md section 7.
+//
+// The game creates at most 255 children (items, worn items, spell-book contents) for one root while it loads it, and a hero is its own root
+// (vault-capacity.md stage 2a). The hero's inventory xfer abandons the record list at the first item it cannot create and the hero file
+// is then misread (a player's 284-item pack under an inventory mod crashed the game while it loaded the last played party at start-up).
+// The hook sits on the GoInventory xfer entry (the vtable slot every component is read through; Steam 0x8083c6, Broken World 0x8343ea) and
+// acts only when the xfer READS a hero's inventory (not a spell book's, not the stash's) whose record list holds more than 255 children:
+// the surplus carried records (pack items, not worn, not stasis) are cut out of a copy of the stream, the original xfer reads the copy, and
+// the cut records are kept as journal pages of that hero (pages 2.., the same text form as the pager's pages). The real stream's position
+// is moved past the original record so the loader continues where it should. Page 1 keeps at most 250 minus what is worn.
+// The journal is not necessarily live while the party is loaded (the start-up load), so the pages wait in plugin memory with the goid of the
+// hero that was being created, and are written to the journal on the game's thread once that hero exists in the world and the journal is the
+// party's. An entry whose hero is gone (a start-up load that was only for the hero list) is dropped; a newer entry for the same hero
+// replaces an older one (the same file was loaded twice).
+// ======================================================================================================================================
+bool g_rescue = true;                                // [Fixes] RescueOversizedHeroes
+bool g_resFailed = false;
+using InvXfer_t = int(__fastcall*)(void* self, void* edx, void* stream);
+InvXfer_t g_invXferOrig = nullptr;
+CRITICAL_SECTION g_resCs;
+
+struct Rescued {
+    DWORD goid = 0;                                   // the hero that was being created
+    DWORD born = 0;                                   // GetTickCount at the diversion
+    std::vector<std::vector<unsigned char>> pages;    // each [grid flag][count][records]
+    unsigned items = 0, kids = 0;
+};
+std::vector<Rescued> g_res;
+volatile LONG g_resPending = 0;
+
+constexpr DWORD kHeroCap = 255;                      // the game's limit
+struct RescuePlan { unsigned char* buf = nullptr; DWORD len = 0, consumed = 0; };
+
+// Everything the plan needs from the stream, nothing is changed in it. Runs inside the game's load.
+bool PlanCore(void* self, BYTE* s, RescuePlan* plan) {
+    void* go = *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4);
+    if (!go || !g_getActor || !g_isHero) return false;
+    void* actor = g_getActor(go);
+    const bool hero = actor && PackOwner(go);
+    const BYTE* data = *reinterpret_cast<BYTE**>(s);
+    const DWORD size = *reinterpret_cast<DWORD*>(s + 4), pos = *reinterpret_cast<DWORD*>(s + 0xC);
+    ds2::log().Detail("RescueOversizedHeroes: inventory read (%s) stream data %p size %u position %u", hero ? "hero" : "not a hero", static_cast<const void*>(data), size, pos);
+    if (!hero) return false;
+    if (Multiplayer()) {
+        if (!g_mpLoggedRescue) { g_mpLoggedRescue = true; ds2::log().Write("RescueOversizedHeroes: multiplayer session, not active (the game's own loader)"); }
+        return false;
+    }
+    if (!data || size == 0 || pos >= size || size > (64u << 20)) {
+        ds2::log().Detail("RescueOversizedHeroes: the stream's size / position are not usable; the game's own reader runs");
+        return false;
+    }
+    Rd r(data + pos, size - pos);
+    InvHdr h;
+    std::vector<PkItem> items;
+    bool ok = false;
+    for (int skin = 1; skin >= 0 && !ok; --skin) {         // the hero's own inventory carries a skin-tone string; fall back to the other layout if it does not parse
+        r = Rd(data + pos, size - pos);
+        items.clear();
+        ok = ParseHeader(r, skin != 0, h) && ParseItems(r, h.grid, h.count, 0, &items) && r.u8() == 0 && r.ok;
+    }
+    if (!ok) {
+        ds2::log().Detail("RescueOversizedHeroes: the hero's record list did not parse; the game's own reader runs");
+        return false;
+    }
+    DWORD total = 0, packKids = 0;
+    for (const PkItem& it : items) {
+        total += it.kids;
+        if (!it.zero && it.loc == 16 && it.slot == kEquipNone) packKids += it.kids;
+    }
+    ds2::log().Detail("RescueOversizedHeroes: the hero's record list holds %u children", total);
+    if (total <= kHeroCap) return false;
+    const DWORD base = total - packKids;                   // worn, stasis, equipped-book spells ...
+    if (base >= kChildLimit) {
+        ds2::log().Write("WARN RescueOversizedHeroes: a hero has %u children, %u of them worn or otherwise not carried; nothing can be diverted", total, base);
+        return false;
+    }
+    const DWORD cap = kChildLimit - base;                  // children of carried items page 1 and every diverted page may hold
+    std::vector<char> divert(items.size(), 0);
+    DWORD used = 0, divItems = 0, divKids = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const PkItem& it = items[i];
+        if (it.zero || it.loc != 16 || it.slot != kEquipNone) continue;
+        if (used + it.kids <= cap && !divItems) used += it.kids;   // the first records that fit stay on page 1, everything after the first one that does not fit goes
+        else { divert[i] = 1; ++divItems; divKids += it.kids; }
+    }
+    if (!divItems) return false;
+    Rescued e;
+    {
+        std::vector<unsigned char> page;
+        DWORD pk = 0, pn = 0;
+        auto closePage = [&]() {
+            if (!pn) return;
+            std::vector<unsigned char> raw;
+            raw.push_back(h.grid ? 1 : 0);
+            for (int b = 0; b < 4; ++b) raw.push_back(static_cast<unsigned char>(pn >> (8 * b)));
+            raw.insert(raw.end(), page.begin(), page.end());
+            e.pages.push_back(raw);
+            page.clear();
+            pk = pn = 0;
+        };
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (!divert[i]) continue;
+            if (pk + items[i].kids > cap) closePage();
+            page.insert(page.end(), data + pos + items[i].b, data + pos + items[i].e);
+            pk += items[i].kids;
+            ++pn;
+        }
+        closePage();
+    }
+    if (e.pages.size() + 1 >= static_cast<size_t>(kMaxPages)) {
+        ds2::log().Write("WARN RescueOversizedHeroes: the surplus (%u items) would need %u pages, more than the %d the journal scheme holds; not diverting", divItems, static_cast<unsigned>(e.pages.size()), kMaxPages - 1);
+        return false;
+    }
+    // the copy for the original xfer: header, the new count, the records that stay, has_corpse = 0
+    std::vector<unsigned char> out(data + pos, data + pos + h.sizeOff);
+    const DWORD newCount = h.count - divItems;
+    for (int b = 0; b < 4; ++b) out.push_back(static_cast<unsigned char>(newCount >> (8 * b)));
+    for (size_t i = 0; i < items.size(); ++i)
+        if (!divert[i]) out.insert(out.end(), data + pos + items[i].b, data + pos + items[i].e);
+    out.push_back(0);
+    plan->buf = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, out.size()));
+    if (!plan->buf) return false;
+    std::memcpy(plan->buf, out.data(), out.size());
+    plan->len = static_cast<DWORD>(out.size());
+    plan->consumed = static_cast<DWORD>(r.i);
+    e.goid = GoidOf(go);
+    e.born = GetTickCount();
+    e.items = divItems;
+    e.kids = divKids;
+    DWORD key = 0;
+    const bool haveKey = HeroKey(go, key);
+    ds2::log().Write("RescueOversizedHeroes: a hero (%s, key %08lx) is being loaded with %u children (the game's limit is %u): %u carried items (%u children) go to %u journal page%s, page 1 keeps %u children",
+                     g_getTpl(go), haveKey ? static_cast<unsigned long>(key) : 0ul, total, kHeroCap, divItems, divKids, static_cast<unsigned>(e.pages.size()), e.pages.size() == 1 ? "" : "s", total - divKids);
+    EnterCriticalSection(&g_resCs);
+    g_res.push_back(e);
+    LeaveCriticalSection(&g_resCs);
+    InterlockedExchange(&g_resPending, 1);
+    return true;
+}
+
+bool GuardedPlan(void* self, BYTE* s, RescuePlan* plan) {
+    __try {
+        return PlanCore(self, s, plan);
+    } __except (VaultFilter(GetExceptionInformation())) {     // the member's bytes are a lazily filled view: the engine's own handler commits those pages
+        ds2::log().Write("FAIL RescueOversizedHeroes: exception %08lX at %08lX while reading the hero's record list; the game's own reader runs unchanged", GetExceptionCode(), g_excAddr);
+        return false;
+    }
+}
+
+int __fastcall HookInvXfer(void* self, void* edx, void* stream) {
+    BYTE* s = static_cast<BYTE*>(stream);
+    // the stream's write flag is the BYTE at +0x10 (the dword there holds more: reads show 0x007E4400)
+    if (!g_rescue || g_resFailed || !s || *(s + 0x10) != 0) return g_invXferOrig(self, edx, stream);   // writing: untouched
+    RescuePlan plan;
+    if (!GuardedPlan(self, s, &plan)) return g_invXferOrig(self, edx, stream);
+    alignas(8) BYTE sub[0x20];
+    std::memcpy(sub, s, sizeof(sub));
+    const DWORD oldPos = *reinterpret_cast<DWORD*>(s + 0xC);
+    *reinterpret_cast<BYTE**>(sub) = plan.buf;
+    *reinterpret_cast<DWORD*>(sub + 4) = plan.len;
+    *reinterpret_cast<DWORD*>(sub + 0xC) = 0;
+    const int r = g_invXferOrig(self, edx, sub);
+    *reinterpret_cast<DWORD*>(s + 0xC) = oldPos + plan.consumed;       // the loader continues behind the original record
+    HeapFree(GetProcessHeap(), 0, plan.buf);
+    return r;
+}
+
+// Game thread: write the diverted pages of heroes that exist in the world into their journal. Returns true while entries are still waiting.
+DWORD g_resHoldMs = 0;                               // test only (environment DS2_RESCUE_HOLD = seconds): the journal "refuses" the diverted pages for that long after the diversion
+
+// True while a diversion is waiting for the journal (hero not found yet, journal refused it, flush not possible). A save made then would write
+// member_N without the diverted records while the journal does not hold them either, so HookSaveCore refuses it.
+bool RescueHasPending() {
+    EnterCriticalSection(&g_resCs);
+    const bool any = !g_res.empty();
+    LeaveCriticalSection(&g_resCs);
+    return any;
+}
+
+bool RescueFlush() {
+    InterlockedExchange(&g_resPending, 0);
+    if (g_resHoldMs) {
+        EnterCriticalSection(&g_resCs);
+        bool hold = false;
+        for (const Rescued& e : g_res) hold = hold || GetTickCount() - e.born < g_resHoldMs;
+        LeaveCriticalSection(&g_resCs);
+        if (hold) { InterlockedExchange(&g_resPending, 1); return true; }
+    }
+    std::vector<Rescued> mine;
+    EnterCriticalSection(&g_resCs);
+    mine.swap(g_res);
+    LeaveCriticalSection(&g_resCs);
+    if (mine.empty()) return false;
+    void* server = g_server();
+    ThisPtr_t screenHero = Export<ThisPtr_t>("?GetScreenHero@Server@@QAEPAVGo@@XZ");
+    const bool inWorld = server && screenHero && screenHero(server);
+    std::vector<Rescued> keep;
+    std::vector<DWORD> done;                                         // keys written in this call: a newer entry replaces an older one
+    for (size_t n = mine.size(); n-- > 0;) {                          // newest first
+        Rescued& e = mine[n];
+        void* hero = inWorld ? HeroOfGoid(e.goid) : nullptr;
+        DWORD key = 0;
+        void* actor = hero ? g_getActor(hero) : nullptr;
+        const bool valid = hero && actor && PackOwner(hero) && HeroKey(hero, key);
+        if (!valid) {
+            if (inWorld && GetTickCount() - e.born > 8000) {
+                ds2::log().Write("RescueOversizedHeroes: the hero a diversion of %u items belonged to (goid %08lx) is no longer in the game; the diversion is dropped (the file is unchanged)", e.items, static_cast<unsigned long>(e.goid));
+            } else {
+                keep.push_back(e);
+            }
+            continue;
+        }
+        bool dup = false;
+        for (DWORD k : done) dup = dup || k == key;
+        if (dup) continue;
+        int p = 1;
+        const int firstPage = [&]() { int q = 1; while (q < kMaxPages && !JGet(PKey(key, q).c_str()).empty()) ++q; return q; }();
+        p = firstPage;
+        bool ok = true;
+        for (const auto& raw : e.pages) {
+            const std::string text = vault::Encode(raw.data(), raw.size());
+            bool present = false;                                     // the same diversion already written (an earlier try that failed half-way, or the same file loaded twice)
+            for (int q = 1; q < kMaxPages && !present; ++q) present = JGet(PKey(key, q).c_str()) == text;
+            if (present) continue;
+            if (p >= kMaxPages) { ok = false; break; }
+            while (p < kMaxPages && !JGet(PKey(key, p).c_str()).empty()) ++p;
+            if (p >= kMaxPages) { ok = false; break; }
+            JSet(PKey(key, p).c_str(), text);
+            if (JGet(PKey(key, p).c_str()) != text) { ok = false; break; }
+            ++p;
+        }
+        if (!ok) {
+            ds2::log().Write("FAIL RescueOversizedHeroes: hero %08lx: the journal did not take the diverted pages; they stay in memory and the hero will not be saved with them", static_cast<unsigned long>(key));
+            keep.push_back(e);
+            continue;
+        }
+        done.push_back(key);
+        g_pkStoredKey = 0;
+        ds2::log().Write("RescueOversizedHeroes: hero %08lx: %u carried items (%u children) are in the journal as pages %d to %d; they appear in the pack pages (InventoryPages > 1) and are saved with the next save",
+                         static_cast<unsigned long>(key), e.items, e.kids, firstPage + 1, p);
+    }
+    if (!keep.empty()) {
+        EnterCriticalSection(&g_resCs);
+        g_res.insert(g_res.begin(), keep.begin(), keep.end());
+        LeaveCriticalSection(&g_resCs);
+        InterlockedExchange(&g_resPending, 1);
+        return true;
+    }
+    return false;
+}
+
+void RunRescueFlush() {
+    __try {
+        RescueFlush();
+    } __except (VaultFilter(GetExceptionInformation())) {
+        g_resFailed = true;
+        ds2::log().Write("FAIL RescueOversizedHeroes: exception %08lX at %08lX while writing the diverted pages (step %d), turned off for this run", GetExceptionCode(), g_excAddr, g_step);
+    }
+}
+
 bool g_wasOpen = false;
 
 // ---- where the work runs ----------------------------------------------------------------------------------------------------
@@ -681,7 +1748,9 @@ void OpenedTasks(void* uim, char* inv, void* stash) {
 // Runs on the game's thread between frames (or, if the message never arrives, from the render callback after a timeout).
 void RunRequests() {
     g_posted = 0;
-    if (g_failed) return;
+    if (g_rescue && !g_resFailed && g_resPending && !Multiplayer()) RunRescueFlush();
+    if (g_packPages > 1 && !g_pkFailed && !Multiplayer()) RunPackRequests();
+    if (g_failed || g_pages <= 1) return;
     const bool closed = g_reqClosed, opened = g_reqOpened;
     const int target = g_reqTarget;
     g_reqClosed = g_reqOpened = false;
@@ -841,6 +1910,257 @@ void Tick() {
 }
 
 
+// ---- the pagers: the single-hero inventory window (I) and every hero panel of Open All (V) --------------------------------------------------------
+// One pager (two arrows and "Page N of M") per hero grid. Slot 0 is the I window (interface "character_inventory", the shown hero); slots 1..6 are the heroes of
+// the party shown by V, in "multi_inventories" (or "mini_inventories", the compact panels the game uses for 4-6 heroes when WideInventories does not switch to
+// full size). Each is anchored to its hero's live grid, so the panel-to-hero map needs no table: the hero's own grid says where its panel is.
+// The windows are made with the interface's own name; a window made there is drawn under the interface's own parts, so the pager sits where nothing else is.
+constexpr int kPkWidth = 142;                          // arrow (16), text (102), arrow (16) and 4 px between
+constexpr int kPkSlots = 7;
+constexpr int kPkIfaces = 3;
+const char* const kPkIfaceName[kPkIfaces] = {"character_inventory", "multi_inventories", "mini_inventories"};
+alignas(8) BYTE g_pkIfaceStr[kPkIfaces][16];
+bool g_pkIfaceStrMade = false;
+struct PkPager {
+    void* prev = nullptr; void* next = nullptr; void* text = nullptr;
+    int shownPage = -1, shownPages = -1, prevTex = -1, nextTex = -1;
+    int ax = -9999, ay = -9999, aw = 0;              // where the three windows are now (and the pager's width)
+    bool noticeShown = false;
+    const char* iface = nullptr;                     // the interface the windows were made in
+};
+PkPager g_pkPagers[kPkSlots];
+bool g_pkWasDown = false;
+int g_pkPressed = 0, g_pkPressedSlot = -1;
+int g_pkStored = 0;                                   // highest page number with a journal value, for g_pkStoredKey
+bool g_pkLogged = false, g_pkLoggedV = false;
+
+void PkName(char* out, size_t n, const char* what, int slot) { std::snprintf(out, n, "pack_pg_%s%d", what, slot); }
+
+void* PkFindWin(void* shell, const char* iface, const char* what, int slot) {
+    char nm[24];
+    PkName(nm, sizeof(nm), what, slot);
+    return g_find(shell, nm, iface);
+}
+
+// All three windows of a slot (made once per interface; a pager moved to another interface is made again there).
+bool PkEnsure(void* shell, const char* iface, int slot, PkPager& p) {
+    if (p.iface && std::strcmp(p.iface, iface) != 0) { p.prev = p.next = p.text = nullptr; }
+    char nm[24];
+    auto button = [&](const char* what, bool prev) -> void* {
+        void* w = PkFindWin(shell, iface, what, slot);
+        if (!w) {
+            PkName(nm, sizeof(nm), what, slot);
+            w = g_create(shell, iface, kButtonTemplate, nm);
+            if (!w) return nullptr;
+            p.ax = -9999;
+            g_loadTexture(w, (prev ? kTexPrev : kTexNext)[0], false);
+        }
+        return w;
+    };
+    p.prev = button("prev", true);
+    p.next = button("next", false);
+    p.text = PkFindWin(shell, iface, "text", slot);
+    if (!p.text) {
+        PkName(nm, sizeof(nm), "text", slot);
+        p.text = g_create(shell, iface, kTextTemplate, nm);
+        p.ax = -9999;
+        p.shownPage = p.shownPages = -1;
+    }
+    p.iface = iface;
+    return p.prev && p.next && p.text;
+}
+
+void PkShowSlot(void* shell, int slot, bool on) {
+    PkPager& p = g_pkPagers[slot];
+    if (!p.iface) return;
+    for (const char* what : {"prev", "next", "text"})
+        if (void* w = PkFindWin(shell, p.iface, what, slot)) g_setVisible(w, on);
+}
+void PkShowAll(void* shell, bool on) { for (int s = 0; s < kPkSlots; ++s) PkShowSlot(shell, s, on); }
+
+void* SelectedHero() {
+    void* upm = g_upm ? g_upm() : nullptr;
+    void* sel = upm && g_getSelChar ? g_getSelChar(upm) : nullptr;
+    void* hero = sel ? HeroOfGoid(reinterpret_cast<DWORD>(sel)) : nullptr;
+    if (!hero) {
+        void* server = g_server();
+        ThisPtr_t screenHero = Export<ThisPtr_t>("?GetScreenHero@Server@@QAEPAVGo@@XZ");
+        hero = server && screenHero ? screenHero(server) : nullptr;
+    }
+    if (!hero) return nullptr;
+    void* actor = g_getActor(hero);
+    return actor && PackOwner(hero) ? hero : nullptr;
+}
+
+// One hero's pager in one interface. Returns false when nothing is shown for this hero (the caller hides the slot).
+bool PagerFor(void* shell, void* uim, const char* iface, int slot, void* hero, bool down, bool watch) {
+    (void)uim;
+    DWORD key;
+    if (!hero || !HeroKey(hero, key)) return false;
+    char* inv = static_cast<char*>(g_getInventory(hero));
+    if (!inv || !*reinterpret_cast<void**>(inv + kInvGrid)) return false;
+    int gl, gt, gr, gb;
+    if (!GridRect(inv, gl, gt, gr, gb)) return false;
+    PackHero& st = PkState(key);
+    st.goid = GoidOf(hero);
+    if (!st.adopted) {                                    // read the journal's word about this hero's pack on the game's thread before showing anything
+        if (!g_posted) { g_pkReqOpen = true; g_pkReqGoid = st.goid; Post(); }
+        return false;
+    }
+    if (watch && !st.blocked) {                           // the 255-children watch (the I window's hero)
+        g_pkReqCount = true;
+        g_pkReqGoid = st.goid;
+        Post();
+    }
+    if (g_pkStoredKey != key) {
+        g_pkStoredKey = key;
+        g_pkStored = 0;
+        for (int p = kMaxPages - 1; p >= 0; --p)
+            if (!JGet(PKey(key, p).c_str()).empty()) { g_pkStored = p + 1; break; }
+    }
+    int pages = g_packPages;
+    if (g_pkStored > pages) pages = g_pkStored;
+    if (st.cur + 1 > pages) pages = st.cur + 1;
+    if (pages > kMaxPages) pages = kMaxPages;
+    const int cur = st.cur;
+
+    PkPager& p = g_pkPagers[slot];
+    if (!PkEnsure(shell, iface, slot, p)) return false;
+    {   // anchor to the live grid: below it when the layout has room, else beside the window's right edge, else the row above it; never over the grid
+        const BYTE* sh = static_cast<const BYTE*>(shell);
+        int layoutH = *reinterpret_cast<const int*>(sh + 0x7c);          // the interface layout's height (the same field wideinv.cpp reads)
+        if (layoutH < 300 || layoutH > 4000) layoutH = 600;
+        int layoutW = *reinterpret_cast<const int*>(sh + 0x78);
+        if (layoutW < 400 || layoutW > 8000) layoutW = 800;
+        const int gw = gr - gl;
+        const int w = gw < kPkWidth ? (gw + 4 > 100 ? gw + 4 : 100) : kPkWidth;   // compact panels (0.6 scale) get a narrower pager
+        const int textW = w - 40, rightOff = w - 16;
+        int x0, y0;
+        if (gb + 5 + 16 <= layoutH) { x0 = gl + (gw - w) / 2; y0 = gb + 5; }
+        else if (gr + 8 + w <= layoutW) { x0 = gr + 8; y0 = gt; }
+        else { x0 = gl + 12; y0 = gt - 30; }
+        if (x0 < 0) x0 = 0;
+        if (x0 != p.ax || y0 != p.ay || w != p.aw) {
+            g_setRect(p.prev, x0, x0 + 16, y0, y0 + 16, false);
+            g_setRect(p.next, x0 + rightOff, x0 + rightOff + 16, y0, y0 + 16, false);
+            g_setRect(p.text, x0 + 20, x0 + 20 + textW, y0 - 2, y0 + 18, false);
+            p.ax = x0; p.ay = y0; p.aw = w;
+            ds2::log().Detail("InventoryPages: pager %d (%s) at (%d,%d) width %d for the grid (%d,%d)-(%d,%d) in a layout %dx%d", slot, iface, x0, y0, w, gl, gt, gr, gb, layoutW, layoutH);
+        }
+    }
+    PkShowSlot(shell, slot, true);
+    const bool noticeOn = g_pkNoticeUntil && static_cast<LONG>(GetTickCount() - g_pkNoticeUntil) < 0;
+    if (noticeOn && !p.noticeShown) {
+        alignas(8) BYTE str[16] = {};
+        g_strCtor(str, g_pkNotice);
+        g_setText(p.text, str, true);
+        g_strDtor(str);
+        p.noticeShown = true;
+    } else if (!noticeOn && p.noticeShown) {
+        p.noticeShown = false;
+        p.shownPage = -1;
+    }
+    if (!noticeOn && (p.shownPage != cur || p.shownPages != pages)) {
+        SetPageText(p.text, cur, pages);
+        p.shownPage = cur;
+        p.shownPages = pages;
+    }
+    const int mx = g_mouseX(shell), my = g_mouseY(shell);
+    const bool canPrev = cur > 0, canNext = cur < pages - 1;
+    const int over = Inside(p.prev, mx, my) ? 1 : Inside(p.next, mx, my) ? 2 : 0;
+    const int prevTex = !canPrev ? 3 : (over == 1 ? (down ? 2 : 1) : 0);
+    const int nextTex = !canNext ? 3 : (over == 2 ? (down ? 2 : 1) : 0);
+    if (prevTex != p.prevTex) { g_loadTexture(p.prev, kTexPrev[prevTex], false); p.prevTex = prevTex; }
+    if (nextTex != p.nextTex) { g_loadTexture(p.next, kTexNext[nextTex], false); p.nextTex = nextTex; }
+    if (down && !g_pkWasDown && over) { g_pkPressed = over; g_pkPressedSlot = slot; }
+    if (!down && g_pkWasDown && g_pkPressedSlot == slot && g_pkPressed && g_pkPressed == over &&
+        ((g_pkPressed == 1 && canPrev) || (g_pkPressed == 2 && canNext))) {
+        g_pkReqTarget = g_pkPressed == 1 ? cur - 1 : cur + 1;
+        g_pkReqGoid = st.goid;
+        Post();
+    }
+    return true;
+}
+
+// The party's heroes in the local player's party order.
+int PartyHeroes(void** out, int max) {
+    int n = 0;
+    void* server = g_server();
+    void* player = server && g_getLocalPlayer ? g_getLocalPlayer(server) : nullptr;
+    if (!player || !g_getPartyMembers) return 0;
+    alignas(8) BYTE coll[64] = {};
+    if (!g_getPartyMembers(player, coll)) return 0;
+    void** first = *reinterpret_cast<void***>(coll);
+    void** last = *reinterpret_cast<void***>(coll + 4);
+    for (void** q = first; first && last >= first && last - first < 64 && q < last && n < max; ++q) {
+        if (PackOwner(*q)) out[n++] = *q;
+    }
+    return n;
+}
+
+void TickPack() {
+    void* shell = g_shell();
+    void* uim = g_uim();
+    if (!shell || !uim) return;
+    if (!g_pkIfaceStrMade) {
+        for (int i = 0; i < kPkIfaces; ++i) g_strCtor(g_pkIfaceStr[i], kPkIfaceName[i]);
+        g_pkIfaceStrMade = true;
+    }
+    const bool openI = g_ifaceVisible(shell, g_pkIfaceStr[0]);
+    const bool openMulti = g_ifaceVisible(shell, g_pkIfaceStr[1]);
+    const bool openMini = !openMulti && g_ifaceVisible(shell, g_pkIfaceStr[2]);
+    const bool openV = openMulti || openMini;
+    const bool open = openI || openV;
+    if (Multiplayer()) {                                  // stage 3c rule: nothing of the pages runs in multiplayer
+        if (!g_mpLoggedPack) { g_mpLoggedPack = true; ds2::log().Write("InventoryPages: multiplayer session, pages off (page 1 only)"); }
+        g_pkReqClosed = g_pkReqOpen = g_pkReqCount = false;
+        g_pkReqTarget = -1;
+        g_pkWasDown = false;
+        g_pkPressed = 0;
+        if (open && !g_pkWasOpen) PkShowAll(shell, false);
+        g_pkWasOpen = open;
+        return;
+    }
+    if (g_pkWasOpen && !open) { g_pkReqClosed = true; Post(); }
+    g_pkWasOpen = open;
+    if (g_posted) { Post(); return; }
+    if (!open) { g_pkWasDown = false; g_pkPressed = 0; PkShowAll(shell, false); return; }
+    const bool down = g_lbutton(shell);
+    bool used[kPkSlots] = {};
+    static int watch = 0;
+    const bool doWatch = (++watch % 90) == 0;
+    if (openI) {
+        used[0] = PagerFor(shell, uim, kPkIfaceName[0], 0, SelectedHero(), down, doWatch);
+        if (used[0] && !g_pkLogged) { g_pkLogged = true; ds2::log().Write("InventoryPages: the inventory window is open, %d pages", g_packPages); }
+    }
+    if (openV) {
+        void* heroes[kPkSlots - 1];
+        const int n = PartyHeroes(heroes, kPkSlots - 1);
+        const char* iface = kPkIfaceName[openMulti ? 1 : 2];
+        for (int i = 0; i < n; ++i) {
+            void* grid = nullptr;
+            char* inv = static_cast<char*>(g_getInventory(heroes[i]));
+            if (inv) grid = *reinterpret_cast<void**>(inv + kInvGrid);
+            if (!grid || !g_getVisible(grid)) continue;               // a hero without a panel on this screen
+            used[1 + i] = PagerFor(shell, uim, iface, 1 + i, heroes[i], down, false);
+        }
+        if (!g_pkLoggedV) { g_pkLoggedV = true; ds2::log().Write("InventoryPages: Open All (%s) is open, %d heroes", iface, n); }
+    }
+    for (int s = 0; s < kPkSlots; ++s) if (!used[s]) PkShowSlot(shell, s, false);
+    if (!down) { g_pkPressed = 0; g_pkPressedSlot = -1; }
+    g_pkWasDown = down;
+}
+
+// Heroes diverted at load time wait for the journal: ask for the write every half second until it is done.
+void RescueTick() {
+    if (!g_resPending) return;
+    static DWORD next = 0;
+    const DWORD now = GetTickCount();
+    if (static_cast<LONG>(now - next) < 0) return;
+    next = now + 500;
+    Post();
+}
+
 // The save entry shared by GameSave::SaveAll (the exported wrapper pushes two constants and calls it), the autosave and the party
 // saves: thiscall with two stack arguments (callee pops 8).
 // Steam 0x420b8e; Broken World 0x422fd9, a jump through the lazily bound SecuROM slot 0x17fe1fc (real code 0x18021f9).
@@ -903,11 +2223,42 @@ int VaultFilter(EXCEPTION_POINTERS* e) {
 // the stash is switched to page 1 first (the deletions of the page being left are committed in the switch, stage 3b), and shown again
 // afterwards. If the save comes from another thread than the render callback's, or the switch fails, the stash is saved as it is: it then
 // holds page N and the journal's token names it (OpenedTasks adopts it at the next open), nothing is lost.
+bool g_packBypassSave = false;      // test only (environment DS2_PACK_NOSAVEHOOK): the save does not return the heroes to page 1 (the token path of PackOpened)
+void PackBeforeSave(PkSaved& back) {
+    __try {
+        PackAllToFirst(&back);
+        PackCheckSave();
+    } __except (VaultFilter(GetExceptionInformation())) {
+        g_pkFailed = true;
+        ds2::log().Write("FAIL InventoryPages: exception %08lX at %08lX before a save (step %d); saving as it is, pack pages off for this run", GetExceptionCode(), g_excAddr, g_step);
+    }
+}
+void PackAfterSave(const PkSaved& back) {
+    __try {
+        PackRestore(back);
+    } __except (VaultFilter(GetExceptionInformation())) {
+        g_pkFailed = true;
+        ds2::log().Write("FAIL InventoryPages: exception %08lX at %08lX returning to the shown pages after a save (step %d)", GetExceptionCode(), g_excAddr, g_step);
+    }
+}
+
 int* __fastcall HookSaveCore(void* self, void* edx, int a, int b) {
     if (Multiplayer()) {                       // stage 3c: a multiplayer save is the game's own, the journal is not touched
         NoteMultiplayer();
         return g_saveCore(self, edx, a, b);
     }
+    PkSaved packBack;
+    if (g_rescue && RescueHasPending()) {
+        // Never let a save drop rescued items: try the flush once more, and refuse the save while any diversion is still waiting.
+        if (!g_resFailed && GetCurrentThreadId() == g_mainThread) RunRescueFlush();
+        if (RescueHasPending()) {
+            ds2::log().Write("WARN RescueOversizedHeroes: the save is refused: items diverted from an oversized hero are not in the journal yet (%s); the file on disk keeps its old content, the save is tried again later",
+                             g_resFailed ? "the rescue failed" : GetCurrentThreadId() != g_mainThread ? "save from another thread" : "waiting for the hero or the journal");
+            PkNotice("Save blocked: rescue pending");
+            return nullptr;                                          // the save entry returns a bool in al: 0 = not saved
+        }
+    }
+    if (g_packPages > 1 && !g_pkFailed && !g_busy && GetCurrentThreadId() == g_mainThread && !g_packBypassSave) PackBeforeSave(packBack);
     int back = -1;
     if (!g_failed && !g_busy && (g_cur != 0 || g_keepStored) && GetCurrentThreadId() == g_mainThread) {
         void *uim = nullptr, *stash = nullptr;
@@ -926,6 +2277,7 @@ int* __fastcall HookSaveCore(void* self, void* edx, int a, int b) {
         ds2::log().Write("WARN StashPages: saving with page %d shown from another thread; the stash holds that page, the token names it", g_cur + 1);
     }
     int* r = g_saveCore(self, edx, a, b);
+    if (packBack.n) PackAfterSave(packBack);
     if (back > 0) {
         void *uim = nullptr, *stash = nullptr;
         char* inv = nullptr;
@@ -939,7 +2291,7 @@ int* __fastcall HookSaveCore(void* self, void* edx, int a, int b) {
 }
 
 void OnFrame(IDirect3DDevice9* dev) {
-    if (g_failed) return;
+    if ((g_pages <= 1 || g_failed) && (g_packPages <= 1 || g_pkFailed) && (!g_rescue || g_resFailed)) return;
     static const bool inlineWork = GetEnvironmentVariableA("DS2_VAULT_INLINE", nullptr, 0) != 0;   // test only: do the work in this callback (the stage 3a way)
     if (!g_mainThread) g_mainThread = GetCurrentThreadId();
     if (!g_wnd && !inlineWork) {
@@ -953,11 +2305,22 @@ void OnFrame(IDirect3DDevice9* dev) {
             }
         }
     }
-    __try {
-        Tick();
-    } __except (VaultFilter(GetExceptionInformation())) {
-        g_failed = true;
-        ds2::log().Write("FAIL StashPages: exception %08lX at %08lX in the page switcher (step %d), turned off for this run", GetExceptionCode(), g_excAddr, g_step);
+    if (g_pages > 1 && !g_failed) {
+        __try {
+            Tick();
+        } __except (VaultFilter(GetExceptionInformation())) {
+            g_failed = true;
+            ds2::log().Write("FAIL StashPages: exception %08lX at %08lX in the page switcher (step %d), turned off for this run", GetExceptionCode(), g_excAddr, g_step);
+        }
+    }
+    if (g_rescue && !g_resFailed) RescueTick();
+    if (g_packPages > 1 && !g_pkFailed) {
+        __try {
+            TickPack();
+        } __except (VaultFilter(GetExceptionInformation())) {
+            g_pkFailed = true;
+            ds2::log().Write("FAIL InventoryPages: exception %08lX at %08lX in the pack pager (step %d), turned off for this run", GetExceptionCode(), g_excAddr, g_step);
+        }
     }
 }
 
@@ -965,13 +2328,19 @@ void OnFrame(IDirect3DDevice9* dev) {
 
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     g_pages = ini.Int("Fixes", "StashPages", 9);
-    if (g_pages <= 1) return;
+    g_packPages = ini.Int("Fixes", "InventoryPages", 9);
+    g_rescue = ini.Bool("Fixes", "RescueOversizedHeroes", true);
+    if (g_pages <= 1 && g_packPages <= 1 && !g_rescue) return;
     if (g_pages > kMaxPages) {
         ds2::log().Write("StashPages=%d: at most %d, using %d", g_pages, kMaxPages, kMaxPages);
         g_pages = kMaxPages;
     }
+    if (g_packPages > kMaxPages) {
+        ds2::log().Write("InventoryPages=%d: at most %d, using %d", g_packPages, kMaxPages, kMaxPages);
+        g_packPages = kMaxPages;
+    }
     if (exe != ds2::Exe::Steam23 && exe != ds2::Exe::BrokenWorld) {
-        ds2::log().Write("SKIP StashPages: not Steam v2.3 or Broken World");
+        ds2::log().Write("SKIP StashPages / InventoryPages: not Steam v2.3 or Broken World");
         return;
     }
     g_shell = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
@@ -1004,21 +2373,59 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     g_highlights = Export<Highlights_t>("?CalculateGridHighlights@UIInventoryManager@@QAEXPAVUIGridbox@@@Z");
     g_ifaceVisible = Export<IfaceVisible_t>("?IsInterfaceVisible@UIShell@@QAE_NABV?$gpbstring@D@@@Z");
     g_isMulti = Export<IsMulti_t>("?IsMultiPlayer@@YA_NXZ");
+    g_getEquipped = Export<GetEquip_t>("?GetEquippedSlot@GoInventory@@QBE?AW4eEquipSlot@@PBVGo@@@Z");
+    g_getGo = Export<GetGo_t>("?GetGo@Goid_@@ABEPAVGo@@XZ");
+    g_getScreenName = Export<GetName_t>("?GetScreenName@GoCommon@@QBEXAAV?$gpbstring@D@@@Z");
+    g_getTpl = Export<GetTpl_t>("?GetTemplateName@Go@@QBEPBDXZ");
+    g_getCommon = Export<ThisPtr_t>("?GetCommon@Go@@QAEPAVGoCommon@@XZ");
+    g_getActor = Export<ThisPtr_t>("?GetActor@Go@@QAEPAVGoActor@@XZ");
+    g_isHero = Export<ThisBool_t>("?GetIsHero@GoActor@@QBE_NXZ");
+    g_upm = Export<Singleton_t>("?FUBI_GetClassSingleton@UIPartyManager@@CAPAV1@XZ");
+    g_getLocalPlayer = Export<ThisPtr_t>("?GetLocalHumanPlayer@Server@@QAEPAVPlayer@@XZ");
+    g_getPartyMembers = Export<GetMembers_t>("?GetPartyMembers@Player@@QAEHAAUGopColl@@@Z");
+    g_getColumns = Export<ThisInt_t>("?GetColumns@UIGridbox@@QBEHXZ");
+    g_getRows = Export<ThisInt_t>("?GetRows@UIGridbox@@QBEHXZ");
+    g_getBoxW = Export<ThisInt_t>("?GetBoxWidth@UIGridbox@@QBEHXZ");
+    g_getBoxH = Export<ThisInt_t>("?GetBoxHeight@UIGridbox@@QBEHXZ");
+    g_getInvW = Export<ThisInt_t>("?GetInventoryWidth@GoGui@@QBEHXZ");
+    g_getInvH = Export<ThisInt_t>("?GetInventoryHeight@GoGui@@QBEHXZ");
+    g_getGui = Export<ThisPtr_t>("?GetGui@Go@@QAEPAVGoGui@@XZ");
+    g_getSelChar = Export<ThisPtr_t>("?GetSelectedCharacter@UIPartyManager@@QAEPBUGoid_@@XZ");
     const DWORD getString = reinterpret_cast<DWORD>(Export<void*>("?FUBI_RENAME_GetString@Config@@QBE?AV?$gpbstring@D@@PBD0@Z"));
     const DWORD saveAll = reinterpret_cast<DWORD>(Export<void*>("?SaveAll@GameSave@@QAE_NXZ"));
-    if (!g_shell || !g_uim || !g_server || !g_getScreenStash || !g_getInventory || !g_mouseX || !g_mouseY || !g_lbutton || !g_find || !g_create ||
+    if (!g_shell || !g_uim || !g_server || !g_getInventory || !g_mouseX || !g_mouseY || !g_lbutton || !g_find || !g_create ||
         !g_getVisible || !g_getWidth || !g_getHeight || !g_getPosX || !g_getPosY || !g_setRect || !g_loadTexture || !g_setVisible || !g_setText ||
         !g_highlights || !g_ifaceVisible || !getString || !saveAll || !g_getGoid || !g_goDb || !g_journal || !g_listItems || !g_markDel || !g_isBook ||
         !g_jset || !g_jget || !g_isMulti) {
-        ds2::log().Write("SKIP StashPages: an engine export is missing");
+        ds2::log().Write("SKIP StashPages / InventoryPages: an engine export is missing");
         return;
     }
+    // The two features fail independently: a missing piece of one turns that one off and leaves the other running.
+    if (g_pages > 1 && !g_getScreenStash) {
+        ds2::log().Write("SKIP StashPages: an engine export is missing (Server::GetScreenStash)");
+        g_pages = 1;
+    }
+    if (g_packPages > 1 && (!g_getEquipped || !g_getGo || !g_getScreenName || !g_getTpl || !g_getCommon || !g_getActor || !g_isHero || !g_upm || !g_getSelChar)) {
+        ds2::log().Write("SKIP InventoryPages: an engine export is missing");
+        g_packPages = 1;
+    }
+    if (g_rescue && (!g_getActor || !g_isHero || !g_getGo || !g_getTpl || !g_getCommon || !g_getScreenName)) {
+        ds2::log().Write("SKIP RescueOversizedHeroes: an engine export is missing");
+        g_rescue = false;
+    }
+    if (g_pages <= 1 && g_packPages <= 1 && !g_rescue) return;
+    g_packBypassSave = GetEnvironmentVariableA("DS2_PACK_NOSAVEHOOK", nullptr, 0) != 0;
     const DWORD sw = ds2::FindUnique(kPageSwitchSig);
     const DWORD ctor = CallTarget(getString + 12), dtor = CallTarget(getString + 38);
-    if (!sw || !ctor || !dtor || std::memcmp(reinterpret_cast<void*>(ctor), kStrCtorHead, sizeof(kStrCtorHead)) != 0 ||
+    if (!ctor || !dtor || std::memcmp(reinterpret_cast<void*>(ctor), kStrCtorHead, sizeof(kStrCtorHead)) != 0 ||
         std::memcmp(reinterpret_cast<void*>(dtor), kStrDtorHead, sizeof(kStrDtorHead)) != 0) {
-        ds2::log().Write("SKIP StashPages: page switch / string helpers not found (different exe build?)");
+        ds2::log().Write("SKIP StashPages / InventoryPages: string helpers not found (different exe build?)");
         return;
+    }
+    if (!sw && g_pages > 1) {                                 // only the vault's migration uses the engine's page switch
+        ds2::log().Write("SKIP StashPages: page switch not found (different exe build?)");
+        g_pages = 1;
+        if (g_packPages <= 1 && !g_rescue) return;
     }
     // The engine's byte stream of a Go (the party save writes the stash with it; "Stage 2d" of the handoff doc). All are found by their
     // first bytes (address operands masked): the stream constructor and the version the party writer sets are read from the party
@@ -1032,11 +2439,11 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     const DWORD cm = ds2::FindUnique(kCommitSig);
     const DWORD wc = pw ? CallTarget(pw + 12) : 0;
     if (!cm) {
-        ds2::log().Write("SKIP StashPages: the engine's GoDb commit was not found");
+        ds2::log().Write("SKIP StashPages / InventoryPages: the engine's GoDb commit was not found");
         return;
     }
     if (!pw || !xf || !pl || !gc || !fr || !wc || reinterpret_cast<const BYTE*>(pw)[17] != 0x6A) {
-        ds2::log().Write("SKIP StashPages: the engine's stream functions were not found (party writer %08lX, xfer %08lX, placer %08lX, grid clear %08lX, free %08lX)", pw, xf, pl, gc, fr);
+        ds2::log().Write("SKIP StashPages / InventoryPages: the engine's stream functions were not found (party writer %08lX, xfer %08lX, placer %08lX, grid clear %08lX, free %08lX)", pw, xf, pl, gc, fr);
         return;
     }
     g_streamVersion = reinterpret_cast<const BYTE*>(pw)[18];
@@ -1051,7 +2458,7 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     g_strDtor = reinterpret_cast<StrDtor_t>(dtor);
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Fixes");
     if (!hub) {
-        ds2::log().Write("SKIP StashPages: no usable d3d hub");
+        ds2::log().Write("SKIP StashPages / InventoryPages: no usable d3d hub");
         return;
     }
     const DWORD save = std::memcmp(reinterpret_cast<void*>(saveAll), kSaveAllHead, sizeof(kSaveAllHead)) == 0 ? CallTarget(saveAll + 4) : 0;
@@ -1069,14 +2476,33 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
                                                          "StashPages (save entry: page 1 is shown when saving)"));
     }
     if (!g_saveCore) {
-        ds2::log().Write("SKIP StashPages: the save entry was not found (different exe build?)");
+        ds2::log().Write("SKIP StashPages / InventoryPages: the save entry was not found (different exe build?)");
         return;
+    }
+    if (g_rescue) {
+        // The GoInventory xfer (the component vtable's slot 5): the first bytes with the address operands masked, Steam 0x8083c6 / Broken World 0x8343ea.
+        static const char kInvXferSigSteam[] = "55 8B EC 81 EC FC 01 00 00 A1 ?? ?? ?? ?? 53 56 57 8B 7D 08 33 F6 80 7F 10 00 89 45 FC 8B D9 89 B5 ?? ?? ?? ?? 75 07 C6";
+        static const char kInvXferSigBw[] = "55 8B EC 81 EC 48 02 00 00 A1 ?? ?? ?? ?? 53 56 57 8B 7D 08 33 F6 80 7F 10 00 89 45 FC 8B D9 89 B5 ?? ?? ?? ?? 75 07 C6";
+        static const BYTE kHeadSteam[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xFC, 0x01, 0x00, 0x00};
+        static const BYTE kHeadBw[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x48, 0x02, 0x00, 0x00};
+        DWORD site = ds2::FindUnique(kInvXferSigSteam);
+        const BYTE* head = kHeadSteam;
+        if (!site) { site = ds2::FindUnique(kInvXferSigBw); head = kHeadBw; }
+        InitializeCriticalSection(&g_resCs);
+        { char hold[16] = {}; if (GetEnvironmentVariableA("DS2_RESCUE_HOLD", hold, sizeof(hold))) g_resHoldMs = static_cast<DWORD>(std::atoi(hold)) * 1000; }
+        if (site) g_invXferOrig = reinterpret_cast<InvXfer_t>(ds2::Detour(site, head, 9, reinterpret_cast<void*>(HookInvXfer), "RescueOversizedHeroes (GoInventory xfer: a hero over 255 children is split)"));
+        if (!g_invXferOrig) {
+            ds2::log().Write("SKIP RescueOversizedHeroes: the GoInventory xfer was not found (different exe build?)");
+            g_rescue = false;
+            if (g_pages <= 1 && g_packPages <= 1) return;
+        }
     }
     ds2::d3dhub::Callbacks cb;
     cb.name = "DS2Fixes stash pages";
     cb.priority = 60;
     cb.Frame = OnFrame;
     hub->Register(&cb);
+    ds2::log().Write("InventoryPages: %d pages (hero pack); RescueOversizedHeroes %s", g_packPages > 1 ? g_packPages : 1, g_rescue ? "on" : "off");
     ds2::log().Write("StashPages: %d pages (stream version %02lX, page switch %08lX, strings %08lX / %08lX, save entry %08lX%s)", g_pages, static_cast<unsigned long>(g_streamVersion), sw, ctor, dtor, save,
                      g_saveSlot ? " through its slot" : "");
 }
