@@ -56,6 +56,14 @@ public:
     DS2_FWD(HRESULT, GetSwapChain, (UINT a, IDirect3DSwapChain9** b), (a, b))
     DS2_FWD(UINT, GetNumberOfSwapChains, (), ())
     DS2_FWD(HRESULT, Reset, (D3DPRESENT_PARAMETERS* a), (a))
+    // The test harness (ds2dev) learns which Presents never reach the screen (idle ones, and the skipped ones below): its picture log counts only what is shown.
+    static void NotShown() {
+        static const auto fn = [] {
+            HMODULE m = GetModuleHandleA("ds2dev.asi");
+            return m ? reinterpret_cast<void(__cdecl*)()>(GetProcAddress(m, "DS2DevPresentNotShown")) : nullptr;
+        }();
+        if (fn) fn();
+    }
     // Present of a flip-model device. The flip queue takes about two frames per refresh at most, so PresentEx with D3DPRESENT_DONOTWAIT, and when the queue is full:
     // - the game is much faster than the screen (a frame took under 70% of a refresh): the frame is not shown and the game goes straight on, as in exclusive
     //   fullscreen when the screen cannot show every frame. Waiting here instead ties the game to the queue (60 Hz: 91-107 frames per second, 1% low 31,
@@ -68,10 +76,27 @@ public:
             char v[8];
             return GetEnvironmentVariableA("DS2_FLIP_PRESENT", v, sizeof(v)) > 0 ? atoi(v) : 5;
         }();
+        // A Present after no drawing at all (no draw call, Clear, StretchRect, ColorFill or UpdateSurface since the last one) is not sent. The game relies
+        // on the swap effect it asked for (COPY: the back buffer keeps its picture, so a frame with nothing new, such as a movie waiting for its next
+        // video frame, is presented again as it was). In the flip chain the next buffer holds the picture from two Presents ago, so such a Present
+        // showed an OLDER frame: a movie alternated new and old pictures. The screen already shows the last frame; there is nothing to send.
+        // DS2_FLIP_IDLE=0 (tests): send them as before.
+        static const bool skipIdle = [] {
+            char v[8];
+            return !(GetEnvironmentVariableA("DS2_FLIP_IDLE", v, sizeof(v)) > 0 && atoi(v) == 0);
+        }();
+        const bool idle = m_rendered == 0;
+        m_rendered = 0;
+        if (idle && skipIdle) {
+            ++g_presentIdle;
+            NotShown();
+            return D3D_OK;
+        }
         if (mode >= 2 && mode <= 4) {
             HRESULT hr = m_dev->PresentEx(a, b, c, d, (mode <= 3 ? kForceImmediate : 0) | (mode >= 3 ? D3DPRESENT_DONOTWAIT : 0));
             if (hr == D3DERR_WASSTILLDRAWING) {
                 ++g_presentSkips;
+                NotShown();
                 return D3D_OK;
             }
             return hr;
@@ -82,6 +107,7 @@ public:
         HRESULT hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
         if (mode == 5 && hr == D3DERR_WASSTILLDRAWING && fast) {
             ++g_presentSkips;
+            NotShown();
             return D3D_OK;
         }
         int waits = 0;
@@ -117,7 +143,7 @@ public:
     }
     unsigned m_frames = 0, m_refresh = 60;
     LONGLONG m_lastPresent = 0;
-    static inline long g_presentWaits = 0, g_presentFallbacks = 0, g_presentSkips = 0;
+    static inline long g_presentWaits = 0, g_presentFallbacks = 0, g_presentSkips = 0, g_presentIdle = 0;
     static constexpr DWORD kForceImmediate = 0x00000100;   // D3DPRESENT_FORCEIMMEDIATE (flip swap effect only)
     static constexpr DWORD kWaitMs = 250;
     DS2_FWD(HRESULT, GetBackBuffer, (UINT a, UINT b, D3DBACKBUFFER_TYPE c, IDirect3DSurface9** d), (a, b, c, d))
@@ -135,12 +161,21 @@ public:
             (a, b, c, d, e, f, g, h))
     DS2_FWD(HRESULT, CreateDepthStencilSurface, DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h)),
             (a, b, c, d, e, f, g, h))
-    DS2_FWD(HRESULT, UpdateSurface, (IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST POINT* d), (a, b, c, d))
+    HRESULT STDMETHODCALLTYPE UpdateSurface(IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST POINT* d) override {
+        m_rendered = 1;
+        return m_dev->UpdateSurface(a, b, c, d);
+    }
     DS2_FWD(HRESULT, UpdateTexture, (IDirect3DBaseTexture9* a, IDirect3DBaseTexture9* b), (a, b))
     DS2_FWD(HRESULT, GetRenderTargetData, (IDirect3DSurface9* a, IDirect3DSurface9* b), (a, b))
     DS2_FWD(HRESULT, GetFrontBufferData, (UINT a, IDirect3DSurface9* b), (a, b))
-    DS2_FWD(HRESULT, StretchRect, (IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST RECT* d, D3DTEXTUREFILTERTYPE e), (a, b, c, d, e))
-    DS2_FWD(HRESULT, ColorFill, (IDirect3DSurface9* a, CONST RECT* b, D3DCOLOR c), (a, b, c))
+    HRESULT STDMETHODCALLTYPE StretchRect(IDirect3DSurface9* a, CONST RECT* b, IDirect3DSurface9* c, CONST RECT* d, D3DTEXTUREFILTERTYPE e) override {
+        m_rendered = 1;
+        return m_dev->StretchRect(a, b, c, d, e);
+    }
+    HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9* a, CONST RECT* b, D3DCOLOR c) override {
+        m_rendered = 1;
+        return m_dev->ColorFill(a, b, c);
+    }
     DS2_FWD(HRESULT, CreateOffscreenPlainSurface, (UINT a, UINT b, D3DFORMAT c, D3DPOOL d, IDirect3DSurface9** e, HANDLE* f), (a, b, c, d, e, f))
     DS2_FWD(HRESULT, SetRenderTarget, (DWORD a, IDirect3DSurface9* b), (a, b))
     DS2_FWD(HRESULT, GetRenderTarget, (DWORD a, IDirect3DSurface9** b), (a, b))
@@ -148,7 +183,10 @@ public:
     DS2_FWD(HRESULT, GetDepthStencilSurface, (IDirect3DSurface9** a), (a))
     DS2_FWD(HRESULT, BeginScene, (), ())
     DS2_FWD(HRESULT, EndScene, (), ())
-    DS2_FWD(HRESULT, Clear, (DWORD a, CONST D3DRECT* b, DWORD c, D3DCOLOR d, float e, DWORD f), (a, b, c, d, e, f))
+    HRESULT STDMETHODCALLTYPE Clear(DWORD a, CONST D3DRECT* b, DWORD c, D3DCOLOR d, float e, DWORD f) override {
+        m_rendered = 1;
+        return m_dev->Clear(a, b, c, d, e, f);
+    }
     DS2_FWD(HRESULT, SetTransform, (D3DTRANSFORMSTATETYPE a, CONST D3DMATRIX* b), (a, b))
     DS2_FWD(HRESULT, GetTransform, (D3DTRANSFORMSTATETYPE a, D3DMATRIX* b), (a, b))
     DS2_FWD(HRESULT, MultiplyTransform, (D3DTRANSFORMSTATETYPE a, CONST D3DMATRIX* b), (a, b))
@@ -186,11 +224,22 @@ public:
     DS2_FWD(BOOL, GetSoftwareVertexProcessing, (), ())
     DS2_FWD(HRESULT, SetNPatchMode, (float a), (a))
     DS2_FWD(float, GetNPatchMode, (), ())
-    DS2_FWD(HRESULT, DrawPrimitive, (D3DPRIMITIVETYPE a, UINT b, UINT c), (a, b, c))
-    DS2_FWD(HRESULT, DrawIndexedPrimitive, (D3DPRIMITIVETYPE a, INT b, UINT c, UINT d, UINT e, UINT f), (a, b, c, d, e, f))
-    DS2_FWD(HRESULT, DrawPrimitiveUP, (D3DPRIMITIVETYPE a, UINT b, CONST void* c, UINT d), (a, b, c, d))
-    DS2_FWD(HRESULT, DrawIndexedPrimitiveUP, DS2_P((D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, CONST void* e, D3DFORMAT f, CONST void* g, UINT h)),
-            (a, b, c, d, e, f, g, h))
+    HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE a, UINT b, UINT c) override {
+        m_rendered = 1;
+        return m_dev->DrawPrimitive(a, b, c);
+    }
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE a, INT b, UINT c, UINT d, UINT e, UINT f) override {
+        m_rendered = 1;
+        return m_dev->DrawIndexedPrimitive(a, b, c, d, e, f);
+    }
+    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, CONST void* c, UINT d) override {
+        m_rendered = 1;
+        return m_dev->DrawPrimitiveUP(a, b, c, d);
+    }
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, CONST void* e, D3DFORMAT f, CONST void* g, UINT h) override {
+        m_rendered = 1;
+        return m_dev->DrawIndexedPrimitiveUP(a, b, c, d, e, f, g, h);
+    }
     DS2_FWD(HRESULT, ProcessVertices, (UINT a, UINT b, UINT c, IDirect3DVertexBuffer9* d, IDirect3DVertexDeclaration9* e, DWORD f), (a, b, c, d, e, f))
     DS2_FWD(HRESULT, CreateVertexDeclaration, (CONST D3DVERTEXELEMENT9* a, IDirect3DVertexDeclaration9** b), (a, b))
     DS2_FWD(HRESULT, SetVertexDeclaration, (IDirect3DVertexDeclaration9* a), (a))
@@ -221,8 +270,14 @@ public:
     DS2_FWD(HRESULT, GetPixelShaderConstantI, (UINT a, int* b, UINT c), (a, b, c))
     DS2_FWD(HRESULT, SetPixelShaderConstantB, (UINT a, CONST BOOL* b, UINT c), (a, b, c))
     DS2_FWD(HRESULT, GetPixelShaderConstantB, (UINT a, BOOL* b, UINT c), (a, b, c))
-    DS2_FWD(HRESULT, DrawRectPatch, (UINT a, CONST float* b, CONST D3DRECTPATCH_INFO* c), (a, b, c))
-    DS2_FWD(HRESULT, DrawTriPatch, (UINT a, CONST float* b, CONST D3DTRIPATCH_INFO* c), (a, b, c))
+    HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT a, CONST float* b, CONST D3DRECTPATCH_INFO* c) override {
+        m_rendered = 1;
+        return m_dev->DrawRectPatch(a, b, c);
+    }
+    HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT a, CONST float* b, CONST D3DTRIPATCH_INFO* c) override {
+        m_rendered = 1;
+        return m_dev->DrawTriPatch(a, b, c);
+    }
     DS2_FWD(HRESULT, DeletePatch, (UINT a), (a))
     DS2_FWD(HRESULT, CreateQuery, (D3DQUERYTYPE a, IDirect3DQuery9** b), (a, b))
     // IDirect3DDevice9Ex
@@ -242,13 +297,17 @@ public:
     DS2_FWD(HRESULT, CreateOffscreenPlainSurfaceEx, (UINT a, UINT b, D3DFORMAT c, D3DPOOL d, IDirect3DSurface9** e, HANDLE* f, DWORD g), (a, b, c, d, e, f, g))
     DS2_FWD(HRESULT, CreateDepthStencilSurfaceEx,
             DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h, DWORD i)), (a, b, c, d, e, f, g, h, i))
-    DS2_FWD(HRESULT, ResetEx, (D3DPRESENT_PARAMETERS* a, D3DDISPLAYMODEEX* b), (a, b))
+    HRESULT STDMETHODCALLTYPE ResetEx(D3DPRESENT_PARAMETERS* a, D3DDISPLAYMODEEX* b) override {
+        m_rendered = 1;   // (a new chain: its first Present always goes out)
+        return m_dev->ResetEx(a, b);
+    }
     DS2_FWD(HRESULT, GetDisplayModeEx, (UINT a, D3DDISPLAYMODEEX* b, D3DDISPLAYROTATION* c), (a, b, c))
 #undef DS2_FWD
 
 private:
     IDirect3DDevice9Ex* m_dev;
     LONG m_ref = 1;
+    volatile LONG m_rendered = 1;   // anything drawn since the last Present (set by the rendering calls; the first Present always goes out)
 };
 
 }  // namespace ds2::d3dhub::flip

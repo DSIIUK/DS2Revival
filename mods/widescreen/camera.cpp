@@ -19,6 +19,15 @@
 //                FOV), other FOVs (cutscenes) are scaled alike; only the full-screen view is changed;
 //   ZoomStep=P   fraction of the distance one wheel notch zooms (camera.gas zoom_delta_percentage, 0.25).
 // MaxZoom, MinPitch, MaxPitch and ZoomStep are off unless set.
+//
+// KeepView / StartDistance / StartPitch: the game puts the camera at the map's start values on every arrival (a save load and a
+// teleport: the world state goes loading_save_game / teleport -> in game): the map's main.gas [camera] distance and azimuth, or the
+// start group's CameraPosition, which for the places measured is the maximum distance (18 m) at the flattest pitch (32 deg), so a
+// player who zoomed in had to do it again after every load or teleport. The camera update hook watches the main camera while the
+// game is interactive; once the player has changed the distance or the pitch from what the arrival gave, it remembers them, and on
+// the next arrival (after the camera has settled for a few frames) it sets the same distance and pitch through the game's own
+// pending-zoom and pending-pitch fields of UICamera (the ones the wheel and the pitch keys fill and the camera integrator consumes
+// and clamps against the map's limits). The position, the yaw and everything cutscenes and scripts do stay the game's.
 // Each field is "shadowed": the value the game last wrote is the base, our value is derived from it, and a
 // value that differs from what we wrote is taken as a new base (map change, scripted camera).
 //
@@ -59,6 +68,8 @@ float g_minPitch = 0, g_maxPitch = 0;
 int g_fovMode = 0;   // 0 game, 1 auto (Hor+), 2 vertical degrees
 float g_fovVertical = 0;
 float g_zoomStep = 0;
+bool g_keepView = true;                        // KeepView: the distance and pitch the player chose survive a load and a teleport
+float g_startDistance = 0, g_startPitch = 0;   // StartDistance / StartPitch: the view of an arrival when none is kept (0 = the game's)
 
 // SiegeCamera field offsets (from the exported getters)
 DWORD o_fov, o_maxAz, o_minAz, o_maxDist, o_camPos, o_targetPos;
@@ -171,6 +182,129 @@ float WantedFov(float gameFov, float aspect) {
     return h > 170.0f * kDeg ? 170.0f * kDeg : h;
 }
 
+// ---- the view kept across a load or a teleport ---------------------------------------------------------
+// World states (the eWorldState table, tools/ds2state.py): 12 = loading_save_game, 19 = teleport.
+constexpr int kStateLoadingSave = 12, kStateTeleport = 19;
+using ThisRet_t = int(__fastcall*)(void* self, void* edx);
+using InGameInteractive_t = unsigned char(__cdecl*)(int state);
+using GetCamera_t = void*(__fastcall*)(void* engine, void* edx);
+Singleton_t g_worldStateSingleton, g_engineSingleton;
+ThisRet_t g_currentState, g_previousState;
+InGameInteractive_t g_inGameInteractive;
+GetCamera_t g_engineCamera;
+DWORD o_uiZoom = 0, o_uiPitch = 0;   // UICamera: pending zoom (metres, positive = closer) and pending pitch (radians, positive = flatter)
+bool g_viewReady = false;
+
+namespace view {
+enum Phase { Out, Settle, Applying, Watch };
+Phase phase = Out;
+bool wasIn = false, haveRef = false, tracking = false, kept = false;
+int stable = 0, holdoff = 0;
+DWORD t0 = 0;
+float prevD = 0, prevE = 0, prevT[3];
+float keptD = 0, keptE = 0;   // the view the player chose (metres, degrees above the ground)
+float refD = 0, refE = 0;     // what the camera showed after the last arrival: a change from it is the player's
+float loggedD = 0, loggedE = 0;
+int logged = 0;
+
+void Note(const char* fmt, float a, float b, float c = 0, float d = 0) {
+    if (logged < 60) ++logged, ds2::log().Detail(fmt, a, b, c, d);
+}
+
+float Elevation(const float* c, const float* t, float* dist) {
+    float dx = c[0] - t[0], dy = c[1] - t[1], dz = c[2] - t[2];
+    float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    *dist = d;
+    return d > 0.01f ? std::asin(dy / d) / kDeg : 0.0f;
+}
+
+// Called once per update of the main camera (before the game's own update).
+void Step(void* cam) {
+    void* ws = g_worldStateSingleton();
+    void* ui = g_uiCamera();
+    if (!ws || !ui) return;
+    int state = g_currentState(ws, nullptr);
+    if (!(g_inGameInteractive(state) & 0xFF)) {   // a menu, a loading screen, a cutscene
+        wasIn = false;
+        phase = Out;
+        return;
+    }
+    const float* c = &F(cam, o_camPos);
+    const float* t = &F(cam, o_targetPos);
+    float dist, elev = Elevation(c, t, &dist);
+    int mode = *reinterpret_cast<int*>(ui);
+    float& pendZoom = F(ui, o_uiZoom);
+    float& pendPitch = F(ui, o_uiPitch);
+    bool modeOk = mode == 5 || mode == 7;   // the game's own modes; the others are tools and cutscene movers
+    DWORD now = GetTickCount();
+    if (!wasIn) {   // entered the game: after a load or a teleport the camera is at the game's start values
+        wasIn = true;
+        int prev = g_previousState(ws, nullptr);
+        stable = 0;
+        t0 = now;
+        prevD = prevE = 1e9f;
+        if (prev == kStateLoadingSave || prev == kStateTeleport) {
+            phase = Settle;
+            Note("camera: arrival after world state %.0f: distance %.1f m, pitch %.1f deg", static_cast<float>(prev), dist, elev);
+        } else {
+            phase = Watch;   // back from a menu or a cutscene: not an arrival; what the camera shows now is the new reference (the memory stays)
+            holdoff = 30;
+            haveRef = tracking = false;
+        }
+    }
+    if (phase == Settle || phase == Applying) {
+        // "Settled": the view has not changed for a few frames (the game places the camera at once, then the camera agent's smoothing
+        // may still carry it to a new view over a couple of hundred milliseconds).
+        bool same = std::fabs(dist - prevD) < 0.02f && std::fabs(elev - prevE) < 0.1f && std::fabs(t[0] - prevT[0]) < 0.02f &&
+                    std::fabs(t[1] - prevT[1]) < 0.02f && std::fabs(t[2] - prevT[2]) < 0.02f;
+        stable = same ? stable + 1 : 0;
+        prevD = dist, prevE = elev, prevT[0] = t[0], prevT[1] = t[1], prevT[2] = t[2];
+        if (phase == Settle) {
+            bool give = now - t0 > 4000;
+            if ((stable >= 3 && modeOk) || give) {
+                float wantD = 0, wantE = 0;
+                if (!give) {
+                    if (g_keepView && kept) wantD = keptD, wantE = keptE;
+                    else wantD = g_startDistance, wantE = g_startPitch;
+                }
+                if (wantD > 0 || wantE > 0) {
+                    if (wantD > 0) pendZoom = dist - wantD;
+                    if (wantE > 0) pendPitch = (elev - wantE) * kDeg;
+                    phase = Applying, t0 = now, stable = 0;
+                    Note("camera: view %.1f m, %.1f deg (the game's %.1f m, %.1f deg)", wantD, wantE, dist, elev);
+                } else {
+                    phase = Watch, refD = dist, refE = elev, haveRef = true, tracking = false, holdoff = 0;
+                }
+            }
+        } else {   // Applying: the camera integrator consumes the pending values (it clears them), then the camera settles
+            bool done = pendZoom == 0.0f && pendPitch == 0.0f;
+            if (!done) stable = 0;   // the camera has not started to move yet
+            if ((done && stable >= 6) || now - t0 > 3000) {
+                pendZoom = pendPitch = 0.0f;
+                phase = Watch, refD = dist, refE = elev, haveRef = true, tracking = false, holdoff = 0;
+                Note("camera: view now %.1f m, %.1f deg", dist, elev);
+            }
+        }
+        return;
+    }
+    // Watch: the first change the player makes from the arrival's view starts the memory; from then on it follows the camera.
+    if (holdoff > 0) {
+        --holdoff;
+        return;
+    }
+    if (!modeOk || pendZoom != 0.0f || pendPitch != 0.0f) return;
+    if (!haveRef) refD = dist, refE = elev, haveRef = true;
+    if (!tracking && (std::fabs(dist - refD) > 0.3f || std::fabs(elev - refE) > 0.8f)) tracking = true;
+    if (tracking) {
+        if (!kept || std::fabs(dist - loggedD) > 2.0f || std::fabs(elev - loggedE) > 4.0f) {
+            Note("camera: view chosen %.1f m, %.1f deg", dist, elev);
+            loggedD = dist, loggedE = elev;
+        }
+        kept = true, keptD = dist, keptE = elev;
+    }
+}
+}  // namespace view
+
 // ---- per frame: the camera's update ------------------------------------------------------------------
 using Update_t = DWORD(__fastcall*)(void* cam, void* edx);
 Update_t g_update;
@@ -200,6 +334,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     }
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
+    if (g_viewReady && full && !photo && cam == g_engineCamera(g_engineSingleton(), nullptr)) view::Step(cam);
     if (zoom > 1.0f || st.zoomOn) {
         float& f = F(cam, o_maxDist);
         float base = st.maxDist.Base(f);
@@ -317,8 +452,16 @@ void InstallCamera(const ds2::Ini& ini) {
     else if (deg >= 20.0f) g_fovMode = 2, g_fovVertical = deg > 100.0f ? 100.0f : deg;
     g_zoomStep = Setting(ini, "ZoomStep");
     if (g_zoomStep > 0.9f) g_zoomStep = 0.9f;
+    g_keepView = ini.Bool("Camera", "KeepView", true);
+    g_startDistance = Setting(ini, "StartDistance");
+    if (g_startDistance < 0.5f) g_startDistance = 0;
+    if (g_startDistance > 100.0f) g_startDistance = 100.0f;
+    g_startPitch = Setting(ini, "StartPitch");
+    if (g_startPitch < 1.0f) g_startPitch = 0;
+    if (g_startPitch > 89.0f) g_startPitch = 89.0f;
     bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo) return;
+    bool wantView = g_keepView || g_startDistance > 0 || g_startPitch > 0;
+    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView) return;
 
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -345,6 +488,29 @@ void InstallCamera(const ds2::Ini& ini) {
         for (int i = 0; z && i < 0x100 && !o_zoomStep; ++i)
             if (!std::memcmp(z + i, "\xD9\xFA\xD9\x55\xFC\xD8\x8E", 7)) o_zoomStep = *reinterpret_cast<const DWORD*>(z + i + 7);
         if (!o_zoomStep || !g_uiCamera) ds2::log().Write("SKIP camera: ZoomStep (UICamera zoom code not as expected)");
+    }
+
+    if (wantView) {
+        // UICamera::MouseDeltaZ ends "lea eax,[esi+disp32]; fld st0; fadd dword [eax]": that is the pending zoom; the pending pitch sits 0x10 before it
+        // (the camera integrator, Steam 0x45d1a1, reads them at +0x1e4 / +0x1f4; Broken World has the same layout).
+        auto z = reinterpret_cast<const BYTE*>(GetProcAddress(exe, "?MouseDeltaZ@UICamera@@QAEMH@Z"));
+        for (int i = 0; z && i < 0x180 && !o_uiZoom; ++i)
+            if (z[i] == 0x8D && z[i + 1] == 0x86 && z[i + 4] == 0 && z[i + 5] == 0 && z[i + 6] == 0xD9 && z[i + 7] == 0xC0 && z[i + 8] == 0xD8 && z[i + 9] == 0x00)
+                o_uiZoom = *reinterpret_cast<const DWORD*>(z + i + 2);
+        if (o_uiZoom > 0x20) o_uiPitch = o_uiZoom - 0x10;
+        g_worldStateSingleton = reinterpret_cast<Singleton_t>(GetProcAddress(exe, "?FUBI_GetClassSingleton@WorldState@@CAPAV1@XZ"));
+        g_engineSingleton = reinterpret_cast<Singleton_t>(GetProcAddress(exe, "?FUBI_GetClassSingleton@SiegeEngine@siege@@CAPAV12@XZ"));
+        g_engineCamera = reinterpret_cast<GetCamera_t>(GetProcAddress(exe, "?GetCamera@SiegeEngine@siege@@QBEABVSiegeCamera@2@XZ"));
+        g_currentState = reinterpret_cast<ThisRet_t>(GetProcAddress(exe, "?GetCurrentState@WorldState@@QBE?AW4eWorldState@@XZ"));
+        g_previousState = reinterpret_cast<ThisRet_t>(GetProcAddress(exe, "?GetPreviousState@WorldState@@QBE?AW4eWorldState@@XZ"));
+        g_inGameInteractive = reinterpret_cast<InGameInteractive_t>(GetProcAddress(exe, "?IsInGameInteractive@@YA_NW4eWorldState@@@Z"));
+        g_viewReady = o_uiZoom && g_uiCamera && g_worldStateSingleton && g_engineSingleton && g_engineCamera && g_currentState && g_previousState &&
+                      g_inGameInteractive;
+        if (g_viewReady)
+            ds2::log().Detail("camera: view memory on (KeepView=%d, StartDistance %.1f, StartPitch %.1f; UICamera pending zoom +%lX, pitch +%lX)", g_keepView ? 1 : 0,
+                              g_startDistance, g_startPitch, o_uiZoom, o_uiPitch);
+        else
+            ds2::log().Write("SKIP camera: KeepView / StartDistance / StartPitch (UICamera pending zoom or a world state export not as expected)");
     }
 
     // Further zoom needs the fog and far clip moved out with the camera.

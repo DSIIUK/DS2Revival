@@ -11,7 +11,22 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: pages for your heroes' inventories, no more crash with too many items, a smoother game when hovering in translated versions, and a safeguard for the Kalrathia rebellion quest.**
+**{tag} is a test build, not a release.** It is 1.5.6 plus two changes:
+- **In-world movies no longer blink or look like they play at half speed** with the flip presentation model (`[Display] FlipModel=1`, the
+  default since 1.5.0). A movie the game plays inside the world (for example the one at the end of the Valdis scene in the tutorial) draws
+  only when the video has a new frame; on the frames in between the game shows the screen again as it was. With the flip model the screen
+  then showed the picture from two frames before, so the movie alternated between new and old pictures. Those in-between frames are now
+  simply not sent: the screen keeps the last picture, as without the flip model. Measured on the Steam game: 85 of 546 movie frames
+  alternated before, none after; normal play is unchanged. Broken World's cutscenes and NVIDIA cards are not tested yet: that is what
+  this test build is for. Until now `FlipModel=0` was the workaround. Thanks to Klim for the report.
+- **The camera keeps your view after loading a save or teleporting** (new settings in `[Camera]`: `KeepView=1`, `StartDistance`,
+  `StartPitch`). The game puts the camera back at each map's start view on every load and teleport (usually as far out and as flat as it
+  goes), so you had to zoom in again every time. Now the distance and angle you last chose come back; the game still keeps them inside
+  each map's limits, and the direction the camera faces is the game's as before. Nothing changes until you zoom or tilt once.
+  `StartDistance` (metres) and `StartPitch` (degrees) give a fixed view to arrive with instead, e.g. `10` and `45`. `KeepView=0` turns
+  it off. Tested in single player in Broken World and Dungeon Siege II; not tested in multiplayer. Suggested by Klim.
+
+**1.5.6: pages for your heroes' inventories, no more crash with too many items, a smoother game when hovering in translated versions, and a safeguard for the Kalrathia rebellion quest.**
 - **Hero inventories have pages** (new setting `[Fixes] InventoryPages`, default `9`, up to `20`; `1` = the game's single pack). Arrows and
   "Page N of M" sit under the pack in the inventory (`I`) and under each hero's panel in Open All (`V`); hired companions get their own pages too, pets
   keep the game's own. It works like the Storage Vault pages of 1.5.5: only the page you are looking at holds real items, the other pages are kept in
