@@ -11,6 +11,13 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
+**1.5.8: see further before the fog.**
+- **New setting `[Camera] FogDistance`** (metres, off by default, at most `40`): the fog starts and ends that much further out at every zoom,
+  so you see more of the land around you (the game stops drawing where the fog ends). The game only loads
+  the ground near your party, so too much shows the edge of the world: on Western Greilyn Beach `10` is clean, `20` already shows a flat
+  edge against the sky in the distance. Maps whose thick fog is part of their look (the Act 2 forest) lose some of it. Try `10`.
+  Compared at full zoom-out in Dungeon Siege II; towns without fog (Kalrathia) don't change. Suggested by Bati.
+
 **1.5.7: ambient occlusion without the dark smudge, in-world movies without blinking, a camera that keeps your view, and a fix for camera dragging in a window.**
 - **Ambient occlusion no longer leaves a dark smudge around characters** (new defaults `[Graphics] SSAORadius=1.0`, `SSAOIntensity=6.0`; were
   `2.5` and `4.5`). With the larger radius every character standing near a wall or on bright ground darkened it up to 2.5 metres around them,

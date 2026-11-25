@@ -18,7 +18,10 @@
 //                the 4:3 vertical view (Hor+); a number sets the vertical FOV of the normal game camera (60 deg map
 //                FOV), other FOVs (cutscenes) are scaled alike; only the full-screen view is changed;
 //   ZoomStep=P   fraction of the distance one wheel notch zooms (camera.gas zoom_delta_percentage, 0.25).
-// MaxZoom, MinPitch, MaxPitch and ZoomStep are off unless set.
+//   FogDistance=M   the fog starts and ends M metres further out (at most 40) at every zoom; with fog on the projection's
+//                far plane is the fog's far distance, so the view reaches that far too. Too far shows the edge of the
+//                terrain the game has loaded around the party.
+// MaxZoom, MinPitch, MaxPitch, ZoomStep and FogDistance are off unless set.
 //
 // KeepView / StartDistance / StartPitch: the game puts the camera at the map's start values on every arrival (a save load and a
 // teleport: the world state goes loading_save_game / teleport -> in game): the map's main.gas [camera] distance and azimuth, or the
@@ -130,10 +133,11 @@ constexpr DWORD kRapiFov = 0xE4C;        // the renderer's stored projection FOV
 constexpr DWORD kRapiFarClip = 0x109C;   // the renderer's far clip (written by SetFarClip; part of its signature)
 float g_extra = 0;      // metres the camera is beyond the game's max distance (far clip)
 float g_fogShift = 0;   // metres the max distance was raised by (fog: undoes the mood's camera offset)
+float g_fogExtra = 0;   // [Camera] FogDistance: metres the fog is pushed out at every zoom
 
 // Only the mood update calls this (both calls include its camera-distance offset).
 DWORD __fastcall HookFogNearFar(void* rapi, void* edx, float nearDist, float farDist) {
-    return g_fogNearFar(rapi, edx, nearDist + g_fogShift, farDist + g_fogShift);
+    return g_fogNearFar(rapi, edx, nearDist + g_fogShift + g_fogExtra, farDist + g_fogShift + g_fogExtra);
 }
 
 // Far clip values we passed on and the game's value each came from. The 3D views in the interface (Steam
@@ -441,6 +445,9 @@ namespace widescreen {
 void InstallCamera(const ds2::Ini& ini) {
     g_maxZoom = Setting(ini, "MaxZoom");
     if (g_maxZoom > 4.0f) g_maxZoom = 4.0f;
+    g_fogExtra = Setting(ini, "FogDistance");
+    if (!(g_fogExtra > 0)) g_fogExtra = 0;
+    if (g_fogExtra > 40.0f) g_fogExtra = 40.0f;
     g_minPitch = Setting(ini, "MinPitch");
     if (g_minPitch > 0 && g_minPitch < 5.0f) g_minPitch = 5.0f;
     g_maxPitch = Setting(ini, "MaxPitch");
@@ -461,7 +468,7 @@ void InstallCamera(const ds2::Ini& ini) {
     if (g_startPitch > 89.0f) g_startPitch = 89.0f;
     bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
     bool wantView = g_keepView || g_startDistance > 0 || g_startPitch > 0;
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView) return;
+    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0)) return;
 
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -514,18 +521,21 @@ void InstallCamera(const ds2::Ini& ini) {
     }
 
     // Further zoom needs the fog and far clip moved out with the camera.
-    if (g_maxZoom > 1.0f || photo) {
+    if (g_maxZoom > 1.0f || photo || g_fogExtra > 0) {
         bool fog = DetourAt("55 8B EC 51 D9 45 0C 56 D8 5D 08 8B F1 DF E0 F6 C4 41 7B 60 D9 05 ?? ?? ?? ?? C7 45 FC 00 00 00 00",
                             7, reinterpret_cast<void*>(HookFogNearFar), reinterpret_cast<void**>(&g_fogNearFar),
                             "camera: Rapi::SetFogNearFar (fog follows the zoom)");
-        bool clip = DetourAt("55 8B EC 56 8B F1 8B 4D 08 D9 01 D8 9E 98 10 00 00 DF E0 F6 C4 05 0F 8B 8F 00 00 00 8B 01 89 86 9C 10 00 00",
+        bool clip = !(g_maxZoom > 1.0f || photo) || DetourAt("55 8B EC 56 8B F1 8B 4D 08 D9 01 D8 9E 98 10 00 00 DF E0 F6 C4 05 0F 8B 8F 00 00 00 8B 01 89 86 9C 10 00 00",
                              6,
                              reinterpret_cast<void*>(HookFarClip), reinterpret_cast<void**>(&g_farClip),
                              "camera: Rapi::SetFarClip (far plane follows the zoom)");
         if (!fog || !clip) {
-            ds2::log().Write("SKIP camera: MaxZoom needs both fog hooks - zoom limit left alone");
+            ds2::log().Write("SKIP camera: MaxZoom and FogDistance need the fog hooks - zoom limit and fog left alone");
             g_maxZoom = 1.0f;
+            g_fogExtra = 0;
             widescreen::photo::NoZoom();
+        } else if (g_fogExtra > 0) {
+            ds2::log().Write("camera: fog %.1f m further out", g_fogExtra);
         }
     }
     DetourAt("55 8B EC 83 EC 20 53 56 8B F1 57 8D 8E 38 01 00 00 E8 ?? ?? ?? ?? 84 C0 8D 8E 28 01 00 00 74 23", 6,
