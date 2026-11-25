@@ -56,12 +56,12 @@ float g_sharpen = 0.0f;
 IDirect3DVertexShader9* g_casVS = nullptr;
 IDirect3DPixelShader9* g_casPS = nullptr;
 
-// SSAO ([Graphics] SSAO=on|off|debug-depth|debug-ao|debug-zpack, SSAORadius, SSAOIntensity): on by default since 1.5.3 (2.5 / 4.5).
+// SSAO ([Graphics] SSAO=on|off|debug-depth|debug-ao|debug-zpack, SSAORadius, SSAOIntensity): on by default since 1.5.3; 1.0 / 6.0 since 1.5.7 (2.5 / 4.5 darkened walls and floor around characters).
 // debug-zpack writes the linear view depth as a 24-bit number into RGB (1/65536 m units, white = nothing drawn) for offline tools;
 // use it with AntiAliasing=off and Sharpen=0 (those passes would blend the packed values). The projection is logged once.
 enum class Ssao { Off, On, DebugDepth, DebugAo, DebugZPack };
 Ssao g_ssao = Ssao::Off;
-float g_ssaoRadius = 2.5f, g_ssaoIntensity = 4.5f, g_ssaoFade = 150.0f;   // the camera sits 30-50 m away
+float g_ssaoRadius = 1.0f, g_ssaoIntensity = 6.0f, g_ssaoFade = 150.0f;   // the camera sits 30-50 m away
 IDirect3DTexture9* g_depth = nullptr;          // INTZ: the device's depth buffer, readable as a texture
 IDirect3DSurface9* g_depthS = nullptr;
 IDirect3DTexture9 *g_ao = nullptr, *g_ao2 = nullptr;
@@ -687,9 +687,9 @@ bool Wanted(const ds2::Ini& ini) {
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : _stricmp(v, "debug-zpack") == 0 ? Ssao::DebugZPack : Ssao::Off;
     char f[16];
-    ini.String("Graphics", "SSAORadius", "2.5", f, sizeof(f), "Display");
+    ini.String("Graphics", "SSAORadius", "1.0", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
-    ini.String("Graphics", "SSAOIntensity", "4.5", f, sizeof(f), "Display");
+    ini.String("Graphics", "SSAOIntensity", "6.0", f, sizeof(f), "Display");
     g_ssaoIntensity = static_cast<float>(std::atof(f));
     ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));

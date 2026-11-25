@@ -147,6 +147,9 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  save files no longer grow by a byte per text at every load (FixSaveStringGrowth);
                                  gives the Storage Vault pages with no 255-item limit, single player for now
                                  (StashPages);
+                                 gives each hero's inventory pages, single player for now (InventoryPages), and moves
+                                 the items of a hero that carries more than 255 to those pages while its save loads,
+                                 instead of hanging the game (RescueOversizedHeroes);
                                  Cyrillic text works with Windows' UTF-8 setting (TextCodepage); skips the
                                  Gas Powered Games sign-up form and the minimum-spec warning;
                                  and gives back the animation memory of far-away objects: every region you
@@ -245,8 +248,8 @@ Firewall: the first time you host, Windows asks whether Dungeon Siege II may use
 "Allow access" so other players can connect to games you host. Port forwarding is optional: with UDP 2302 forwarded to the hosting PC
 players connect directly instead of through the relay (Relay=off in DS2Revival.ini [Network] to force that).
 
-Credits: Bati found the slowdown of Polish and other translated games over a long session and helped to pin it down. Finoderi tested DS2 Revival
-and sent detailed reports. Third-party parts (Ultimate ASI Loader by ThirteenAG, SMAA, the Ringbearer and Village fonts) are listed in THIRD-PARTY-NOTICES.txt.
+Credits: Bati found the slowdown of Polish and other translated games over a long session and when the cursor is on a hero, and helped to pin it down. Finoderi tested DS2 Revival
+and sent detailed reports. NukeXIII sent the saves of heroes with too many items. Third-party parts (Ultimate ASI Loader by ThirteenAG, SMAA, the Ringbearer and Village fonts) are listed in THIRD-PARTY-NOTICES.txt.
 Thanks also to SiegeTheDay and the Dungeon Siege community whose mods and posts showed how problems were fixed.
 
 Settings: the first time the game starts, the plugins create DS2Revival.ini next to DungeonSiege2.exe, the one settings file of all plugins,

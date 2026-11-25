@@ -172,7 +172,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 8;   // 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 9;   // 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -186,6 +186,8 @@ constexpr ChangedDefault kChangedDefaults[] = {
     {"Graphics", "SSAO", "off", "on", 7, "v1.5.3"},                                      // ambient occlusion on by default (works after a teleport since 1.5.3)
     {"Graphics", "SSAORadius", "1.5", "2.5", 7, "v1.5.3"},                               // the old 1.5 / 3.0 was hardly visible (about 3 levels of 255)
     {"Graphics", "SSAOIntensity", "3.0", "4.5", 7, "v1.5.3"},
+    {"Graphics", "SSAORadius", "2.5", "1.0", 9, "v1.5.7"},                               // 2.5 darkened walls and floor around characters (a dark smudge)
+    {"Graphics", "SSAOIntensity", "4.5", "6.0", 9, "v1.5.7"},                            // stronger in the smaller radius: corners stay as visible
 };
 
 // ---- editing --------------------------------------------------------------------------------------------------------

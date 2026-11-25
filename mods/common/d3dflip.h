@@ -700,6 +700,12 @@ inline void NotifyHarness(IDirect3D9* d3d) {
     auto fn = m ? reinterpret_cast<void(__cdecl*)(IDirect3D9*)>(GetProcAddress(m, "DS2DevHookD3D")) : nullptr;
     if (fn) fn(d3d);
 }
+// ... the real device behind the wrapper (the harness samples the back buffer through it: its own reads are not drawing the game did).
+inline void NotifyHarnessReal(IDirect3DDevice9* real) {
+    HMODULE m = GetModuleHandleA("ds2dev.asi");
+    auto fn = m ? reinterpret_cast<void(__cdecl*)(IDirect3DDevice9*)>(GetProcAddress(m, "DS2DevSetRealDevice")) : nullptr;
+    if (fn) fn(real);
+}
 // ... and of the device wrapper (the harness hooks the table the game calls through).
 inline void NotifyHarnessDevice(IDirect3DDevice9* dev) {
     HMODULE m = GetModuleHandleA("ds2dev.asi");
@@ -785,6 +791,7 @@ inline bool CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND fo
     auto* proxy = new ProxyDevice(dev);   // (the wrapper holds the reference CreateDeviceEx returned)
     g_dev = proxy;
     *out = proxy;
+    impl::NotifyHarnessReal(dev);
     impl::NotifyHarnessDevice(proxy);
     impl::InstallDeviceHooks(proxy);
     IDirect3DSurface9* bb = nullptr;   // (the back buffer's surface class: reads are emulated, GDI use is logged)
@@ -857,9 +864,9 @@ inline void Frame(IDirect3DDevice9* dev) {
     unsigned freeMb;
     ProcessState(&threads, &freeMb);
     ds2::log().Detail("flip: last %d frames: %d texture sends in %d flush points, flush %.3f ms per frame (%.1f us per send), %d textures made, longest dirty list %d; "
-                      "%d threads, %u MB free address space; Present: %ld VBlank waits, %ld blocking fallbacks, %ld skipped; locks: %d overlapped, %d flushes met a locked shadow, %d unlocks sent",
+                      "%d threads, %u MB free address space; Present: %ld VBlank waits, %ld blocking fallbacks, %ld skipped, %ld without drawing (not sent); locks: %d overlapped, %d flushes met a locked shadow, %d unlocks sent",
                       every, s.sent - s.lastSent, s.drawsFlushed - s.lastFlushes, ms / every, s.sent > s.lastSent ? ms * 1000.0 / (s.sent - s.lastSent) : 0.0,
-                      s.textures, s.maxDirty, threads, freeMb, ProxyDevice::g_presentWaits, ProxyDevice::g_presentFallbacks, ProxyDevice::g_presentSkips, s.overlapLocks, s.metLocked, s.writeUnlocks);
+                      s.textures, s.maxDirty, threads, freeMb, ProxyDevice::g_presentWaits, ProxyDevice::g_presentFallbacks, ProxyDevice::g_presentSkips, ProxyDevice::g_presentIdle, s.overlapLocks, s.metLocked, s.writeUnlocks);
     s.lastSent = s.sent, s.lastFlushes = s.drawsFlushed, s.lastTicks = s.flushTicks;
 }
 

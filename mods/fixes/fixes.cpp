@@ -1,13 +1,14 @@
 // DS2Fixes.asi - small fixes for Dungeon Siege II (Steam v2.3) and Broken World on modern Windows.
 // Delete the .asi to turn them off; [Fixes] in DS2Fixes.ini (optional) turns single fixes off.
 #include "../common/plugin.h"
+#include "../common/exclusive_cursor.h"
 #include <unordered_map>
 #include <intrin.h>
 
 UINT GameTextCodepage();   // text.cpp: the code page the game converts its narrow text with
 #include <cwchar>
 
-void InstallSteadyDeviceCursor(bool (*mouseLookActive)());   // firstframe.cpp
+void InstallSteadyDeviceCursor(bool (*mouseLookActive)(), void (*setExclusive)(bool));   // firstframe.cpp
 
 namespace {
 
@@ -96,6 +97,19 @@ ATOM WINAPI HookRegisterClassExA(const WNDCLASSEXA* wc) {
 // real; reads that still show the old position then are answered with the centre. Mouse-look ends on any
 // other SetCursorPos (the game's restore of the cursor), ShowCursor(TRUE), or 250 ms without a recentre; the
 // real cursor is then put where the game believes it is.
+//
+// Two limits (owner report, 2026-11-14: "middle mouse to look around is bad in windowed and fullscreen"):
+//  - The game takes the button release from WM_MBUTTONUP only: its imports have no SetCapture, ClipCursor or button polling
+//    (GetAsyncKeyState is imported but has no reference; the window procedure's 0x207 / 0x208 cases feed the drag). The game's own
+//    recentre keeps the pointer in the window; with the free-moving pointer of the fix, in a window smaller than the screen
+//    the pointer can leave the window during the drag (the monitor's edge is far away), and a release outside is delivered to
+//    another window, never to the game: the drag goes on (the camera follows the pointer as if the button were held) and the
+//    game's restore of the pointer never runs. So the window holds the mouse capture for the length of the drag (SetCapture
+//    at its start, ReleaseCapture where it ends): Windows then sends the release to the window wherever the pointer is.
+//    [Mechanism from the code and Windows' documented capture rules; not yet seen with a real pointer.]
+//  - In exclusive fullscreen (the game's present parameters say Windowed = FALSE) the pointer is not hidden during the
+//    drag, so the fix's free pointer and its warps back to the centre showed. There the game's own recentre runs as it
+//    always did (no steady drag). [Hypothesis: the exclusive modes are vsync-bound, so the double count the fix is for does not arise.]
 constexpr char kRecentrePattern[] =
     "8B 45 F0 8B 80 AC 00 00 00 8B 4D F0 03 81 24 01 00 00 50 FF 15 ?? ?? ?? ?? 8A 45 FF C9 C2 04 00";
 constexpr DWORD kRecentreCallOffset = 19;   // FF 15 [SetCursorPos]
@@ -114,6 +128,9 @@ DWORD g_lastRecentre;
 bool g_warping;               // the real cursor was warped from g_warpFrom to g_warpTo; reads may lag behind
 POINT g_warpFrom, g_warpTo;
 DWORD g_warpAt;
+bool g_exclusive;             // the game runs in exclusive fullscreen: its own recentre, no steady drag
+HWND g_captureWnd;            // the window holding the mouse capture for the drag (ours), else null
+int g_captureLogs;
 
 BOOL WINAPI RecentreThunk(int x, int y) {
     g_inRecentre = true;
@@ -123,7 +140,40 @@ BOOL WINAPI RecentreThunk(int x, int y) {
 }
 void* g_recentreTarget = reinterpret_cast<void*>(&RecentreThunk);   // "call [g_recentreTarget]"
 
+bool AnyMouseButtonDown() {
+    for (int vk : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2})
+        if (GetAsyncKeyState(vk) & 0x8000) return true;
+    return false;
+}
+
+// The drag's window takes the mouse capture, so that the button release is delivered to it wherever the pointer is. Called on the
+// game's window thread from the recentre call, with the button down: SetCapture needs a button held (or the pointer over the window).
+void BeginDragCapture() {
+    if (g_captureWnd || !AnyMouseButtonDown()) return;   // no real button (a test harness' virtual drag): nothing to catch
+    HWND w = GetActiveWindow();   // the active window of THIS thread: the capture is only valid from the window's own thread
+    if (!w || GetCapture() == w || GetWindowThreadProcessId(w, nullptr) != GetCurrentThreadId()) return;
+    SetCapture(w);
+    bool ok = GetCapture() == w;
+    if (ok) g_captureWnd = w;
+    if (g_captureLogs < 3) {
+        ++g_captureLogs;
+        ds2::log().Write("input: steady camera drag: mouse capture %s (window %p)", ok ? "taken" : "refused", static_cast<void*>(w));
+    }
+}
+
+void EndDragCapture() {
+    HWND w = g_captureWnd;
+    g_captureWnd = nullptr;
+    if (!w) return;
+    if (GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId()) {
+        if (GetCapture() == w) ReleaseCapture();
+    } else {
+        PostMessageA(w, WM_CANCELMODE, 0, 0);   // another thread: the window's default handling releases the capture
+    }
+}
+
 void EndMouseLook(const POINT* real) {
+    EndDragCapture();
     if (!g_mouseLook) return;
     g_mouseLook = false;
     g_warping = false;
@@ -142,16 +192,19 @@ bool NearMonitorEdge(POINT p) {
 }
 
 BOOL WINAPI SteadySetCursorPos(int x, int y) {
-    if (!g_inRecentre) {   // the game placing the cursor itself (e.g. back where the drag started)
+    if (!g_inRecentre || g_exclusive) {   // the game placing the cursor itself (e.g. back where the drag started), or exclusive fullscreen
         g_mouseLook = false;
         g_warping = false;
         g_off = {0, 0};
+        EndDragCapture();
         return g_SetCursorPos(x, y);
     }
     POINT real;
     if (!g_GetCursorPos(&real)) return g_SetCursorPos(x, y);
     g_lastRecentre = GetTickCount();
+    bool starting = !g_mouseLook;
     g_mouseLook = true;
+    if (starting) BeginDragCapture();
     if (g_warping && g_lastRecentre - g_warpAt < 100) {   // the last warp is not visible yet: keep waiting for it
         g_warpTo = {x, y};
         return TRUE;
@@ -197,7 +250,17 @@ int WINAPI SteadyShowCursor(BOOL show) {
 
 bool MouseLookActive() { return g_mouseLook; }
 
-void InstallSteadyMouseLook() {
+// Called by the d3d hub callbacks (firstframe.cpp) at every device creation / reset: does the game see exclusive fullscreen?
+void SetGameExclusive(bool exclusive) {
+    static bool first = true;
+    if (!first && exclusive == g_exclusive) return;
+    first = false;
+    g_exclusive = exclusive;
+    ds2::log().Write("input: steady camera drag: %s", exclusive ? "off, the game runs in exclusive fullscreen (its own camera drag)" : "on, the game runs windowed");
+    if (exclusive) EndMouseLook(nullptr);
+}
+
+void InstallSteadyMouseLook(const ds2::Ini& ini) {
     DWORD at = ds2::FindUnique(kRecentrePattern);
     if (!at) {
         ds2::log().Write("SKIP input: steady camera drag (recentre call not found)");
@@ -219,7 +282,10 @@ void InstallSteadyMouseLook() {
     g_recentreSlot = slot;
     DWORD target = reinterpret_cast<DWORD>(&g_recentreTarget);
     ds2::PatchBytes(operand, &slot, &target, 4, "input: camera drag without a cursor warp every frame");
-    InstallSteadyDeviceCursor(MouseLookActive);
+    char mode[32];
+    ini.String("Display", "Mode", "borderless", mode, sizeof(mode));
+    g_exclusive = ds2::excursor::ExclusiveMode(mode, GetCommandLineA());   // until the first device says what the game really got
+    InstallSteadyDeviceCursor(MouseLookActive, SetGameExclusive);
 }
 
 // --- Gas Powered Games sign-up screen --------------------------------------------------------
@@ -1450,7 +1516,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         g_RegisterClassExA = static_cast<RegisterClassExA_t>(ds2::HookImport(
             "USER32.dll", "RegisterClassExA", reinterpret_cast<void*>(HookRegisterClassExA), "RegisterClassExA (cursor update filter)"));
     }
-    if (ini.Bool("Fixes", "SteadyCameraDrag", true)) InstallSteadyMouseLook();
+    if (ini.Bool("Fixes", "SteadyCameraDrag", true)) InstallSteadyMouseLook(ini);
     if (ini.Bool("Fixes", "SafeVertexUpload", true)) InstallSafeVertexUpload();
     if (ini.Bool("Fixes", "ConfigReadCache", true)) InstallConfigCache();
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true))

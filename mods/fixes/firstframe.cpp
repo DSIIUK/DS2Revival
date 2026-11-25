@@ -81,24 +81,29 @@ bool SkipPresent(IDirect3DDevice9*) {
 // move cancelled the mouse movement of the frame before (slow turns did nothing, owner's Mode=fullscreen). Those calls are dropped then.
 using SetCursorPosition_t = void(STDMETHODCALLTYPE*)(IDirect3DDevice9*, int, int, DWORD);
 bool (*g_mouseLookActive)();
+void (*g_setExclusive)(bool);   // fixes.cpp: the game's view of the display mode (exclusive fullscreen = no steady drag)
 void STDMETHODCALLTYPE HookSetCursorPosition(IDirect3DDevice9* dev, int x, int y, DWORD flags);
 ds2::VtableHook g_setCursorPositionHook(11, reinterpret_cast<void*>(HookSetCursorPosition));
 void STDMETHODCALLTYPE HookSetCursorPosition(IDirect3DDevice9* dev, int x, int y, DWORD flags) {
     if (g_mouseLookActive()) return;
     g_setCursorPositionHook.Original<SetCursorPosition_t>(dev)(dev, x, y, flags);
 }
-void OnCursorDevice(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) { g_setCursorPositionHook.Install(dev); }
+void OnCursorDevice(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* game, bool) {
+    g_setCursorPositionHook.Install(dev);
+    if (game && g_setExclusive) g_setExclusive(!game->Windowed);
+}
 void OnCursorFrame(IDirect3DDevice9* dev) { g_setCursorPositionHook.Install(dev); }   // AMD drivers rewrite a new device's table
 
 }  // namespace
 
-void InstallSteadyDeviceCursor(bool (*mouseLookActive)()) {
+void InstallSteadyDeviceCursor(bool (*mouseLookActive)(), void (*setExclusive)(bool)) {
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Fixes");
     if (!hub) {
         ds2::log().Write("SKIP input: steady camera drag device cursor: no usable d3d hub");
         return;
     }
     g_mouseLookActive = mouseLookActive;
+    g_setExclusive = setExclusive;
     ds2::d3dhub::Callbacks cb;
     cb.name = "DS2Fixes steady camera drag";
     cb.priority = 50;

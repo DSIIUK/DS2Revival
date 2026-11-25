@@ -1475,3 +1475,17 @@
 ; quest cannot be finished (a reload clears it; not reproduced in the unmodified game). 1 = while "Clear the Morden" is active and the count is 23 or more,
 ; the host re-sends the game's own switch for a Morden that stays neutral next to your party for 20 seconds, and a count that is already past 29 (old saves)
 ; finishes the task the way the last kill does. Nothing changes in a game that works.
+
+; After a save is loaded or you teleport the game puts the camera back at the map's start view (as far out and as flat as the map allows).
+; 1 = keep the distance and the angle you last chose: once you zoom or tilt the camera, the next load or teleport sets it back to that
+; (within the new map's own limits; the position and the turn of the camera stay the game's, cutscenes are not touched). Until you change
+; the view yourself the game's own start view is used. 0 = the game's behaviour.
+
+; The camera distance in metres (usually 3 to 18) that a load or a teleport starts with when there is no view of yours to keep, e.g. 12.
+; Empty = the game's (the maximum). The maps' limits apply.
+
+; The camera angle in degrees above the ground (usually 32 to 85; 90 is straight down) of the same start view, e.g. 45. Empty = the game's.
+
+; Rotating the camera with the middle mouse button recentres the cursor every frame; 1 = keep that stable at any frame rate,
+; and keep the button release from getting lost when the pointer leaves the window during the drag. Not used in the game's own
+; exclusive fullscreen (Mode=off / Mode=fullscreen), which keeps the game's own camera drag.

@@ -11,7 +11,31 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag}: pages for your heroes' inventories, no more crash with too many items, a smoother game when hovering in translated versions, and a safeguard for the Kalrathia rebellion quest.**
+**1.5.7: ambient occlusion without the dark smudge, in-world movies without blinking, a camera that keeps your view, and a fix for camera dragging in a window.**
+- **Ambient occlusion no longer leaves a dark smudge around characters** (new defaults `[Graphics] SSAORadius=1.0`, `SSAOIntensity=6.0`; were
+  `2.5` and `4.5`). With the larger radius every character standing near a wall or on bright ground darkened it up to 2.5 metres around them,
+  which showed as a dark arch or smudge. The smaller radius keeps the shading in corners, under ledges and where things touch the ground, and the
+  higher strength keeps it as visible there. If your settings file still has `2.5` / `4.5` it changes to the new values once at the first start;
+  values you set yourself stay. Compared in Kalrathia and Eirulan, Dungeon Siege II, with the same camera.
+- **In-world movies no longer blink or look like they play at half speed** with the flip presentation model (`[Display] FlipModel=1`, the
+  default since 1.5.0). A movie the game plays inside the world (for example the one at the end of the Valdis scene in the tutorial) draws
+  only when the video has a new frame; on the frames in between the game shows the screen again as it was. With the flip model the screen
+  then showed the picture from two frames before, so the movie alternated between new and old pictures. Those in-between frames are now
+  simply not sent: the screen keeps the last picture, as without the flip model. Measured on the Steam game: 85 of 546 movie frames
+  alternated before, none after; normal play is unchanged. Not tested on NVIDIA cards; if a movie looks wrong there, `FlipModel=0` is the
+  old behaviour. Thanks to Klim for the report.
+- **The camera keeps your view after loading a save or teleporting** (new settings in `[Camera]`: `KeepView=1`, `StartDistance`,
+  `StartPitch`). The game puts the camera back at each map's start view on every load and teleport (usually as far out and as flat as it
+  goes), so you had to zoom in again every time. Now the distance and angle you last chose come back; the game still keeps them inside
+  each map's limits, and the direction the camera faces is the game's as before. Nothing changes until you zoom or tilt once.
+  `StartDistance` (metres) and `StartPitch` (degrees) give a fixed view to arrive with instead, e.g. `10` and `45`. `KeepView=0` turns
+  it off. Tested in single player in Broken World and Dungeon Siege II; not tested in multiplayer. Suggested by Klim.
+- **Rotating the camera with the middle mouse button in a window** (`[Display] SteadyCameraDrag=1`): when the game ran in a window smaller
+  than the screen and you let go of the button outside the window, the game missed the release, so the camera kept turning and the
+  pointer showed outside. The window now keeps the mouse for the length of the drag. The game's own exclusive fullscreen keeps its own drag.
+  Tested with simulated drags in a window and in borderless mode, in Dungeon Siege II and Broken World.
+
+**1.5.6: pages for your heroes' inventories, no more crash with too many items, a smoother game when hovering in translated versions, and a safeguard for the Kalrathia rebellion quest.**
 - **Hero inventories have pages** (new setting `[Fixes] InventoryPages`, default `9`, up to `20`; `1` = the game's single pack). Arrows and
   "Page N of M" sit under the pack in the inventory (`I`) and under each hero's panel in Open All (`V`); hired companions get their own pages too, pets
   keep the game's own. It works like the Storage Vault pages of 1.5.5: only the page you are looking at holds real items, the other pages are kept in
@@ -38,8 +62,8 @@ Windows 11 with Smart App Control on may refuse the new plugin files at first: s
   count is 23 or more, a Morden that stays neutral next to your party for 20 seconds gets the game's own switch sent again, and a count that is already
   past 29 (old saves) finishes the task the way the last kill does. Nothing changes in a game that works. The original bug was not reproduced in our
   tests (the safeguard was tested with forced neutral Morden in single player); not tested in multiplayer.
-- **Known:** with ambient occlusion on (the default since 1.5.3), some players see a dark smudge on bright ground around characters. A fix is being
-  worked on; until then `[Graphics] SSAO=off`, or `SSAORadius=1.5` and `SSAOIntensity=3.0` for the subtler look of 1.5.2, removes or softens it.
+- **Known (fixed in 1.5.7):** with ambient occlusion on (the default since 1.5.3), some players saw a dark smudge on bright ground around
+  characters; 1.5.7 changes the SSAO defaults to remove it.
 
 **1.5.5: a bigger Storage Vault, save files that no longer grow, a crash fix for saving, and full-size inventories for 4 to 6 heroes.**
 - **The Storage Vault has pages** (new setting `[Fixes] StashPages`, default `9`, up to `20`; `1` = the game's single page). Arrows and
