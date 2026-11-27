@@ -82,6 +82,7 @@ float g_sx = 1, g_sy = 1; // the exact horizontal and vertical ratios (composite
 bool g_whole = true;      // the scale is a whole number: nearest-neighbour blocks
 bool g_active = false;    // the UI shell currently has the divided size
 bool g_pending = false;   // the world's UI size was seen: divide it on the first world frame (ApplyScale)
+int g_shrinkDelay = 0;    // test only (DS2_HUDSCALE_DELAY): world frames to wait before the shrink
 int g_layerW = 0, g_layerH = 0;   // the interface's layout size (the layer's size)
 int g_fullW = 0, g_fullH = 0;     // the size the shell had before (the world's size)
 int g_dstW = 0, g_dstH = 0;       // what the layer is composited into (the world's size; whole scales: layer x N)
@@ -178,6 +179,8 @@ void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     if (world) {
         Layout(w, h, n);
         g_pending = true;
+        char d[16] = {};   // test only: DS2_HUDSCALE_DELAY=N world frames before the shrink (forces interfaces created on the first frames to see the full size)
+        g_shrinkDelay = GetEnvironmentVariableA("DS2_HUDSCALE_DELAY", d, sizeof(d)) ? std::atoi(d) : 0;
     } else if (g_active || g_pending) {
         ds2::log().Detail("hud: interface at %dx%d (not scaled)", w, h);
     }
@@ -221,16 +224,60 @@ void RelayoutPowerBar(const char* why) {
     g_inPowerBar = false;
 }
 
+// ---- the region name ("The Town of ...") -----------------------------------------------------------------------------------------------
+// The message naming the region the party enters (ui:interfaces:backend:world_location_message, the same gas in Dungeon Siege II and Broken
+// World) is placed by its own script, once, when the interface is created: the 800x600 text box (rect 0,0,800,600, fixed_location) is shifted
+// to left = (W - 800) / 2, top = H * 0.33 - 300 from UIShell::GetScreenWidth / GetScreenHeight. Entering the world creates it while the
+// shell still has the full size, and the shrink at the first world frame (ApplyScale) does not move it (no anchors): at 3440x1440 with
+// HudScale 2 the town's name showed centred on the right edge of the screen, two thirds down (owner's report 2026-11-27). The next region's
+// message is created on the shrunk shell and is placed right. So right after the shrink, a text box that sits where the full-size layout
+// puts it is moved where the script would have put it on the shrunk shell. Found by the exported, decorated names (both exes export them).
+using FindWindow_t = void*(__fastcall*)(void* shell, void* edx, const char* windowName, const char* interfaceName);
+using WinInt_t = int(__fastcall*)(void* window, void* edx);
+using WinSetPos_t = void(__fastcall*)(void* window, void* edx, int x, int y);
+FindWindow_t g_findWindow = nullptr;
+WinInt_t g_winX = nullptr, g_winY = nullptr;
+WinSetPos_t g_winSetPos = nullptr;
+int g_locationFixed = 0;   // how often the region name was moved (logged the first times)
+
+// Where world_location_message's script puts the text box on a w x h shell (its arithmetic: Skrit floats, truncated to int).
+void LocationMessagePos(int w, int h, int* x, int* y) {
+    *x = static_cast<int>((static_cast<float>(w) - 800.0f) / 2.0f);
+    *y = static_cast<int>(static_cast<float>(h) * 0.33f - 300.0f);
+}
+
+void FixLocationMessage() {
+    if (!g_findWindow || !g_winX || !g_winY || !g_winSetPos || !g_shell || g_fullW <= 0 || g_fullH <= 0) return;
+    __try {
+        void* win = g_findWindow(g_shell, nullptr, "textbox_default", "world_location_message");
+        if (!win) return;
+        int fx, fy, nx, ny;
+        LocationMessagePos(g_fullW, g_fullH, &fx, &fy);
+        LocationMessagePos(g_layerW, g_layerH, &nx, &ny);
+        const int x = g_winX(win, nullptr), y = g_winY(win, nullptr);
+        if (std::abs(x - fx) > 1 || std::abs(y - fy) > 1) return;   // not at the full-size place (not created yet, or already right)
+        g_winSetPos(win, nullptr, nx, ny);
+        if (++g_locationFixed <= 3)
+            ds2::log().Write("hud: region name moved from %d,%d (laid out for %dx%d) to %d,%d (%dx%d) (#%d)", x, y, g_fullW, g_fullH, nx, ny, g_layerW, g_layerH,
+                             g_locationFixed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ds2::log().Write("hud: moving the region name raised an exception, not used again");
+        g_findWindow = nullptr;
+    }
+}
+
 // First frame of the world interface pass (WorldFinished), before the item labels' projection is used by anything else: the
 // interface gets the divided size.
 void ApplyScale() {
     if (!g_pending || !g_shell) return;
+    if (g_shrinkDelay > 0) { --g_shrinkDelay; return; }
     g_pending = false;
     g_active = true;
     ds2::log().Detail("hud: interface laid out for %dx%d, drawn x%.3f (%s)", g_layerW, g_layerH, g_scale,
                      g_filter == Filter::Smooth ? "bilinear" : g_whole || g_filter == Filter::Point ? "nearest" : "sharp bilinear");
     g_resize(g_shell, nullptr, g_layerW, g_layerH);
     RelayoutPowerBar("first world frame");
+    FixLocationMessage();
 }
 
 // ---- WideMenus (SPIKE, [Display] WideMenus=1; docs/architecture/widemenus.md) ------------------------------------
@@ -1187,6 +1234,15 @@ bool Install() {
         } else {
             ds2::log().Write("SKIP hud: power bar layout not found, the orbs may keep a stale position after the shrink");
         }
+    }
+    if (!GetEnvironmentVariableA("DS2_NOREGIONFIX", nullptr, 0)) {   // the region name's place after the shrink (FixLocationMessage); the variable = test only, the unfixed game
+        const HMODULE exe = GetModuleHandleA(nullptr);
+        g_findWindow = reinterpret_cast<FindWindow_t>(GetProcAddress(exe, "?FindUIWindow@UIShell@@QAEPAVUIWindow@@PBD0@Z"));
+        g_winX = reinterpret_cast<WinInt_t>(GetProcAddress(exe, "?GetPositionX@UIWindow@@QBEHXZ"));
+        g_winY = reinterpret_cast<WinInt_t>(GetProcAddress(exe, "?GetPositionY@UIWindow@@QBEHXZ"));
+        g_winSetPos = reinterpret_cast<WinSetPos_t>(GetProcAddress(exe, "?SetPosition@UIWindow@@QAEXHH@Z"));
+        if (!g_findWindow || !g_winX || !g_winY || !g_winSetPos)
+            ds2::log().Write("SKIP hud: region name place - the game's UI functions are not exported, the name may show off-centre after a load");
     }
     if (g_traceRect) InstallRectTrace();
     if (g_renderSetting) widescreen::hudloc::Install();

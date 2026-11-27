@@ -11,6 +11,19 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
+**1.5.9: music and clean sound in Broken World, and the region name in the middle of the screen again.**
+- **Broken World: music, and no crackling, when its folder has no `system\mss`** (part of `[BrokenWorld] SystemDllSearch=1`). Broken World
+  loads two add-ons of its sound system from its own `system\mss` folder: the decoder for its music and the mixer for sounds placed in the
+  world. Our install page said that folder was not needed, and Revival already let Broken World take its other sound and video files from
+  the main game's `system` folder, so a Broken World folder copied the way the page described played no music, and the teleporters and other
+  sounds in the world crackled. Now the main game's `system\mss` (the same files) is used when Broken World has none; a Broken World folder
+  that has its own is not changed. If you copied `system\mss` into your Broken World folder by hand, you can keep it. Thanks to Finoderi
+  for the report and the tests that found it.
+- **The region name ("The Town of ...") is in the middle of the screen again after a load** with HudScale above 1 (the default on 1080p and
+  larger screens). When the game named the region while a save was still loading, the name could appear on the right edge of the screen,
+  two thirds down (seen at 3440x1440 with HudScale 2); the next region's name was always right. Now it is moved to its place when the
+  interface is scaled. Tested in Dungeon Siege II; not tested in Broken World.
+
 **1.5.8: see further before the fog.**
 - **New setting `[Camera] FogDistance`** (metres, off by default, at most `40`): the fog starts and ends that much further out at every zoom,
   so you see more of the land around you (the game stops drawing where the fog ends). The game only loads
