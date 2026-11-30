@@ -52,6 +52,13 @@ namespace widescreen {
 bool WideMenusOn();   // display.cpp: [Display] WideMenus (spike)
 }
 
+namespace widescreen::viewdist {   // viewdist.cpp: [Camera] ViewDistance, a passive frustum around the party
+void Configure(const ds2::Ini& ini);
+bool Wanted();
+void Resolve();
+void OnFrame();
+}  // namespace widescreen::viewdist
+
 namespace widescreen::photo {   // photo.cpp: wider limits and its own field of view while photo mode is on
 bool Wanted();
 void NoZoom();
@@ -338,6 +345,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     }
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
+    if (full) widescreen::viewdist::OnFrame();
     if (g_viewReady && full && !photo && cam == g_engineCamera(g_engineSingleton(), nullptr)) view::Step(cam);
     if (zoom > 1.0f || st.zoomOn) {
         float& f = F(cam, o_maxDist);
@@ -466,9 +474,12 @@ void InstallCamera(const ds2::Ini& ini) {
     g_startPitch = Setting(ini, "StartPitch");
     if (g_startPitch < 1.0f) g_startPitch = 0;
     if (g_startPitch > 89.0f) g_startPitch = 89.0f;
+    widescreen::viewdist::Configure(ini);
     bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
     bool wantView = g_keepView || g_startDistance > 0 || g_startPitch > 0;
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0)) return;
+    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0) &&
+        !widescreen::viewdist::Wanted())
+        return;
 
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -538,6 +549,7 @@ void InstallCamera(const ds2::Ini& ini) {
             ds2::log().Write("camera: fog %.1f m further out", g_fogExtra);
         }
     }
+    widescreen::viewdist::Resolve();
     DetourAt("55 8B EC 83 EC 20 53 56 8B F1 57 8D 8E 38 01 00 00 E8 ?? ?? ?? ?? 84 C0 8D 8E 28 01 00 00 74 23", 6,
              reinterpret_cast<void*>(HookUpdate), reinterpret_cast<void**>(&g_update), "camera: SiegeCamera update");
 }

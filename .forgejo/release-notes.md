@@ -11,6 +11,19 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
+**{tag} is a test build, not a release.** It is 1.5.9 plus one new setting, which does nothing until you turn it on:
+- **See the world further out without things popping in: `[Camera] ViewDistance`** (metres, `50` to `90`, e.g. `75`; empty = off, as
+  before). The game only loads the ground and the objects about 45 m around your party, and its fog hides where that ends. With
+  `FogDistance` (1.5.8) you can see past that line, so trees, rocks and monsters appear in front of you as you walk. ViewDistance makes
+  the game load the land and the objects further out, so they are already there when they come into view. What is loaded beyond the
+  game's own 45 m is only shown: nothing there acts until you come as close as the game would let it, and from then on it behaves as
+  before. Tested: a monster first loaded 65 m away noticed the party and attacked at the same distance as without the setting (16.6 m
+  against 16.0 m). Use it together with `FogDistance`, for example `ViewDistance=75` and `FogDistance=25`. Cost measured on one PC: no
+  measurable change in frame rate, about 40 MB more memory at 75 in the busiest town, loading and teleports not slower. Dungeon Siege II
+  single player only: it switches itself off in multiplayer and in Broken World. Also tested: saving, loading and teleporting, an
+  elevator ride in the Act 1 town. This test build is for finding out whether anything in the world behaves differently with it on: if
+  you see something, say where. Suggested by Bati.
+
 **1.5.9: music and clean sound in Broken World, and the region name in the middle of the screen again.**
 - **Broken World: music, and no crackling, when its folder has no `system\mss`** (part of `[BrokenWorld] SystemDllSearch=1`). Broken World
   loads two add-ons of its sound system from its own `system\mss` folder: the decoder for its music and the mixer for sounds placed in the

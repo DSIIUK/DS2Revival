@@ -1489,3 +1489,20 @@
 ; Rotating the camera with the middle mouse button recentres the cursor every frame; 1 = keep that stable at any frame rate,
 ; and keep the button release from getting lost when the pointer leaves the window during the drag. Not used in the game's own
 ; exclusive fullscreen (Mode=off / Mode=fullscreen), which keeps the game's own camera drag.
+
+; SSAO radius in metres and strength. A small radius keeps the shading in corners and where things touch the ground; a large one
+; also darkens walls and floor around characters standing near them (1.5.3 to 1.5.6: 2.5 and 4.5, a dark smudge; 1.5.2 and older:
+; 1.5 and 3.0, hardly visible).
+
+; Push the fog (and how far you can see) this many metres further out, at most 40, e.g. 10. The game only loads the
+; ground near the party, so too far shows the edge of the world. Empty = the game's fog.
+
+; Load the world further out than the game does: the ground and the objects up to this many metres from the party (the game loads 45).
+; Nothing beyond the game's own 45 m starts to act (monsters, traps and lifts stay as the game has them), the land and the objects are just there
+; when you see them: use it with FogDistance. 50 to 90, e.g. 75; more uses more memory and time when a region loads. Single player only (it
+; switches itself off in a multiplayer game). Empty = the game's 45 m.
+
+; Load the world further out than the game does: the ground and the objects up to this many metres from the party (the game loads 45).
+; What is loaded beyond the game's own 45 m is only shown: it does not start to act until you come as close as the game would let it act.
+; Use it with FogDistance. 50 to 90, e.g. 75; more uses more memory and time when a region loads. Dungeon Siege II, single player only (it
+; switches itself off in a multiplayer game and in Broken World). Empty = the game's 45 m.
