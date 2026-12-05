@@ -170,6 +170,8 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  function from your Steam DungeonSiege2.exe (v2.3; nothing is shipped), about
                                  1.5 times faster than FastCpuid alone, which stays as the fallback
   scripts\\DS2ModLoader.asi       mods without touching the game's files (see "Mods" below)
+  scripts\\DS2RevivalUI.asi      the "Revival" tab in the game's Options menu: every switch, choice and number
+                                 of DS2Revival.ini, with its explanation (some apply at once, most at the next start)
 
 Mods: make a "Mods" folder next to DungeonSiege2.exe and give every mod its own folder in it:
   Mods\\<mod name>\\*.ds2res, *.ds2map    archives (tanks), loaded on top of the game's own

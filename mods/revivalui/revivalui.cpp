@@ -1,0 +1,1332 @@
+// DS2RevivalUI.asi - SPIKE (docs/handoff/ingame-settings-spike.md): a "Revival" page in the game's own Options menu.
+//
+// Nothing is shipped as a game file and no game data is copied. While the stock "options" interface is up the plugin
+//   1. clones the stock "Game" tab into a fifth tab, "Revival" (UIShell::CreateUIWindow from the tab's own gas address); the clone
+//      belongs to the same radio group, so the stock tabs switch it off and it switches them off;
+//   2. builds the page in a blank interface "options_revival" from clones of the stock Video page's own widgets (label text, value
+//      button, slider with its - / + marks), laid out like the stock pages (labels right-aligned at x 131..401, controls at 421..571);
+//   3. hooks the UI event dispatcher's Notify slot: a clone carries the stock widget's notify message (the Revival tab sends
+//      "show_options_game"), so the plugin takes every notify that comes from a window it made, and swallows it;
+//   4. writes the chosen values into DS2Revival.ini when OK is pressed (settings_file.h: read, change the one line, atomic replace;
+//      the player's other values and comments are kept; never created from scratch) and drops them on Cancel;
+//   5. hands a live-capable value to the plugin that owns it (DS2ApplyLiveSetting export of DS2Widescreen).
+// Everything is found through exported names or the code of exported functions, so the same file runs in both exes.
+#include "../common/plugin.h"
+#include "../common/d3dhub.h"
+#include "../common/vtable_hook.h"
+#include "settings_table.h"
+#include "menu.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
+
+namespace {
+
+using Singleton_t = void*(__cdecl*)();
+using Find_t = void*(__thiscall*)(void* shell, const char* name, const char* iface);
+using FindIface_t = void*(__thiscall*)(void* shell, const char* name);
+using Create_t = void*(__thiscall*)(void* shell, const char* iface, const char* templateAddress, const char* name);
+using SetRect_t = void(__thiscall*)(void* win, int left, int right, int top, int bottom, bool relative);
+using SetVisible_t = void(__thiscall*)(void* win, bool on);
+using GetText_t = void(__thiscall*)(const void* text, void* gpbstring);
+using SetText_t =void(__thiscall*)(void* text, const void* gpbstring, bool resize);
+using StrCtor_t = void*(__thiscall*)(void* self, const char* s);
+using StrDtor_t = void(__fastcall*)(void* self);
+using IfaceStr_t = void(__thiscall*)(void* shell, const void* gpbstring);
+using IfaceBool_t = bool(__thiscall*)(void* shell, const void* gpbstring);
+using ThisInt_t = int(__thiscall*)(void* self);
+using Notify_t = void(__thiscall*)(void* dispatcher, const char** notify, void* window);
+using GetBool_t = bool(__thiscall*)(void* self);
+using SetBool_t = void(__thiscall*)(void* self, bool on);
+using Live_t = int(__stdcall*)(const char* section, const char* key, const char* value);
+
+template <class T> T Export(const char* name) { return reinterpret_cast<T>(GetProcAddress(GetModuleHandleA(nullptr), name)); }
+DWORD CallTarget(DWORD site) {
+    const BYTE* p = reinterpret_cast<const BYTE*>(site);
+    return p[0] == 0xE8 ? site + 5 + *reinterpret_cast<const LONG*>(p + 1) : 0;
+}
+const BYTE kStrCtorHead[] = {0x55, 0x8B, 0xEC, 0x56, 0xFF, 0x75, 0x08, 0x8B, 0xF1, 0xC7, 0x06};
+const BYTE kStrDtorHead[] = {0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x07, 0xBE};
+
+Singleton_t g_shellSingleton;
+Find_t g_find;
+Create_t g_create;
+FindIface_t g_findIface;
+SetRect_t g_setRect;
+SetVisible_t g_setVisible;
+SetText_t g_setText;
+GetText_t g_getText;
+using GetUIText_t = void*(__cdecl*)(void* window);
+GetUIText_t g_getUIText;
+StrCtor_t g_strCtor;
+StrDtor_t g_strDtor;
+IfaceStr_t g_addBlank, g_showOnTop, g_hideIface;
+IfaceBool_t g_ifaceVisible;
+ThisInt_t g_getPosX, g_getPosY, g_getW, g_getH;
+
+ds2::Plugin g_plugin;
+HWND g_wnd;
+bool g_failed;
+
+void* Shell() { return g_shellSingleton ? g_shellSingleton() : nullptr; }
+
+// A string made by the game's own constructor (its allocator is up when the first frame is drawn).
+struct GStr {
+    alignas(8) BYTE b[16] = {};
+    explicit GStr(const char* s) { g_strCtor(b, s); }
+    ~GStr() { g_strDtor(b); }
+    const void* p() const { return b; }
+};
+
+// ---- the interface's windows -------------------------------------------------------------------------------------------------
+// GUInterface keeps its windows in a red-black tree (head at +0x2c, count at +0x30; node: left +0, parent +4, right +8, window +0x10,
+// nil flag +0x15). A window knows its parent at +0x84 and its name (a gpbstring, i.e. a character pointer) at +0x9c: the same layout the
+// controller plugin reads (it checks the offsets against the exported getters before it trusts them).
+template <class T> T Rd(const void* p, int off) { return p && !IsBadReadPtr(static_cast<const BYTE*>(p) + off, sizeof(T)) ? *reinterpret_cast<const T*>(static_cast<const BYTE*>(p) + off) : T{}; }
+void Walk(void* node, std::vector<void*>& out, int depth, int& budget) {
+    if (!node || depth > 48 || --budget < 0 || Rd<BYTE>(node, 0x15)) return;
+    Walk(Rd<void*>(node, 0), out, depth + 1, budget);
+    out.push_back(Rd<void*>(node, 0x10));
+    Walk(Rd<void*>(node, 8), out, depth + 1, budget);
+}
+std::vector<void*> Windows(void* iface) {
+    std::vector<void*> v;
+    void* head = Rd<void*>(iface, 0x2c);
+    int budget = 4096;
+    if (Rd<unsigned>(iface, 0x30) <= 2048) Walk(Rd<void*>(head, 4), v, 0, budget);
+    return v;
+}
+const char* WinName(void* w) {
+    const char* s = Rd<const char*>(w, 0x9c);
+    return s && !IsBadReadPtr(s, 1) ? s : "";
+}
+void* ChildOf(void* iface, void* parent, const char* nameEnd) {   // the clone's child whose name ends with nameEnd
+    for (void* w : Windows(iface))
+        if (w && Rd<void*>(w, 0x84) == parent) {
+            const char* n = WinName(w);
+            size_t a = std::strlen(n), b = std::strlen(nameEnd);
+            if (a >= b && std::strcmp(n + a - b, nameEnd) == 0) return w;
+        }
+    return nullptr;
+}
+
+[[maybe_unused]] void DumpTree(void* iface, void* parent, const char* tag) {   // diagnostics: the children of a window with their rectangles
+    for (void* w : Windows(iface))
+        if (w && Rd<void*>(w, 0x84) == parent)
+            ds2::log().Write("revivalui: %s child '%s' %p at (%d,%d) size %dx%d", tag, WinName(w), w, g_getPosX(w), g_getPosY(w), g_getW(w), g_getH(w));
+}
+// What a stock text window shows right now (the game's own translation of it), as the bytes the game holds.
+std::string GetText(void* textWin) {
+    if (!textWin || !g_getText) return "";
+    GStr g("");
+    g_getText(textWin, g.b);
+    const char* c = *reinterpret_cast<const char* const*>(g.b);
+    return c && !IsBadReadPtr(c, 1) ? std::string(c, strnlen(c, 64)) : "";
+}
+void SetText(void* textWin, const std::string& s) {
+    if (!textWin) return;
+    GStr g(s.c_str());
+    g_setText(textWin, g.p(), true);
+}
+
+// ---- the settings file ---------------------------------------------------------------------------------------------------------
+std::string GetSetting(const char* section, const char* key) {
+    std::string bytes, v;
+    ds2::settings::Doc d;
+    if (ds2::settings::ReadAll(g_plugin.ini, bytes) && ds2::settings::Parse(bytes, d) && ds2::settings::GetValue(d, section, key, v)) return ds2::settings::Trim(v);
+    ds2::settings::Doc def = ds2::settings::DefaultDoc();
+    if (ds2::settings::GetValue(def, section, key, v)) return ds2::settings::Trim(v);
+    return "";
+}
+// One value into the player's file: the line is changed in place (or added to its section), everything else stays; the file is replaced
+// atomically under the same named mutex the plugins' start-up uses. A file that does not exist is not made here (the plugins make it).
+bool PutSettings(const std::vector<std::pair<std::pair<std::string, std::string>, std::string>>& changes) {
+    ds2::settings::Lock lock(g_plugin.ini);
+    if (!lock.held()) { ds2::log().Write("revivalui: settings file busy, nothing written"); return false; }
+    std::string bytes;
+    ds2::settings::Doc d;
+    if (!ds2::settings::ReadAll(g_plugin.ini, bytes) || !ds2::settings::Parse(bytes, d)) {
+        ds2::log().Write("revivalui: %s is missing or not editable (UTF-16?): nothing written", g_plugin.ini);
+        return false;
+    }
+    for (const auto& c : changes) ds2::settings::SetValue(d, c.first.first, c.first.second, c.second);
+    if (!ds2::settings::WriteFileAtomic(g_plugin.ini, ds2::settings::Serialize(d), true)) {
+        ds2::log().Write("revivalui: could not write %s", g_plugin.ini);
+        return false;
+    }
+    for (const auto& c : changes) ds2::log().Write("revivalui: wrote [%s] %s=%s", c.first.first.c_str(), c.first.second.c_str(), c.second.c_str());
+    return true;
+}
+
+// ---- the page --------------------------------------------------------------------------------------------------------------------
+// The rows come from mods/revivalui/settings_table.h, which tools/gen_revivalui_table.py makes from DS2Revival.ini and the settings overlay
+// (every setting of the file that has a control; the generator's EXCLUDE lists the ones that have not, with the reason). The page shows
+// one category at a time (selector at the top), kSlots rows at a time (page buttons under the rows), and the explanation of one row
+// (the ini's own comment) in four lines at the bottom: the row the pad's focus is on, else the row last pressed.
+namespace gen = revivalui_gen;
+struct Choice { std::string text, value; };
+struct Row {
+    const gen::Row* g = nullptr;
+    std::string ref;                // "Section.Key"
+    std::vector<Choice> choices;    // switch: On / Off; choice: the list; number: the slider's positions (optional: "Default" first)
+    int cur = 0;                    // the shown choice / slider position
+    bool offGrid = false;           // a number whose file value is between two positions: shown as it is, kept until the slider moves
+    std::string saved;              // ini value at load / after OK
+    std::string pending;            // chosen, not written yet (valid when changed)
+    bool changed = false;
+};
+std::vector<Row> g_rows;
+constexpr int kSlots = 6;
+struct Slot {
+    void *label = nullptr, *btn = nullptr, *btnText = nullptr, *slider = nullptr, *valText = nullptr, *sl = nullptr, *sr = nullptr, *st = nullptr;
+    int row = -1;
+};
+Slot g_slots[kSlots];
+void *g_catLabel, *g_catPrev, *g_catBtn, *g_catBtnText, *g_catNext;
+void *g_pageLabel, *g_pagePrev, *g_pageBtn, *g_pageBtnText, *g_pageNext;
+void* g_help[4];
+void *g_more, *g_moreText;   // the "More (n/m)" button: pages through a help text longer than three lines
+int g_helpPage, g_helpShownRow = -2;
+void *g_act[3], *g_actText[3];   // Open log / Open game folder / Restore defaults (while confirming: Restore / Cancel)
+bool g_confirm, g_exclusive, g_settingSlider;
+void* g_tab;
+int g_cat, g_page, g_helpRow = -1;
+unsigned g_labelColor = 0xFFFFFFFF, g_btnColor = 0xFFFFFFFF;
+bool g_built, g_pageUp, g_loaded;
+
+const char* UnitSuffix(const char* unit) {
+    static const struct { const char* word; const char* suffix; } map[] = {{"seconds", " s"}, {"metres", " m"}, {"degrees", " deg"}, {"MB", " MB"}, {"pixels", " px"}};
+    for (const auto& m : map)
+        if (!std::strncmp(unit, m.word, std::strlen(m.word))) return m.suffix;
+    return "";
+}
+std::string Fmt(double v, int dec) { char b[40]; std::snprintf(b, sizeof(b), "%.*f", dec, v); return b; }
+bool SameValue(const char* a, const char* b) {
+    if (!_stricmp(a, b)) return true;
+    char *ea, *eb;
+    double x = std::strtod(a, &ea), y = std::strtod(b, &eb);
+    return *a && *b && !*ea && !*eb && x == y;
+}
+
+void InitRows() {
+    g_rows.clear();
+    g_rows.resize(gen::kRowCount);
+    for (int i = 0; i < gen::kRowCount; ++i) {
+        Row& r = g_rows[i];
+        const gen::Row& g = gen::kRows[i];
+        r.g = &g;
+        r.ref = std::string(g.section) + "." + g.key;
+        if (g.kind == gen::kSwitch) {
+            r.choices = {{"On", "1"}, {"Off", "0"}};
+        } else if (g.kind == gen::kChoice) {
+            const char* p = g.choices;
+            while (*p) {
+                const char* sep = std::strchr(p, '\x1f');
+                const char* end = sep ? std::strchr(sep, '\x1e') : nullptr;
+                if (!sep || !end) break;
+                r.choices.push_back({std::string(p, sep), std::string(sep + 1, end)});
+                p = end + 1;
+            }
+        } else {
+            if (g.optional) r.choices.push_back({"Default", ""});
+            const int n = static_cast<int>((g.mx - g.mn) / g.step + 0.5) + 1;
+            const char* suf = UnitSuffix(g.unit);
+            for (int k = 0; k < n; ++k) {
+                double v = g.mn + k * g.step;
+                if (v > g.mx) v = g.mx;
+                const std::string t = Fmt(v, g.decimals);
+                r.choices.push_back({t + suf, t});
+            }
+        }
+        if (r.choices.empty()) r.choices.push_back({"?", ""});
+    }
+}
+Row* FindRow(const char* ref) {
+    for (Row& r : g_rows)
+        if (!_stricmp(r.ref.c_str(), ref)) return &r;
+    return nullptr;
+}
+// The value a setting has on the page right now: the unsaved choice, else the file's value, else (not a row) the file / built-in default.
+std::string CurrentValue(const char* ref) {
+    if (Row* r = FindRow(ref)) return r->changed ? r->pending : r->saved;
+    const char* dot = std::strchr(ref, '.');
+    return dot ? GetSetting(std::string(ref, dot).c_str(), dot + 1) : "";
+}
+std::string DefaultValue(const char* ref) {
+    if (Row* r = FindRow(ref)) return r->g->def;
+    const char* dot = std::strchr(ref, '.');
+    if (!dot) return "";
+    ds2::settings::Doc def = ds2::settings::DefaultDoc();
+    std::string v;
+    return ds2::settings::GetValue(def, std::string(ref, dot).c_str(), dot + 1, v) ? ds2::settings::Trim(v) : "";
+}
+// The rule conditions of the generated table (the overlay's "no effect when" rules), on the values the page holds now.
+bool Eval(int c) {
+    const gen::Cond& k = gen::kConds[c];
+    if (k.op == 0 || k.op == 1) {
+        for (int i = 0; i < k.count; ++i) {
+            const bool v = Eval(gen::kKids[k.first + i]);
+            if (k.op == 0 && !v) return false;
+            if (k.op == 1 && v) return true;
+        }
+        return k.op == 0;
+    }
+    const std::string cur = CurrentValue(k.ref);
+    switch (k.op) {
+    case 2: case 3: {
+        bool in = false;
+        for (const char* p = k.vals; *p || p == k.vals;) {
+            const char* e = std::strchr(p, '\x1f');
+            const std::string one = e ? std::string(p, e) : std::string(p);
+            if (SameValue(cur.c_str(), one.c_str())) in = true;
+            if (!e) break;
+            p = e + 1;
+        }
+        return k.op == 2 ? in : !in;
+    }
+    case 4: case 5: {
+        char* end;
+        const double v = std::strtod(cur.c_str(), &end);
+        if (cur.empty() || *end) return false;
+        return k.op == 4 ? v <= k.num : v > k.num;
+    }
+    case 6: return cur.find(k.vals) != std::string::npos;
+    case 7: return !SameValue(cur.c_str(), DefaultValue(k.ref).c_str());
+    }
+    return false;
+}
+const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
+    for (int i = 0; i < gen::kGreyCount; ++i)
+        if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
+    return nullptr;
+}
+std::vector<int> CatRows(int cat) {
+    std::vector<int> v;
+    for (int i = 0; i < gen::kRowCount; ++i)
+        if (gen::kRows[i].cat == cat) v.push_back(i);
+    return v;
+}
+
+// ---- language ------------------------------------------------------------------------------------------------------------------
+// The page's texts are English in the source. The game's own language is read from what the game shows: the stock Game page's on/off
+// buttons hold the language pack's "On" / "Off" words. Polish ("Wl." / "Wyl." with the Polish l-stroke) selects the Polish table; anything
+// else (English, Russian, Czech ... no table yet) keeps English, which every font of the game can draw (plain ASCII). Strings are the
+// game's single-byte text: Polish letters are written as Windows-1250 bytes, the code page of a Polish language pack (the pack's own
+// strings are bytes of that page).
+enum class Lang { En, Pl };
+Lang g_lang = Lang::En;
+struct Tr { const char* en; const char* pl; };
+const Tr kTr[] = {
+    {"Frame Cap", "Limit klatek"},
+    {"HUD Scale", "Skala interfejsu"},
+    {"Ambient Occlusion", "Okluzja otoczenia"},
+    {"Fog Distance", "Zasi\xEA" "g mg\xB3y"},
+    {"Keep View", "Zachowaj widok"},
+    {"Stash Pages", "Strony schowka"},   // the pack's own words: "Storage Vault" = "Schowek", "Page" = "Strona", Inventory = "Ekwipunek"
+    {"Inventory Pages", "Strony ekwipunku"},
+    {"Monitor", "Monitor"},
+    {"None", "Brak"},
+    {"Auto", "Auto"},
+    {"Game", "Gra"},
+    {"On", "W\xB3."},
+    {"Off", "Wy\xB3."},
+    {"1 (off)", "1 (wy\xB3.)"},
+    {"Category", "Kategoria"},
+    {"Page", "Strona"},
+    {"Settings", "Ustawienia"},
+    {"No effect now: ", "Bez efektu teraz: "},
+    {"Applies at once.", "Dzia\xB3" "a od razu."},
+    {"Applies at the next game start.", "Dzia\xB3" "a po ponownym uruchomieniu gry."},
+    {"More", "Wi\xEA" "cej"},
+    {"Open log", "Dziennik"},
+    {"Open game folder", "Folder gry"},
+    {"Restore defaults", "Przywr\xF3\xE6 domy\x9Clne"},
+    {"Restore", "Przywr\xF3\xE6"},
+    {"Cancel", "Anuluj"},
+    {"Default", "Domy\x9Clne"},
+    {"Put every setting of this category back to its default? It is saved at once; the Cancel button of this window does not undo it.", "Przywr\xF3\xE6 domy\x9Clne warto\x9C" "ci wszystkich ustawie\xF1 tej kategorii? Zapis nast\xEApuje od razu; przycisk Anuluj tego okna go nie cofnie."},
+    {"Window", "Okno"},
+    {"Menus", "Menu"},
+    {"Interface", "Interfejs"},
+    {"Image quality", "Jako\x9C\xE6 obrazu"},
+    {"RTX Remix", "RTX Remix"},
+    {"Camera", "Kamera"},
+    {"Photo mode", "Tryb zdj\xEA\xE6"},
+    {"Performance", "Wydajno\x9C\xE6"},
+    {"Saves and items", "Zapisy gry"},
+    {"Game fixes", "Poprawki gry"},
+    {"Translations", "T\xB3umaczenia"},
+    {"Multiplayer", "Gra wieloosobowa"},
+    {"Network", "Sie\xE6"},
+    {"Broken World", "Broken World"},
+    {"Mods", "Mody"},
+    {"Log", "Dziennik"},
+    {"Plugins", "Wtyczki"},
+    {"Window mode", "Tryb okna"},
+    {"Frame rate limit", "Limit klatek"},
+    {"3D resolution", "Rozdzielczo\x9C\xE6 3D"},
+    {"Interface size", "Rozmiar interfejsu"},
+    {"Anti-aliasing", "Antyaliasing"},
+    {"Contact shadows", "Cienie kontaktowe"},
+    {"Sharpening", "Ostro\x9C\xE6"},
+    {"Field of view", "Pole widzenia"},
+    {"Zoom out further", "Dalsze oddalenie"},
+    {"Push the fog back", "Zasi\xEAg mg\xB3y"},
+    {"Load the world further out", "\xA3" "aduj \x9Cwiat dalej"},
+    {"Keep view after a load", "Zachowaj widok po wczytaniu"},
+    {"Storage Vault pages", "Strony schowka"},
+    {"Hero inventory pages", "Strony ekwipunku"},
+    {"Fewer graphics crashes", "Mniej awarii grafiki"},
+    {"Load mods", "\xA3" "aduj mody"},
+    {"Multiplayer menu button", "Przycisk gry wieloosobowej"},
+    {"Start Broken World", "Uruchom Broken World"},
+    {"Texture sharpness at a slant", "Ostro\x9C\xE6 tekstur pod k\xB9tem"},
+    {"Photo mode zoom limit", "Limit zbli\xBF" "enia trybu zdj\xEA\xE6"},
+    {"Menu enlargement", "Powi\xEAkszenie menu"},
+    {"Survive alt-tab and overlays", "Odporno\x9C\xE6 na alt-tab"},
+    {"Restart needed for the changes above", "Zmiany wymagaj\xB9 restartu gry"},
+};
+const char* T(const char* en) {
+    if (g_lang == Lang::En) return en;
+    for (const Tr& t : kTr)
+        if (!std::strcmp(t.en, en)) return t.pl;
+    return en;
+}
+void DetectLanguage(void* shell) {
+    g_lang = Lang::En;
+    // Test override (DS2_REVIVALUI_LANG=pl): the Steam v2.3 Logic keeps the stock labels English even with a Polish pack, so a page that
+    // follows the stock labels never shows Polish there; the override makes the Polish table testable.
+    char forced[8] = {};
+    if (GetEnvironmentVariableA("DS2_REVIVALUI_LANG", forced, sizeof(forced)) && !std::strcmp(forced, "pl")) {
+        g_lang = Lang::Pl;
+        ds2::log().Write("revivalui: language: Polish (forced by DS2_REVIVALUI_LANG, test only)");
+        return;
+    }
+    void* iface = g_findIface(shell, "options_game");
+    if (!iface || !g_getUIText) { ds2::log().Write("revivalui: language: no stock Game page to read; English"); return; }
+    // Polish only when the game's own page is Polish all the way: the pack's on/off word (Polish l-stroke) AND a stock LABEL that is not
+    // the English one, so a page never mixes two languages.
+    bool polishWord = false;
+    for (void* w : Windows(iface)) {
+        const char* n = WinName(w);
+        size_t a = std::strlen(n);
+        if (a < 5 || std::strcmp(n + a - 5, "_text")) continue;
+        void* t = g_getUIText(w);
+        if (!t) continue;
+        const std::string s = GetText(t);
+        if (s == "W\xB3." || s == "Wy\xB3.") { polishWord = true; break; }
+    }
+    std::string label;
+    if (void* lw = g_find(shell, "text_filtering", "options_video"))
+        if (void* t = g_getUIText(lw)) label = GetText(t);
+    const bool labelTranslated = !label.empty() && label != "Texture Filtering";
+    if (polishWord && labelTranslated) {
+        g_lang = Lang::Pl;
+        ds2::log().Write("revivalui: language: Polish (pack on/off word, stock label '%s')", label.c_str());
+        return;
+    }
+    ds2::log().Write("revivalui: language: English (Polish on/off word %s, stock label '%s' is %s)", polishWord ? "found" : "not found", label.c_str(), labelTranslated ? "translated" : "English");
+}
+// A slider made from a clone of the stock one: the clone is not linked to its three buttons (the stock interface does that after it has
+// loaded: the words at +1AC left arrow, +1B0 right arrow, +1B4 thumb are zero in a clone, found by comparing a stock slider's memory with a
+// clone's). Without the links the slider never lays its thumb out, so the thumb stays as wide as the track. Linking them and calling
+// SetValue (it ends in the layout routine) gives the stock picture. The step (+1C0, 10 in the gamma slider) is set to one position.
+bool LinkSlider(void* iface, Slot& s) {
+    s.sl = ChildOf(iface, s.slider, "_slider_left");
+    s.sr = ChildOf(iface, s.slider, "_slider_right");
+    s.st = ChildOf(iface, s.slider, "_button_scroll");
+    if (!s.sl || !s.sr || !s.st) return false;
+    BYTE* w = static_cast<BYTE*>(s.slider);
+    *reinterpret_cast<void**>(w + 0x1AC) = s.sl;
+    *reinterpret_cast<void**>(w + 0x1B0) = s.sr;
+    *reinterpret_cast<void**>(w + 0x1B4) = s.st;
+    *reinterpret_cast<int*>(w + 0x1C0) = 1;
+    return true;
+}
+
+void SetVis(void* w, bool on) { if (w) g_setVisible(w, on); }
+void SetTextColor(void* w, unsigned c) {
+    static auto f = Export<void(__thiscall*)(void*, unsigned)>("?SetColor@UIText@@QAEXI@Z");
+    if (w && f) f(w, c);
+}
+unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
+
+// The position of a number on its slider (the nearest one); a value between two positions is kept as it is until the slider moves.
+void NearestPosition(Row& r, const std::string& text) {
+    const gen::Row& g = *r.g;
+    char* end;
+    const double v = std::strtod(text.c_str(), &end);
+    int best = g.optional ? 1 : 0;
+    double bestD = 1e300;
+    for (size_t i = g.optional ? 1 : 0; i < r.choices.size(); ++i) {
+        const double d = std::fabs(std::strtod(r.choices[i].value.c_str(), nullptr) - v);
+        if (d < bestD) { bestD = d; best = static_cast<int>(i); }
+    }
+    r.cur = best;
+    r.offGrid = bestD > 1e-6;
+}
+void LoadRowValue(Row& r) {
+    const gen::Row& g = *r.g;
+    r.saved = GetSetting(g.section, g.key);
+    r.pending.clear();
+    r.changed = false;
+    r.offGrid = false;
+    if (g.kind == gen::kNumber) {
+        if (r.saved.empty()) {
+            if (g.optional) r.cur = 0;
+            else NearestPosition(r, g.def);
+        } else {
+            NearestPosition(r, r.saved);
+        }
+        return;
+    }
+    const std::string want = r.saved.empty() ? std::string(g.def) : r.saved;
+    r.cur = -1;
+    for (size_t i = 0; i < r.choices.size(); ++i)
+        if (SameValue(r.choices[i].value.c_str(), want.c_str())) { r.cur = static_cast<int>(i); break; }
+    if (r.cur < 0) {
+        if (g.custom) {   // a value typed by hand that the list has no button for: it becomes a button (the file is only written when a button is pressed)
+            r.choices.push_back({want, want});
+            r.cur = static_cast<int>(r.choices.size()) - 1;
+        } else {
+            ds2::log().Write("revivalui: [%s] %s=%s is not one of the page's choices; showing the default", g.section, g.key, want.c_str());
+            r.cur = 0;
+            for (size_t i = 0; i < r.choices.size(); ++i)
+                if (SameValue(r.choices[i].value.c_str(), g.def)) { r.cur = static_cast<int>(i); break; }
+        }
+    }
+}
+
+// Four lines of at most kHelpChars characters, cut at spaces; a text that does not fit ends with "...".
+constexpr size_t kHelpChars = 60;
+// narrowThird: the third line of every group of three is shorter (the More button sits beside the fourth line, right under it).
+constexpr size_t kHelpCharsThird = 42;
+std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false) {
+    std::vector<std::string> out;
+    std::string line, word;
+    auto flush = [&]() { if (!line.empty()) out.push_back(line); line.clear(); };
+    for (size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || text[i] == ' ') {
+            if (!word.empty()) {
+                const size_t lim = narrowThird && out.size() % 3 == 2 ? kHelpCharsThird : kHelpChars;
+                if (!line.empty() && line.size() + 1 + word.size() > lim) flush();
+                line += (line.empty() ? "" : " ") + word;
+                word.clear();
+            }
+        } else {
+            word += text[i];
+        }
+    }
+    flush();
+    if (maxLines && out.size() > maxLines) {
+        out.resize(maxLines);
+        std::string& last = out.back();
+        if (last.size() > kHelpChars - 3) last.resize(last.rfind(' ') == std::string::npos ? kHelpChars - 3 : last.rfind(' '));
+        last += "...";
+    }
+    return out;
+}
+void UpdateHelp() {
+    if (!g_built) return;
+    int hr = -1;
+    for (const Slot& s : g_slots)
+        if (s.row >= 0 && (s.row == g_helpRow)) hr = s.row;
+    if (hr < 0) hr = g_slots[0].row;
+    std::string text, cls;
+    if (hr >= 0) {
+        const gen::Row& g = gen::kRows[hr];
+        if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
+        text += g.help;
+        cls = g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start.");
+    }
+    if (hr != g_helpShownRow) { g_helpShownRow = hr; g_helpPage = 0; }
+    std::vector<std::string> lines = Wrap(text, 0);
+    if (lines.size() > 3) lines = Wrap(text, 0, true);   // paged: the third line of a page stops short of the More button
+    const int pages = std::max(1, (static_cast<int>(lines.size()) + 2) / 3);
+    if (g_helpPage >= pages) g_helpPage = 0;
+    for (int i = 0; i < 3; ++i) {
+        const size_t k = static_cast<size_t>(g_helpPage) * 3 + i;
+        SetText(g_help[i], k < lines.size() ? lines[k] : "");
+    }
+    SetVis(g_more, pages > 1);
+    if (pages > 1) {
+        char mb[48];
+        std::snprintf(mb, sizeof(mb), "%s (%d/%d)", T("More"), g_helpPage + 1, pages);
+        SetText(g_moreText, mb);
+    }
+    SetText(g_help[3], cls);
+}
+
+void ShowSlot(Slot& s) {
+    if (s.row < 0) {
+        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, false);
+        return;
+    }
+    Row& r = g_rows[s.row];
+    const gen::Row& g = *r.g;
+    const bool num = g.kind == gen::kNumber;
+    const char* grey = GreyReason(s.row);
+    SetVis(s.label, true);
+    SetText(s.label, T(g.label));
+    SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
+    SetVis(s.btn, !num);
+    for (void* w : {s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, num);
+    const std::string shown = r.offGrid ? r.saved : r.choices[r.cur].text;
+    if (num) {
+        static auto setRange = Export<void(__thiscall*)(void*, int, int)>("?SetRange@UISlider@@QAEXHH@Z");
+        static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
+        if (setRange && setValue) {
+            // SetRange clamps the old position to the new range and notifies synchronously, while this slot already holds the new row:
+            // that notify is the page's own doing (found with real mouse clicks: switching category wrote a MinPitch the player never set).
+            g_settingSlider = true;
+            setRange(s.slider, static_cast<int>(r.choices.size()) - 1, 0);
+            setValue(s.slider, r.cur, false);   // no notification: this is the page setting the slider, not the player
+            g_settingSlider = false;
+        }
+        SetText(s.valText, T(shown.c_str()));
+        SetTextColor(s.valText, grey ? Dim(g_labelColor) : g_labelColor);
+    } else {
+        SetText(s.btnText, T(shown.c_str()));
+        SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
+    }
+}
+// The rows of the chosen category and page into the slots; the selector, the page strip and the help follow.
+void ShowConfirm();
+void RefreshPage() {
+    if (!g_built) return;
+    if (g_confirm) { ShowConfirm(); return; }
+    for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
+    SetText(g_actText[0], T("Open log"));
+    SetText(g_actText[1], T("Open game folder"));
+    SetText(g_actText[2], T("Restore defaults"));
+    SetVis(g_act[2], true);
+    const std::vector<int> rows = CatRows(g_cat);
+    const int n = static_cast<int>(rows.size()), pages = n ? (n + kSlots - 1) / kSlots : 1;
+    if (g_page >= pages) g_page = pages - 1;
+    if (g_page < 0) g_page = 0;
+    for (int i = 0; i < kSlots; ++i) {
+        const int idx = g_page * kSlots + i;
+        g_slots[i].row = idx < n ? rows[idx] : -1;
+        ShowSlot(g_slots[i]);
+    }
+    SetText(g_catBtnText, T(gen::kCategories[g_cat]));
+    char buf[64];
+    const int a = g_page * kSlots + 1, b = std::min(n, (g_page + 1) * kSlots);
+    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T("Settings"), a, b, n);
+    SetText(g_pageLabel, buf);
+    std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
+    SetText(g_pageBtnText, buf);
+    for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext}) SetVis(w, pages > 1);
+    UpdateHelp();
+}
+// Restore defaults asks first, in the page itself: the rows and strips give way to the question (the help lines) and two buttons, the first
+// two of the action row ("Restore" / "Cancel"). Cancel changes nothing.
+void ShowConfirm() {
+    for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
+    for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext, g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_more, g_act[2]}) SetVis(w, false);
+    const std::vector<std::string> lines = Wrap(std::string(T("Put every setting of this category back to its default? It is saved at once; the Cancel button of this window does not undo it.")), 3);
+    for (int i = 0; i < 3; ++i) SetText(g_help[i], i < static_cast<int>(lines.size()) ? lines[i] : "");
+    SetText(g_help[3], std::string(T("Category")) + ": " + T(gen::kCategories[g_cat]));
+    SetText(g_actText[0], T("Restore"));
+    SetText(g_actText[1], T("Cancel"));
+}
+void LoadAll() {
+    for (Row& r : g_rows) LoadRowValue(r);
+    g_loaded = true;
+    g_confirm = false;
+    g_cat = g_page = 0;   // every opening of the dialog starts at the first category
+    g_helpRow = -1;
+    RefreshPage();
+}
+
+constexpr const char* kVideo = "ui:interfaces:backend:options_video:options_video:";
+// A template can be cloned twice: the children of a slider are named after the template (slider_gamma_slider_left, then
+// slider_gamma_slider_gamma_slider_left) and a third clone gets no children at all. Six slider rows use three stock sliders, twice each.
+constexpr const char* kSliderTpl[3] = {"ui:interfaces:backend:options_video:options_video:slider_gamma",
+                                       "ui:interfaces:backend:options_audio:options_audio:slider_mastervolume",
+                                       "ui:interfaces:backend:options_audio:options_audio:slider_musicvolume"};
+// The page's windows are made once: a second build (the world makes its own "options") finds them by name and only lays them out again.
+void* Clone(void* shell, const char* tpl, const char* name) {
+    if (void* w = g_find(shell, name, "options_revival")) return w;
+    std::string t = std::strncmp(tpl, "ui:", 3) ? std::string(kVideo) + tpl : std::string(tpl);
+    void* w = g_create(shell, "options_revival", t.c_str(), name);
+    if (!w) ds2::log().Write("revivalui: clone of %s failed", tpl);
+    return w;
+}
+
+void BuildPage(void* shell) {
+    DetectLanguage(shell);
+    if (!g_findIface(shell, "options_revival")) {
+        GStr name("options_revival");
+        g_addBlank(shell, name.p());
+    }
+    void* iface = g_findIface(shell, "options_revival");
+    if (!iface) { g_failed = true; ds2::log().Write("FAIL revivalui: the blank interface was not made"); return; }
+    // Geometry from the stock Video page (800x600 layout in the front end, 1024x768 in Broken World, shifted in the world): the panel's
+    // top-left, and the label and button rectangles of the stock rows.
+    void* sbg = g_find(shell, "options_bg", "options_video");
+    void* slab = g_find(shell, "text_filtering", "options_video");
+    void* sbtn = g_find(shell, "button_texture_filtering", "options_video");
+    if (!sbg || !slab || !sbtn) { g_failed = true; ds2::log().Write("FAIL revivalui: the stock Video page was not found"); return; }
+    const int bx = g_getPosX(sbg), by = g_getPosY(sbg);
+    const float sc = g_getH(sbg) > 0 ? g_getH(sbg) / 294.0f : 1.0f;
+    void* ssl = g_find(shell, "slider_gamma", "options_video");   // the stock slider (null = the numbers below are the 800x600 ones)
+    const int lx = g_getPosX(slab), lw = g_getW(slab), lh = g_getH(slab), cx = g_getPosX(sbtn), cw = g_getW(sbtn), ch = g_getH(sbtn);
+    ds2::log().Write("revivalui: stock geometry panel (%d,%d) scale %.2f label x %d w %d h %d, button x %d w %d h %d", bx, by, sc, lx, lw, lh, cx, cw, ch);
+    {
+        static auto getJ = Export<int(__thiscall*)(void*)>("?GetJustification@UIText@@QBE?AW4JUSTIFICATION@@XZ");
+        static auto getC = Export<unsigned(__thiscall*)(void*)>("?GetColor@UIText@@QBEIXZ");
+        if (getJ) ds2::log().Write("revivalui: stock label justification %d", getJ(slab));
+        if (getC) { if (void* bt = ChildOf(g_findIface(shell, "options_video"), sbtn, "_text")) g_btnColor = getC(bt); g_labelColor = getC(slab); ds2::log().Write("revivalui: stock label color %08X", g_labelColor); }
+    }
+    auto P = [&](int units) { return static_cast<int>(units * sc); };
+    if (void* b = Clone(shell, "options_bg", "rev_bg")) g_setRect(b, bx, bx + g_getW(sbg), by, by + g_getH(sbg), false);
+    char nm[32];
+    // A strip: a label in the label column and [<] [text] [>] in the button column. The two narrow buttons step, the wide one steps forward.
+    auto strip = [&](const char* tag, int y, void*& label, void*& prev, void*& mid, void*& midText, void*& next) -> bool {
+        const int aw = P(26), gap = P(3);
+        std::snprintf(nm, sizeof(nm), "rev_%s_label", tag);
+        label = Clone(shell, "text_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_%s_prev", tag);
+        prev = Clone(shell, "button_texture_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_%s_mid", tag);
+        mid = Clone(shell, "button_texture_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_%s_next", tag);
+        next = Clone(shell, "button_texture_filtering", nm);
+        if (!label || !prev || !mid || !next) return false;
+        g_setRect(label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        g_setRect(prev, cx, cx + aw, y, y + ch, false);
+        g_setRect(mid, cx + aw + gap, cx + cw - aw - gap, y, y + ch, false);
+        g_setRect(next, cx + cw - aw, cx + cw, y, y + ch, false);
+        midText = ChildOf(iface, mid, "_text");
+        SetText(ChildOf(iface, prev, "_text"), "<");
+        SetText(ChildOf(iface, next, "_text"), ">");
+        return midText != nullptr;
+    };
+    int y = by + P(4);
+    if (!strip("cat", y, g_catLabel, g_catPrev, g_catBtn, g_catBtnText, g_catNext)) { g_failed = true; ds2::log().Write("FAIL revivalui: the category strip was not made"); return; }
+    SetText(g_catLabel, T("Category"));
+    y += P(27);
+    const int pitch = P(23);
+    for (int i = 0; i < kSlots; ++i) {
+        Slot& s = g_slots[i];
+        std::snprintf(nm, sizeof(nm), "rev_label_%d", i);
+        s.label = Clone(shell, "text_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_btn_%d", i);
+        s.btn = Clone(shell, "button_texture_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_sld_%d", i);
+        s.slider = Clone(shell, kSliderTpl[i / 2], nm);
+        std::snprintf(nm, sizeof(nm), "rev_val_%d", i);
+        s.valText = Clone(shell, "text_filtering", nm);
+        if (!s.label || !s.btn || !s.slider || !s.valText) { g_failed = true; ds2::log().Write("FAIL revivalui: slot %d was not made", i); return; }
+        g_setRect(s.label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        g_setRect(s.btn, cx, cx + cw, y, y + ch - 1, false);
+        s.btnText = ChildOf(iface, s.btn, "_text");
+        // A slider like the stock Video page's (arrow, track with thumb, arrow), shortened so the value text fits to its right.
+        const int arrow = ssl ? g_getPosX(ssl) - cx : 32, trackW = ssl ? g_getW(ssl) * 5 / 8 : 52, th = ssl ? g_getH(ssl) : 16;
+        const int ty = y + (ch - th) / 2;
+        g_setRect(s.slider, cx + arrow, cx + arrow + trackW, ty, ty + th, false);
+        if (!LinkSlider(iface, s) || !s.btnText) {
+            g_failed = true;
+            ds2::log().Write("FAIL revivalui: slot %d has no buttons (slider %p left %p right %p thumb %p, button text %p)", i, s.slider, s.sl, s.sr, s.st, s.btnText);
+            {
+                const std::vector<void*> all = Windows(iface);
+                ds2::log().Write("revivalui: interface holds %zu windows (count field %u)", all.size(), Rd<unsigned>(iface, 0x30));
+                for (void* w : all)
+                    ds2::log().Write("revivalui:   '%s' %p parent %p", WinName(w), w, Rd<void*>(w, 0x84));
+            }
+            DumpTree(iface, s.slider, "slider");
+            DumpTree(iface, s.btn, "button");
+            return;
+        }
+        const int tl = cx + 2 * arrow + trackW + P(6);
+        g_setRect(s.valText, tl, tl + P(60), y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        y += pitch;
+    }
+    if (!strip("page", y, g_pageLabel, g_pagePrev, g_pageBtn, g_pageBtnText, g_pageNext)) { g_failed = true; ds2::log().Write("FAIL revivalui: the page strip was not made"); return; }
+    y += P(27);
+    {   // the action row: Open log, Open game folder, Restore defaults (widths follow the words)
+        const int w[3] = {P(76), P(126), P(126)}, span = cx + cw - lx, gap = (span - w[0] - w[1] - w[2]) / 2;
+        int x = lx;
+        for (int i = 0; i < 3; ++i) {
+            std::snprintf(nm, sizeof(nm), "rev_act_%d", i);
+            g_act[i] = Clone(shell, "button_texture_filtering", nm);
+            g_actText[i] = g_act[i] ? ChildOf(iface, g_act[i], "_text") : nullptr;
+            if (!g_act[i] || !g_actText[i]) { g_failed = true; ds2::log().Write("FAIL revivalui: action button %d was not made", i); return; }
+            g_setRect(g_act[i], x, x + w[i], y, y + ch - 2, false);
+            x += w[i] + gap;
+        }
+        y += P(25);
+        g_exclusive = !_stricmp(GetSetting("Display", "Mode").c_str(), "off") || !_stricmp(GetSetting("Display", "Mode").c_str(), "fullscreen");
+    }
+    // The help: four lines (three of the ini's comment, one saying when the change applies) across the page, left-aligned.
+    static auto setJ = Export<void(__thiscall*)(void*, int)>("?SetJustification@UIText@@QAEXW4JUSTIFICATION@@@Z");
+    int just = 0;
+    {
+        char e[16] = {};
+        if (GetEnvironmentVariableA("DS2_REVIVALUI_JUST", e, sizeof(e))) just = std::atoi(e);   // test only: which enum value is "left"
+    }
+    for (int i = 0; i < 4; ++i) {
+        std::snprintf(nm, sizeof(nm), "rev_help_%d", i);
+        g_help[i] = Clone(shell, "text_filtering", nm);
+        if (!g_help[i]) { g_failed = true; ds2::log().Write("FAIL revivalui: the help line %d was not made", i); return; }
+        g_setRect(g_help[i], lx, i >= 2 ? cx + cw - P(104) : cx + cw, y, y + lh, false);   // lines 2 and 3 stop before the More button
+        if (setJ) setJ(g_help[i], just);
+        y += P(13);
+    }
+    g_more = Clone(shell, "button_texture_filtering", "rev_more");
+    g_moreText = g_more ? ChildOf(iface, g_more, "_text") : nullptr;
+    if (!g_more || !g_moreText) { g_failed = true; ds2::log().Write("FAIL revivalui: the More button was not made"); return; }
+    g_setRect(g_more, cx + cw - P(100), cx + cw, y - P(13) + P(5), y - P(13) + P(19), false);   // beside the fourth line; nothing else is in its columns
+    SetVis(g_more, false);
+    ds2::log().Write("revivalui: page built, %d rows in %d categories", gen::kRowCount, gen::kCategoryCount);
+    g_built = true;
+}
+
+void ShowPage(void* shell, bool on) {
+    if (on == g_pageUp) return;
+    GStr name("options_revival");
+    if (on) {
+        for (const char* p : {"options_video", "options_audio", "options_input", "options_game", "options_bindings", "options_item_filters"}) {
+            GStr s(p);
+            g_hideIface(shell, s.p());
+        }
+        g_showOnTop(shell, name.p());
+    } else {
+        g_hideIface(shell, name.p());
+    }
+    g_pageUp = on;
+    ds2::log().Write("revivalui: page %s", on ? "shown" : "hidden");
+}
+
+Slot* SlotOf(void* w) {
+    for (Slot& s : g_slots)
+        if (w && s.row >= 0 && (s.btn == w || s.slider == w)) return &s;
+    return nullptr;
+}
+
+void Apply() {
+    std::vector<std::pair<std::pair<std::string, std::string>, std::string>> ch;
+    for (Row& r : g_rows)
+        if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
+    g_loaded = false;   // the dialog is closing: the next opening reads the file again
+    if (ch.empty()) { ds2::log().Write("revivalui: OK, nothing changed on the Revival page"); return; }
+    if (!PutSettings(ch)) return;
+    HMODULE ws = GetModuleHandleA("DS2Widescreen.asi");
+    Live_t live = ws ? reinterpret_cast<Live_t>(GetProcAddress(ws, "DS2ApplyLiveSetting")) : nullptr;
+    for (Row& r : g_rows) {
+        if (!r.changed) continue;
+        if (r.g->cls == gen::kLive && live) {
+            int res = live(r.g->section, r.g->key, r.pending.c_str());
+            ds2::log().Write("revivalui: live [%s] %s=%s -> %d", r.g->section, r.g->key, r.pending.c_str(), res);
+        } else {
+            ds2::log().Write("revivalui: [%s] %s=%s saved; takes effect at the next game start", r.g->section, r.g->key, r.pending.c_str());
+        }
+        r.saved = r.pending;
+        r.pending.clear();
+        r.changed = false;
+    }
+}
+void Discard() {   // Cancel, or the dialog closed any other way: our page's unsaved choices are dropped; the file is not touched
+    bool any = false;
+    for (Row& r : g_rows)
+        if (r.changed) { any = true; r.changed = false; r.pending.clear(); }
+    if (any) ds2::log().Write("revivalui: unsaved choices on the Revival page dropped");
+    g_loaded = false;
+}
+
+int PageCount() {
+    const int n = static_cast<int>(CatRows(g_cat).size());
+    return n ? (n + kSlots - 1) / kSlots : 1;
+}
+
+// ---- the action buttons -----------------------------------------------------------------------------------------------------------
+bool g_noActivate;   // test only (DS2_REVIVALUI_NOACTIVATE): open windows minimised without taking the focus
+// Exclusive fullscreen would hide the window we open: the game is minimised first. Borderless and window mode: just open.
+void LeaveExclusive() {
+    if (g_exclusive && g_wnd) { ds2::log().Write("revivalui: exclusive fullscreen: game minimised before opening a window"); ShowWindow(g_wnd, SW_MINIMIZE); }
+}
+std::string LogPath() {
+    char env[2 * MAX_PATH] = {};
+    if (GetEnvironmentVariableA("DS2REVIVAL_LOG", env, sizeof(env))) {
+        const char* bar = std::strchr(env, '|');
+        if (bar && GetFileAttributesA(bar + 1) != INVALID_FILE_ATTRIBUTES) return bar + 1;
+    }
+    std::string dir = g_plugin.ini;
+    dir = dir.substr(0, dir.rfind('\\') == std::string::npos ? 0 : dir.rfind('\\'));
+    for (const char* rel : {"\\scripts\\logs\\DS2Revival.log", "\\scripts\\logs\\DS2Revival.bw.log", "\\Broken World\\scripts\\logs\\DS2Revival.bw.log"})
+        if (GetFileAttributesA((dir + rel).c_str()) != INVALID_FILE_ATTRIBUTES) return dir + rel;
+    return "";
+}
+HANDLE Open(const std::string& what, bool folder) {   // returns the started process (test cleanup by exact PID) or null
+    SHELLEXECUTEINFOA e = {};
+    e.cbSize = sizeof(e);
+    e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    e.lpVerb = folder ? "explore" : "open";
+    e.lpFile = what.c_str();
+    e.nShow = g_noActivate ? 7 /*SW_SHOWMINNOACTIVATE*/ : SW_SHOWNORMAL;
+    if (!ShellExecuteExA(&e) && !folder) {   // no program for .log: the plain editor
+        e.lpVerb = nullptr; e.lpFile = "notepad.exe"; e.lpParameters = what.c_str();
+        if (!ShellExecuteExA(&e)) { ds2::log().Write("revivalui: could not open %s (error %lu)", what.c_str(), GetLastError()); return nullptr; }
+    }
+    if (e.hProcess) ds2::log().Write("revivalui: opened %s (process %lu)", what.c_str(), GetProcessId(e.hProcess));
+    else ds2::log().Write("revivalui: opened %s", what.c_str());
+    return e.hProcess;
+}
+void DoRestore() {
+    std::vector<std::pair<std::pair<std::string, std::string>, std::string>> ch;
+    std::vector<int> idx = CatRows(g_cat);
+    for (int i : idx) {
+        Row& r = g_rows[i];
+        r.changed = false; r.pending.clear();
+        if (!r.saved.empty() && !SameValue(r.saved.c_str(), r.g->def)) ch.push_back({{r.g->section, r.g->key}, r.g->def});
+    }
+    if (!ch.empty() && !PutSettings(ch)) return;
+    HMODULE ws = GetModuleHandleA("DS2Widescreen.asi");
+    Live_t live = ws ? reinterpret_cast<Live_t>(GetProcAddress(ws, "DS2ApplyLiveSetting")) : nullptr;
+    for (const auto& c : ch)
+        if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str()))
+            if (r->g->cls == gen::kLive && live) ds2::log().Write("revivalui: live [%s] %s=%s -> %d", c.first.first.c_str(), c.first.second.c_str(), c.second.c_str(), live(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str()));
+    for (int i : idx) LoadRowValue(g_rows[i]);
+    ds2::log().Write("revivalui: restored the defaults of category %s: %zu settings written", gen::kCategories[g_cat], ch.size());
+}
+void OnAction(int i, void* shell) {
+    (void)shell;
+    if (g_confirm) {
+        if (i == 0) DoRestore(); else ds2::log().Write("revivalui: restore defaults cancelled; nothing changed");
+        g_confirm = false;
+        RefreshPage();
+        return;
+    }
+    if (i == 0) {
+        const std::string log = LogPath();
+        LeaveExclusive();
+        Open(log.empty() ? std::string(g_plugin.ini).substr(0, std::string(g_plugin.ini).rfind('\\')) : log, log.empty());
+    } else if (i == 1) {
+        LeaveExclusive();
+        Open(std::string(g_plugin.ini).substr(0, std::string(g_plugin.ini).rfind('\\')), true);
+    } else {
+        g_confirm = true;
+        ds2::log().Write("revivalui: restore defaults of %s: asking", gen::kCategories[g_cat]);
+        RefreshPage();
+    }
+}
+
+// A notify from a window of ours. True = taken (the stock handler must not run).
+bool OnNotify(const char* notify, void* window, void* shell) {
+    if (!window) return false;
+    if (window == g_tab) {
+        ds2::log().Write("revivalui: Revival tab pressed (%s)", notify);
+        if (!g_built) BuildPage(shell);
+        if (!g_built) {   // could not make the page: take the tab away; the clone's own message ("show_options_game") shows the Game page
+            if (g_tab) g_setVisible(g_tab, false);
+            return false;
+        }
+        if (!g_loaded) LoadAll();
+        ShowPage(shell, true);
+        return true;
+    }
+    if (!g_built) return false;
+    for (int i = 0; i < 3; ++i)
+        if (window == g_act[i]) { OnAction(i, shell); return true; }
+    if (window == g_more) { ++g_helpPage; UpdateHelp(); ds2::log().Write("revivalui: help page %d", g_helpPage + 1); return true; }
+    if (window == g_catPrev || window == g_catNext || window == g_catBtn) {
+        g_cat = (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+        g_page = 0;
+        g_helpRow = -1;
+        ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]);
+        RefreshPage();
+        return true;
+    }
+    if (window == g_pagePrev || window == g_pageNext || window == g_pageBtn) {
+        const int pages = PageCount();
+        g_page = (g_page + (window == g_pagePrev ? pages - 1 : 1)) % pages;
+        g_helpRow = -1;
+        ds2::log().Write("revivalui: page %d of %d", g_page + 1, pages);
+        RefreshPage();
+        return true;
+    }
+    if (Slot* s = SlotOf(window)) {
+        if (g_settingSlider) return true;   // the page's own SetRange / SetValue, not the player
+        Row& r = g_rows[s->row];
+        g_helpRow = s->row;
+        if (GreyReason(s->row)) {   // no effect with the other choices: the press is taken, nothing changes, the help says why
+            ds2::log().Write("revivalui: %s is greyed; press ignored", r.ref.c_str());
+            ShowSlot(*s);
+            UpdateHelp();
+            return true;
+        }
+        if (window == s->slider) {   // the slider moved (mouse drag, click, arrows, pad): read where it is now
+            static auto getValue = Export<ThisInt_t>("?GetValue@UISlider@@QAEHXZ");
+            int v = getValue ? getValue(s->slider) : r.cur;
+            if (v < 0) v = 0;
+            if (v >= static_cast<int>(r.choices.size())) v = static_cast<int>(r.choices.size()) - 1;
+            if (v == r.cur) { UpdateHelp(); return true; }
+            r.cur = v;
+        } else {
+            r.cur = (r.cur + 1) % static_cast<int>(r.choices.size());
+        }
+        r.offGrid = false;
+        r.pending = r.choices[r.cur].value;
+        const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
+        r.changed = !SameValue(r.pending.c_str(), was.c_str());
+        ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
+        RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
+        return true;
+    }
+    return false;
+}
+
+// ---- the UI event dispatcher ---------------------------------------------------------------------------------------------------------
+// SendNotify (exported) ends in "call getter; mov edx,[eax]; ... call [edx+0x28]": the getter is `mov eax,[global]; ret`, so the
+// dispatcher object is the global's value; slot 10 (offset 0x28) is Notify(gpstring const&, UIWindow*).
+void* FindDispatcher() {
+    const BYTE* f = Export<const BYTE*>("?SendNotify@UIShell@@AAEXPBD00@Z");
+    if (!f) return nullptr;
+    bool slotCall = false;
+    const BYTE* getter = nullptr;
+    for (int i = 0; i < 0x60; ++i) {
+        if (!getter && f[i] == 0xE8) {
+            const BYTE* t = f + i + 5 + *reinterpret_cast<const LONG*>(f + i + 1);
+            if (t[0] == 0xA1 && t[5] == 0xC3) getter = t;
+        }
+        if (f[i] == 0xFF && f[i + 1] == 0x52 && f[i + 2] == 0x28) slotCall = true;
+    }
+    if (!getter || !slotCall) return nullptr;
+    return **reinterpret_cast<void***>(const_cast<BYTE*>(getter) + 1);
+}
+void __fastcall HookedNotify(void* self, void*, const char** notify, void* window);
+ds2::VtableHook g_notifyHook(10, reinterpret_cast<void*>(HookedNotify));
+// The message sink (the same object, slot 4: OnWindowMessage(message, window)). The arrows of a slider cloned from a stock one post
+// "button pressed" (message 9) and nothing else: the stock slider template gives them no "step the parent" message of their own (the
+// stock page's arrows are served by that page's own code, which a clone does not have). So a press of one of our slider arrows steps
+// the slider here by one position, through SetValue with notification, the same path as a track click (message 0x57 and the
+// slider's change notify, which OnNotify already reads). Found with the message log below (DS2_REVIVALUI_TEST): a click on an arrow
+// gave messages 11, 3, 4, 9, 11, 12 from the arrow, none to the slider.
+void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window);
+ds2::VtableHook g_msgHook(4, reinterpret_cast<void*>(HookedMsg));
+bool g_logMsgs;
+void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
+    if (m && window && !g_failed && g_built) {
+        if (g_logMsgs) {
+            const char* n = WinName(window);
+            if (std::strstr(n, "rev_") || std::strstr(n, "slider")) ds2::log().Write("revivalui: msg %u from '%s' (%p)", m[0], n, window);
+        }
+        if (m[0] == 9) {
+            for (Slot& s : g_slots) {
+                if (s.row < 0 || !s.slider || (window != s.sl && window != s.sr)) continue;
+                static auto getValue = Export<ThisInt_t>("?GetValue@UISlider@@QAEHXZ");
+                static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
+                if (getValue && setValue && !GreyReason(s.row)) {
+                    const int v = getValue(s.slider) + (window == s.sr ? 1 : -1);
+                    if (v >= 0 && v < static_cast<int>(g_rows[s.row].choices.size())) setValue(s.slider, v, true);
+                }
+                break;
+            }
+        }
+    }
+    g_msgHook.Original<void(__thiscall*)(void*, const unsigned*, void*)>(self)(self, m, window);
+}
+void __fastcall HookedNotify(void* self, void*, const char** notify, void* window) {
+    const char* n = notify && *notify ? *notify : "";
+    if (!g_failed && g_tab) {
+        if (std::strncmp(n, "modal_", 6) && std::strncmp(n, "dialog_box_", 11)) ds2::log().Detail("revivalui: notify '%s' from '%s' (%p)", n, WinName(window), window);
+        __try {
+            if (OnNotify(n, window, Shell())) return;
+            if (!std::strncmp(n, "show_options_", 13) && g_pageUp) ShowPage(Shell(), false);   // another stock tab: the stock handler shows its page
+            if (!std::strcmp(n, "set_options")) { Apply(); ShowPage(Shell(), false); }
+            if (!std::strcmp(n, "cancel_options")) { Discard(); ShowPage(Shell(), false); }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            g_failed = true;
+            ds2::log().Write("FAIL revivalui: exception %08lX while handling '%s'; the page is off for this run", GetExceptionCode(), n);
+        }
+    }
+    g_notifyHook.Original<Notify_t>(self)(self, notify, window);
+}
+
+// ---- the tabs ------------------------------------------------------------------------------------------------------------------
+// Five tabs have to fit where the stock four are (the frame's inner edge): all five share the stock tabs' span, so the stock tabs get
+// narrower by a fifth. A tab's label window is a child with its own rectangle; it keeps its place inside the tab (the stock proportions,
+// read from the first stock tab before anything is moved). Everything is derived from the live windows, so it follows the front end,
+// the world's shifted layout, Broken World's 1024x768 layout and any HUD scale.
+bool LayoutTabs(void* shell, void* opt) {
+    static const char* const stock[4] = {"video", "audio", "input", "game"};
+    void* tab[5];
+    void* txt[5];
+    char nm[40];
+    for (int i = 0; i < 4; ++i) {
+        std::snprintf(nm, sizeof(nm), "tab_%s", stock[i]);
+        tab[i] = g_find(shell, nm, "options");
+        std::snprintf(nm, sizeof(nm), "tab_%s_text", stock[i]);
+        txt[i] = g_find(shell, nm, "options");
+        if (!tab[i] || !txt[i]) return false;
+    }
+    tab[4] = g_tab;
+    txt[4] = ChildOf(opt, g_tab, "_text");
+    if (!txt[4]) return false;
+    const int x0 = g_getPosX(tab[0]), x1 = g_getPosX(tab[3]) + g_getW(tab[3]), w0 = g_getW(tab[0]);
+    if (w0 <= 0 || x1 <= x0) return false;
+    // the label's offsets inside its tab, as fractions of the tab's width (taken from the stock "Video" tab)
+    const float fl = static_cast<float>(g_getPosX(txt[0]) - g_getPosX(tab[0])) / w0;
+    const float fr = static_cast<float>(g_getPosX(txt[0]) + g_getW(txt[0]) - g_getPosX(tab[0])) / w0;
+    const int span = x1 - x0;
+    for (int i = 0; i < 4; ++i) {
+        const std::string t = GetText(txt[i]);
+        ds2::log().Write("revivalui: stock tab text %d = '%s' (first bytes %02X %02X)", i, t.c_str(), t.size() > 0 ? static_cast<unsigned char>(t[0]) : 0, t.size() > 1 ? static_cast<unsigned char>(t[1]) : 0);
+    }
+    ds2::log().Write("revivalui: tabs span x %d..%d (stock width %d), label offsets %.2f..%.2f", x0, x1, w0, fl, fr);
+    for (int i = 0; i < 5; ++i) {
+        const int L = x0 + span * i / 5, R = x0 + span * (i + 1) / 5, w = R - L;
+        const int ref = i < 4 ? i : 3;   // the new tab's own rectangle is the template's (front-end) one: take the height from the stock "Game" tab
+        const int ty = g_getPosY(tab[ref]), th = g_getH(tab[ref]);
+        const int cy = g_getPosY(txt[ref]), ch = g_getH(txt[ref]);
+        g_setRect(tab[i], L, R, ty, ty + th, false);
+        g_setRect(txt[i], L + static_cast<int>(w * fl), L + static_cast<int>(w * fr), cy, cy + ch, false);
+    }
+    return true;
+}
+
+// ---- test hook ------------------------------------------------------------------------------------------------------------------
+// Only when the environment variable DS2_REVIVALUI_TEST is set (tests, never in a player's game): a file "revivalui_test.cmd" next to the
+// settings file is read once per frame and deleted; "options" does what the Options button does (notify "options"), "page" presses the
+// Revival tab. It lets a test open the page where the harness's virtual mouse cannot hit the buttons (a world rendered larger than the window).
+bool g_testHook;
+void* FindDispatcher();
+const void* MsgStr(bool ok) { static GStr* a = new GStr("set_options"); static GStr* b = new GStr("cancel_options"); return ok ? a->p() : b->p(); }
+const void* OptionsStr() { static GStr* g = new GStr("options"); return g->p(); }
+void* OptionsSender(void* shell) {   // the front end's handler wants the button that sent the message: the main menu's "options" button, found by name
+    for (const char* in : {"main_menu", "frontend", "front_end", "main", "in_game_menu"}) {
+        void* ifc = g_findIface(shell, in);
+        if (!ifc) continue;
+        for (void* w : Windows(ifc)) {
+            const char* n = WinName(w);
+            if (std::strstr(n, "options") && !std::strstr(n, "text")) { ds2::log().Write("revivalui: test: sender '%s' in '%s'", n, in); return w; }
+        }
+    }
+    return nullptr;
+}
+void LogRects(void* shell) {   // test only: where the page's controls are (interface coordinates, centres), for the mouse test
+    auto one = [&](const char* name, void* w) {
+        if (w) ds2::log().Write("revivalui: rect %s %d %d (%dx%d)", name, g_getPosX(w) + g_getW(w) / 2, g_getPosY(w) + g_getH(w) / 2, g_getW(w), g_getH(w));
+    };
+    one("cat_prev", g_catPrev); one("cat_mid", g_catBtn); one("cat_next", g_catNext);
+    one("page_prev", g_pagePrev); one("page_next", g_pageNext); one("more", g_more);
+    for (int i = 0; i < 3; ++i) { char n[16]; std::snprintf(n, sizeof(n), "act%d", i); one(n, g_act[i]); }
+    for (int i = 0; i < kSlots; ++i) {
+        char n[24];
+        std::snprintf(n, sizeof(n), "slot%d_btn", i); one(n, g_slots[i].btn);
+        std::snprintf(n, sizeof(n), "slot%d_left", i); one(n, g_slots[i].sl);
+        std::snprintf(n, sizeof(n), "slot%d_right", i); one(n, g_slots[i].sr);
+        std::snprintf(n, sizeof(n), "slot%d_thumb", i); one(n, g_slots[i].st);
+    }
+    one("ok", g_find(shell, "button_ok", "options")); one("cancel", g_find(shell, "button_cancel", "options")); one("tab_revival", g_tab);
+}
+void BumpSlider(const Slot& s) {   // test only: a slider moves one position first, as the pad's Right does
+    if (s.row < 0 || gen::kRows[s.row].kind != gen::kNumber || GreyReason(s.row)) return;
+    static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
+    if (setValue) setValue(s.slider, (g_rows[s.row].cur + 1) % static_cast<int>(g_rows[s.row].choices.size()), false);
+}
+void TestCommands(void* shell) {
+    char path[MAX_PATH];
+    std::snprintf(path, sizeof(path), "%s", g_plugin.ini);
+    char* slash = std::strrchr(path, '\\');
+    if (!slash) return;
+    strcpy_s(slash + 1, 24, "revivalui_test.cmd");
+    FILE* f = nullptr;
+    fopen_s(&f, path, "rb");
+    if (!f) return;
+    char cmd[32] = {};
+    std::fread(cmd, 1, sizeof(cmd) - 1, f);
+    std::fclose(f);
+    std::remove(path);
+    ds2::log().Write("revivalui: test command '%.8s'", cmd);
+    if (!std::strncmp(cmd, "options", 7)) {
+        void* d = FindDispatcher();
+        const char** s = reinterpret_cast<const char**>(const_cast<void*>(OptionsStr()));
+        void* from = OptionsSender(shell);
+        if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, s, from ? from : g_find(shell, "tab_video", "options"));
+    } else if (!std::strncmp(cmd, "row", 3) && cmd[3] >= '0' && cmd[3] <= '5' && g_built) {   // press slot N (0-based) of the page shown
+        const Slot& s = g_slots[cmd[3] - '0'];
+        BumpSlider(s);
+        OnNotify("", s.slider && s.row >= 0 && gen::kRows[s.row].kind == gen::kNumber ? s.slider : s.btn, shell);
+    } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category
+        OnNotify("", g_catNext, shell);
+    } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
+        OnNotify("", g_act[cmd[3] - '0'], shell);
+    } else if (!std::strncmp(cmd, "rects", 5) && g_built) {
+        LogRects(shell);
+    } else if (!std::strncmp(cmd, "more", 4) && g_built) {
+        OnNotify("", g_more, shell);
+    } else if (!std::strncmp(cmd, "next", 4) && g_built) {   // next page
+        OnNotify("", g_pageNext, shell);
+    } else if (!std::strncmp(cmd, "show", 4)) {   // show the Options interface itself (the front end's Options button did not answer the harness)
+        g_showOnTop(shell, OptionsStr());
+    } else if (!std::strncmp(cmd, "ok", 2) || !std::strncmp(cmd, "cancel", 6)) {   // what the OK / Cancel buttons send
+        void* d = FindDispatcher();
+        const void* m = cmd[0] == 'o' ? MsgStr(true) : MsgStr(false);
+        if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(m)), g_find(shell, cmd[0] == 'o' ? "button_ok" : "button_cancel", "options"));
+    } else if (!std::strncmp(cmd, "page", 4) && g_tab && !g_failed) {
+        __try { OnNotify("show_options_game", g_tab, shell); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; }
+    }
+}
+
+// ---- per frame -----------------------------------------------------------------------------------------------------------------
+GStr* g_optionsName;
+void Tick() {
+    void* shell = Shell();
+    if (!shell) return;
+    if (g_testHook) TestCommands(shell);
+    if (g_failed) {   // something broke: take our tab away (if it is still the one in the dialog) so the Options menu is the game's own
+        static bool taken;
+        if (g_tab && !taken) {
+            taken = true;
+            if (g_find(shell, "tab_revival", "options") == g_tab) g_setVisible(g_tab, false);
+            if (g_pageUp) ShowPage(shell, false);
+        }
+        return;
+    }
+    if (!g_optionsName) g_optionsName = new GStr("options");
+    static bool hooked;
+    if (!hooked) {
+        hooked = true;
+        void* d = FindDispatcher();
+        ds2::log().Write("revivalui: UI event dispatcher %p", d);
+        if (d) g_notifyHook.Install(d);
+        if (d) g_msgHook.Install(d);
+        g_logMsgs = g_testHook;
+    }
+    void* opt = g_findIface(shell, "options");
+    if (!opt) {   // no Options dialog at all (the world dropped it): nothing of ours is up any more
+        if (g_pageUp || g_loaded) { Discard(); g_pageUp = false; g_built = false; }
+        return;
+    }
+    // The front end and the world each build their own "options" interface (the world's is new): a tab or page of the old one is gone.
+    if (g_tab && g_find(shell, "tab_revival", "options") != g_tab) {
+        ds2::log().Write("revivalui: the options interface was rebuilt; making the tab again");
+        Discard();
+        g_tab = nullptr; g_built = false; g_pageUp = false;
+    }
+    if (g_built && !g_findIface(shell, "options_revival")) { g_built = false; g_pageUp = false; }
+    if (!g_tab) {
+        InitRows();
+        if (g_find(shell, "tab_revival", "options")) { g_failed = true; ds2::log().Write("FAIL revivalui: a Revival tab exists that this plugin did not make; off for this run"); return; }
+        g_tab = g_create(shell, "options", "ui:interfaces:backend:options:options:tab_game", "tab_revival");
+        if (!g_tab) { g_failed = true; ds2::log().Write("FAIL revivalui: the tab clone failed"); return; }
+        SetText(ChildOf(opt, g_tab, "_text"), "Revival");
+        if (!LayoutTabs(shell, opt)) {
+            g_setVisible(g_tab, false);
+            g_failed = true;
+            ds2::log().Write("FAIL revivalui: the stock tabs were not found; no Revival tab");
+            return;
+        }
+    }
+    // A tab is a radio button: when the dialog is opened again the game shows its own page, but the Revival tab can still be checked from
+    // the last time (then two tabs read as checked and the controller's LB / RB step from the wrong one). Uncheck it while our page is down.
+    {
+        static GetBool_t getCheck = Export<GetBool_t>("?GetCheck@UITab@@QAE_NXZ");
+        static SetBool_t setCheck = Export<SetBool_t>("?SetCheck@UITab@@QAEX_N@Z");
+        if (getCheck && setCheck && !g_pageUp && g_tab && getCheck(g_tab)) {
+            setCheck(g_tab, false);
+            ds2::log().Write("revivalui: the Revival tab was still checked while its page is down; unchecked");
+        }
+    }
+    // The help line follows the pad's focus (DS2Controller exports the focused window); without the controller it follows the last press.
+    if (g_pageUp && g_built) {
+        static void* last;
+        HMODULE cm = GetModuleHandleA("DS2Controller.asi");
+        auto focused = cm ? reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(cm, "DS2Pad_FocusedWindow")) : nullptr;
+        void* f = focused ? focused() : nullptr;
+        if (f != last) {
+            last = f;
+            for (const Slot& s : g_slots)
+                if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
+        }
+    }
+    // The dialog was closed some way other than OK or Cancel (Escape, the world closing it): our page's unsaved choices go.
+    if (!g_ifaceVisible(shell, g_optionsName->p()) && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
+}
+
+LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l);
+WNDPROC g_prevProc;
+constexpr UINT kWm = WM_APP + 0x1E3;
+bool g_posted, g_menu;
+
+LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == kWm) {
+        g_posted = false;
+        __try { Tick(); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
+        if (g_menu) revmenu::OnFrame();   // the main-menu button and menu (menu.cpp), independent of the Options page's state
+        return 0;
+    }
+    return CallWindowProcA(g_prevProc, h, m, w, l);
+}
+
+void OnFrame(IDirect3DDevice9* dev) {
+    if (!g_wnd) {
+        D3DDEVICE_CREATION_PARAMETERS cp = {};
+        if (dev && SUCCEEDED(dev->GetCreationParameters(&cp)) && cp.hFocusWindow && IsWindow(cp.hFocusWindow)) {
+            g_prevProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(cp.hFocusWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(WndProc)));
+            if (g_prevProc) g_wnd = cp.hFocusWindow;
+        }
+    }
+    if (g_wnd && !g_posted) { g_posted = true; PostMessageA(g_wnd, kWm, 0, 0); }
+}
+
+}  // namespace
+
+BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    DisableThreadLibraryCalls(self);
+    if (!ds2::StartPlugin(self, "DS2RevivalUI", g_plugin)) return TRUE;
+    ds2::Ini ini(g_plugin.ini);
+    if (!ini.Bool("RevivalUI", "Enabled", true)) {
+        ds2::log().Write("revivalui: off ([RevivalUI] Enabled=0 in %s); the Options menu stays the game's own", g_plugin.ini);
+        return TRUE;
+    }
+    g_noActivate = GetEnvironmentVariableA("DS2_REVIVALUI_NOACTIVATE", nullptr, 0) > 0;
+    g_testHook = GetEnvironmentVariableA("DS2_REVIVALUI_TEST", nullptr, 0) > 0;
+    g_shellSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
+    g_find = Export<Find_t>("?FindUIWindow@UIShell@@QAEPAVUIWindow@@PBD0@Z");
+    g_create = Export<Create_t>("?CreateUIWindow@UIShell@@QAEPAVUIWindow@@PBD00@Z");
+    g_findIface = Export<FindIface_t>("?FindInterface@UIShell@@QAEPAUGUInterface@@PBD@Z");
+    g_setRect = Export<SetRect_t>("?FUBI_RENAME_SetRect@UIWindow@@QAEXHHHH_N@Z");
+    g_setVisible = Export<SetVisible_t>("?FUBI_RENAME_SetVisible@UIWindow@@QAEX_N@Z");
+    g_setText = Export<SetText_t>("?SetText@UIText@@AAEXABV?$gpbstring@D@@_N@Z");
+    g_getUIText = Export<GetUIText_t>("?GetUIText@UIText@@SAPAV1@PAVUIWindow@@@Z");
+    g_getText = Export<GetText_t>("?GetText@UIText@@ABEXAAV?$gpbstring@D@@@Z");
+    g_addBlank = Export<IfaceStr_t>("?AddBlankInterface@UIShell@@QAEXABV?$gpbstring@D@@@Z");
+    g_showOnTop = Export<IfaceStr_t>("?ShowInterfaceOnTop@UIShell@@QAEXABV?$gpbstring@D@@@Z");
+    g_hideIface = Export<IfaceStr_t>("?HideInterface@UIShell@@QAEXABV?$gpbstring@D@@@Z");
+    g_ifaceVisible = Export<IfaceBool_t>("?IsInterfaceVisible@UIShell@@QAE_NABV?$gpbstring@D@@@Z");
+    g_getPosX = Export<ThisInt_t>("?GetPositionX@UIWindow@@QBEHXZ");
+    g_getPosY = Export<ThisInt_t>("?GetPositionY@UIWindow@@QBEHXZ");
+    g_getW = Export<ThisInt_t>("?GetWidth@UIWindow@@QBEHXZ");
+    g_getH = Export<ThisInt_t>("?GetHeight@UIWindow@@QBEHXZ");
+    const DWORD getString = reinterpret_cast<DWORD>(Export<void*>("?FUBI_RENAME_GetString@Config@@QBE?AV?$gpbstring@D@@PBD0@Z"));
+    const DWORD ctor = getString ? CallTarget(getString + 12) : 0, dtor = getString ? CallTarget(getString + 38) : 0;
+    if (!g_shellSingleton || !g_find || !g_create || !g_findIface || !g_setRect || !g_setVisible || !g_setText || !g_addBlank || !g_showOnTop ||
+        !g_hideIface || !g_ifaceVisible || !ctor || !dtor ||
+        std::memcmp(reinterpret_cast<void*>(ctor), kStrCtorHead, sizeof(kStrCtorHead)) != 0 ||
+        std::memcmp(reinterpret_cast<void*>(dtor), kStrDtorHead, sizeof(kStrDtorHead)) != 0) {
+        ds2::log().Write("SKIP revivalui: an engine export or the string helpers were not found");
+        return TRUE;
+    }
+    g_strCtor = reinterpret_cast<StrCtor_t>(ctor);
+    g_strDtor = reinterpret_cast<StrDtor_t>(dtor);
+    const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2RevivalUI");
+    if (!hub) { ds2::log().Write("SKIP revivalui: no usable d3d hub"); return TRUE; }
+    ds2::d3dhub::Callbacks cb;
+    cb.name = "DS2RevivalUI";
+    cb.priority = 950;
+    cb.Frame = OnFrame;
+    hub->Register(&cb);
+    g_menu = revmenu::Init(&g_plugin);
+    return TRUE;
+}

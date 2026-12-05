@@ -555,3 +555,24 @@ void InstallCamera(const ds2::Ini& ini) {
 }
 
 }  // namespace widescreen
+
+// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi, docs/handoff/ingame-settings-spike.md).
+// Returns 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the hook the value drives was not
+// installed at start-up because the value was off). [Camera] FogDistance is read by HookFogNearFar at every fog update, so a new
+// value takes effect at the next one.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value || _stricmp(section, "Camera") != 0) return 0;
+    if (_stricmp(key, "KeepView") == 0) {   // read at every arrival (the settle step of the view memory); the memory itself runs whenever the hooks are up
+        if (!g_viewReady) return -1;
+        g_keepView = std::atoi(value) != 0;
+        ds2::log().Write("camera: KeepView changed live to %d", g_keepView ? 1 : 0);
+        return 1;
+    }
+    if (_stricmp(key, "FogDistance") != 0) return 0;
+    if (!g_fogNearFar) return -1;
+    float v = static_cast<float>(std::atof(value));
+    g_fogExtra = v > 40.0f ? 40.0f : v > 0 ? v : 0;
+    ds2::log().Write("camera: FogDistance changed live to %.1f m", g_fogExtra);
+    return 1;
+}

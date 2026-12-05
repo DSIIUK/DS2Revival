@@ -11,7 +11,30 @@ renamed to `.asi.old` at the first start of the game).
 Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
 
-**{tag} is a test build, not a release.** It is 1.5.9 plus one new setting, which does nothing until you turn it on:
+**{tag} is a test build, not a release.** It is 1.5.9 plus the changes below. Please try it and report what is wrong, missing or
+unclear; the settings page in particular is new and has only been tested on our own PCs.
+- **Every setting in the game: Options > Revival.** The Options menu has a fifth tab, "Revival", with every setting of `DS2Revival.ini`
+  that is a switch, a choice or a number (124 of them), sorted into 17 categories (Window, Menus, Interface, Image quality, Camera, ...).
+  Pick the category with the `<` `>` buttons at the top; six settings per page. The explanation of the setting you point at (or focus with a
+  controller) is shown at the bottom, with a "More" button when it is long. A setting that does nothing with your other choices is greyed out
+  and says why. Numbers have a slider. Changes are written to `DS2Revival.ini` when you press OK; Cancel drops them. The camera's fog
+  distance and Keep view apply at once, everything else at the next start of the game. Three buttons under the settings: "Open log", "Open
+  game folder" and "Restore defaults" (the shown category only; it asks first). Text values (paths, host names, key names) are not on the
+  page; edit the file for those. Works in the main menu and in the world, in Dungeon Siege II and Broken World, with mouse and controller.
+  The page is English; a Polish game gets Polish category names, buttons and the most used labels (the explanations stay English). Don't
+  want it? `[RevivalUI] Enabled=0`. New plugin file: `scripts\DS2RevivalUI.asi`.
+  Not tested yet: the game's own exclusive fullscreen (`Mode=off` / `fullscreen`), a physical controller (tested with a simulated one),
+  other translated games, and the Polish wording.
+- **Preview: a "Revival" button in the main menu** (off by default; turn on "Revival button (preview)" under Options > Revival > Menus, then
+  restart the game). It opens a menu of our own, the future home of player tools such as a save browser, a save fixer and a map viewer.
+  So far those entries only say "Coming soon"; "Version and Log" shows the DS2 Revival version and where the log is. We'd like to know
+  whether the button and the menu work and look right on your screen, with mouse and controller (mouse clicks on it have not been tested
+  by us yet).
+- **Hero inventory pages are off by default again (`[Fixes] InventoryPages=1`); the Storage Vault keeps its 9 pages.** Pages on the hero's own
+  inventory are off again after player feedback. If your settings file still has the old default `9` it changes to `1` once at the first
+  start; a value you set yourself stays. Items already on a hero's pages 2 and up are not lost: at the next single player load they are moved
+  to new Storage Vault pages (a short note "Moved to Vault pages X-Y" appears on the vault, and the log lists them). Saving waits until the
+  move is safely in the save. Thanks to InconspicuousBlackVan for the feedback.
 - **See the world further out without things popping in: `[Camera] ViewDistance`** (metres, `50` to `90`, e.g. `75`; empty = off, as
   before). The game only loads the ground and the objects about 45 m around your party, and its fog hides where that ends. With
   `FogDistance` (1.5.8) you can see past that line, so trees, rocks and monsters appear in front of you as you walk. ViewDistance makes

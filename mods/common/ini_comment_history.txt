@@ -1506,3 +1506,161 @@
 ; What is loaded beyond the game's own 45 m is only shown: it does not start to act until you come as close as the game would let it act.
 ; Use it with FogDistance. 50 to 90, e.g. 75; more uses more memory and time when a region loads. Dungeon Siege II, single player only (it
 ; switches itself off in a multiplayer game and in Broken World). Empty = the game's 45 m.
+
+; Hero inventory pages (the carried items, not the worn ones), 1 to 20 (default 1 = off, the game's own single pack). Arrows and "Page N of M" on the
+; inventory window (I). Pages work in single player. In multiplayer (hosting or joining, also a Party Mode game alone) the pack shows page 1 only,
+; as in the unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_pack_<hero>_p<N>). Page 1 is
+; always the real pack: a game without this plugin shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+; While pages are off (1) and the Storage Vault has pages (StashPages above 1), any items still on a hero's extra pages (from an earlier setting of 2 or
+; more) are moved to new Storage Vault pages at the next single player load, so you keep access to them; the log says how many.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [RevivalUI]                          DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and
+;    TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the
+;    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; ======================================================================================================================
+; DS2RevivalUI.asi - the "Revival" page in the game's own Options menu
+; ======================================================================================================================
+
+; 1 = the Options menu has a "Revival" tab with the most used settings of this file. 0 = no tab (the Options menu stays the game's own).
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and
+;    TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the
+;    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with the most used settings of this file as switches, choice
+; buttons and sliders. A change is written to this file when you press OK; Cancel drops it. Settings marked "restart" apply at the
+; next start of the game, the others at once. 0 = no tab (the Options menu stays the game's own). The page follows the game's
+; language (Polish and Russian wording for the labels; English otherwise).
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with the settings of this file in categories (Display, Graphics, ...):
+; switches, choice buttons and sliders, the explanation of the focused setting at the bottom, and settings that do nothing with your other
+; choices greyed out. A change is written to this file when you press OK; Cancel drops it. The camera's fog settings apply at once, all
+; others at the next start of the game. Text values (paths, host names, key names) and developer switches are not on the page: edit this
+; file for them. 0 = no tab (the Options menu stays the game's own). The page is English; with a Polish game some of its
+; texts are Polish (the explanations stay English).
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number,
+; in 17 categories (Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings
+; per page (Page < >), switches and choice buttons change when you press them, numbers have a slider. The explanation of the setting you point
+; at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part. A setting that does nothing with your
+; other choices is greyed out and says why. A change is written to this file when you press OK; Cancel drops it. The camera's fog distance
+; and Keep view apply at once, all others at the next start of the game. Three buttons under the settings: "Open log" (the log file in your
+; text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its
+; default; it asks first and is written at once). Text values (paths, host names, key names) and developer switches are not on the page:
+; edit this file for them. 0 = no tab (the Options menu stays the game's own). The page is English; with a Polish game the category
+; names, buttons and the most used labels are Polish (the explanations stay English).
+
+; 1 = the main menu has a "Revival" button (between Options and About) that opens a menu of player tools. It is a first skeleton: the tools
+; themselves (save browser, save fixer, ...) come later. 0 = the main menu stays the game's own.
+
+; A "Revival" button in the main menu (between Options and About) that opens a menu for player tools. This is a preview: so far it only shows
+; the DS2 Revival version and where the log is; the tools themselves (save browser, save fixer, map viewer) come later. 1 = the button is
+; there (from the next start of the game); 0 = the main menu stays the game's own.

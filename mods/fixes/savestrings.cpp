@@ -49,6 +49,8 @@ struct GpbString {
 using Reader_t = void(__fastcall*)(void* xfer, void* edx, const GpbString* label, GpbString* value);
 Reader_t g_reader;
 std::atomic<unsigned> g_stripped{0}, g_strippedBytes{0};
+void (*g_keyTap)(const char* key) = nullptr;   // set by the Storage Vault code (SetJournalKeyTap): told every journal key a load reads
+bool g_fixOn = false;                          // [Fixes] FixSaveStringGrowth: the journal strings lose their padding
 
 bool IsJournalLabel(const GpbString* label) {
     if (!label || !label->data) return false;
@@ -60,6 +62,8 @@ void __fastcall HookReader(void* xfer, void* edx, const GpbString* label, GpbStr
     g_reader(xfer, edx, label, value);
     // The xfer object's byte at +0x10 is 0 while loading (the reader itself tests it). Writing stores what is there.
     if (*(reinterpret_cast<const BYTE*>(xfer) + 0x10) != 0 || !value || !value->data || !IsJournalLabel(label)) return;
+    if (g_keyTap && std::strcmp(label->data, "key") == 0) g_keyTap(value->data);
+    if (!g_fixOn) return;
     DWORD* head = reinterpret_cast<DWORD*>(value->data);
     DWORD len = head[-3];
     if (head[-1] != 0 || len < 2 || len > (1u << 20)) return;
@@ -76,8 +80,13 @@ void __fastcall HookReader(void* xfer, void* edx, const GpbString* label, GpbStr
 
 }  // namespace
 
+// The Storage Vault code asks to be told the journal keys a load reads (it cannot list the journal's map otherwise); the reader is then
+// hooked even when FixSaveStringGrowth is 0 (the hook only forwards the keys in that case). Call before InstallSaveStringGrowth.
+void SetJournalKeyTap(void (*tap)(const char* key)) { g_keyTap = tap; }
+
 void InstallSaveStringGrowth(const ds2::Ini& ini) {
-    if (!ini.Bool("Fixes", "FixSaveStringGrowth", true)) return;
+    g_fixOn = ini.Bool("Fixes", "FixSaveStringGrowth", true);
+    if (!g_fixOn && !g_keyTap) return;
     DWORD entry = ds2::FindUnique(kReaderEntry);
     DWORD site = ds2::FindUnique(kResizeSite);
     if (!entry || !site || site < entry || site - entry > 0x100) {
@@ -86,7 +95,8 @@ void InstallSaveStringGrowth(const ds2::Ini& ini) {
     }
     static const BYTE plusOne[] = {0x8D, 0x43, 0x01};   // size + 1 into the length argument
     static const BYTE plain[] = {0x89, 0xD8, 0x90};     // size into it (padded with a nop)
-    if (!ds2::PatchBytes(site + kLeaOffset, plusOne, plain, sizeof(plain), "FixSaveStringGrowth (strings read from a save keep their stored length)")) return;
+    if (g_fixOn && !ds2::PatchBytes(site + kLeaOffset, plusOne, plain, sizeof(plain), "FixSaveStringGrowth (strings read from a save keep their stored length)")) g_fixOn = false;
+    if (!g_fixOn && !g_keyTap) return;
     g_reader = static_cast<Reader_t>(ds2::DetourOrChain(entry, kEntryPrologue, sizeof(kEntryPrologue), reinterpret_cast<void*>(HookReader),
                                                         "FixSaveStringGrowth (journal strings lose old padding)"));
     ds2::log().Detail("FixSaveStringGrowth: reader %08lX, resize length at %08lX", entry, site + kLeaOffset);
