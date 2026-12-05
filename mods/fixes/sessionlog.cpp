@@ -237,3 +237,21 @@ void InstallSessionLog(const ds2::Ini& ini, ds2::Exe kind) {
                      (ch & IMAGE_FILE_LARGE_ADDRESS_AWARE) ? "IS" : "is NOT", (ch & IMAGE_FILE_LARGE_ADDRESS_AWARE) ? "set" : "clear",
                      si.lpMaximumApplicationAddress, static_cast<unsigned>((reinterpret_cast<ULONG_PTR>(si.lpMaximumApplicationAddress) + 1) >> 20));
 }
+
+// [Logging] SessionLog / SessionLogSeconds changed while the game runs (DS2ApplyLiveSetting): the log line and the period are read at each
+// frame / minute. -1 when the worker thread was not made at start-up (SessionLog was off) or the whole session log was skipped.
+int ApplyLiveSessionLog(const char* key, const char* value) {
+    if (!g_periodTicks) return -1;   // InstallSessionLog returned early (SessionLog off and no profiler) or has not run
+    if (!_stricmp(key, "SessionLog")) {
+        const bool on = std::atoi(value) != 0;
+        if (on && !g_event) return -1;   // the worker thread exists only when the line was on at start-up
+        g_logLine = on;
+        ds2::log().Write("session log: SessionLog changed live to %d", on ? 1 : 0);
+        return 1;
+    }
+    int secs = std::atoi(value);
+    secs = secs < 10 ? 10 : secs > 3600 ? 3600 : secs;
+    g_periodTicks = static_cast<LONGLONG>(secs) * g_freq.QuadPart;
+    ds2::log().Write("session log: SessionLogSeconds changed live to %d s", secs);
+    return 1;
+}

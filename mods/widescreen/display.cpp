@@ -117,6 +117,7 @@ bool g_remix = false;   // RTX Remix profile (RemixProfile)
 bool g_flip = false;    // FlipModel is on: a game window smaller than the monitor is scaled by us (the flip swap effect has no Present rectangle)
 MenuScale g_menuScale = MenuScale::Sharp;
 int g_width = 0, g_height = 0;   // requested resolution (0 = desktop)
+int g_stickyW = 0, g_stickyH = 0;   // a live Resolution apply is in this OK: the stock Video page asks for the old size right after (HookSetWindowSize); cleared at the next Present
 
 HWND g_wnd = nullptr;
 WNDPROC g_origProc = nullptr;
@@ -166,6 +167,12 @@ bool FrontEndNow() {
 bool WinVirt() { return g_winMenus && g_mode == Mode::Window && g_wnd && FrontEndNow(); }
 bool Virtualized(HWND h) { return (g_mode == Mode::Borderless || WinVirt()) && h && h == g_wnd; }
 
+}   // namespace
+namespace widescreen { bool InWorldNow() {   // the game shows the world (not the front end); false when the state cannot be read
+    int cur = 0, pend = 0;
+    return ds2::d3dhub::impl::ReadWorldState(&cur, &pend) && (cur == 29 || cur == 42 || cur == 43);
+} }
+namespace {
 int MonW() { return g_mon.right - g_mon.left; }
 int MonH() { return g_mon.bottom - g_mon.top; }
 
@@ -662,6 +669,7 @@ void PerfFrame() {
 
 // Present into the destination rectangle (the hub's Present stage: it has patched the renderer's three Present calls).
 HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
+    g_stickyW = g_stickyH = 0;
     void* device = dev;
     if (g_mode == Mode::Fullscreen) {   // the game's own exclusive fullscreen: only the HUD layer's composite (hud.cpp), no fitted rectangle
         widescreen::hud::BeforePresent(dev);
@@ -781,7 +789,11 @@ void OnBeforeReset(IDirect3DDevice9* dev) {
 
 bool g_cursorOn = false;   // cursor.cpp has its hooks ([Display] CursorScale is not 1)
 
+volatile LONG g_deviceEvents = 0, g_resetFailures = 0;   // successful Reset / device creations, refused Resets (the live apply watches them)
+void OnResetFailed(IDirect3DDevice9*, HRESULT) { InterlockedIncrement(&g_resetFailures); }
+
 void OnCreated(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
+    InterlockedIncrement(&g_deviceEvents);
     NoteBackBuffer(dev, pp, big);
     if (g_cursorOn) widescreen::cursor::DeviceCreated(dev, pp->Windowed != FALSE);
     if (g_remix) {   // Remix profile: only the remix.cpp hooks (sky, off-screen passes)
@@ -793,6 +805,7 @@ void OnCreated(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big)
 }
 
 void OnAfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
+    InterlockedIncrement(&g_deviceEvents);
     NoteBackBuffer(dev, pp, big);
     if (g_cursorOn) widescreen::cursor::DeviceCreated(dev, pp->Windowed != FALSE);
 }
@@ -958,10 +971,26 @@ void WidenFrontEnd(int& w, int& h);
 // 3D scene was cut off at 800 pixels). So the request itself is widened.
 using SetWindowSize_t = DWORD(__fastcall*)(void* self, void* edx, int* wh);
 SetWindowSize_t g_setWindowSize;
+// A [Display] Resolution applied from the settings page while the front end was showing (ApplyLiveResolution): the world's size the
+// game asks for when it leaves the menus is replaced by it (0 = none waiting).
+int g_liveWorldW = 0, g_liveWorldH = 0;
+// The size a live apply has just put in place: the stock Video page, handled right after in the same OK, asks for the size its own list shows
+// (the old one). Kept until the next frame is presented.
 
 void SetVirtualSize(int w, int h);
 
 DWORD __fastcall HookSetWindowSize(void* self, void* edx, int* wh) {
+    if (g_stickyW > 0 && wh && !IsBadReadPtr(wh, 8) && (wh[0] != g_stickyW || wh[1] != g_stickyH)) {   // the stock Video page's OK, right after the Revival page's
+        ds2::log().Write("display: the stock Video page asked for %dx%d in the same OK: the Revival page's %dx%d is kept", wh[0], wh[1], g_stickyW, g_stickyH);
+        int req[2] = {g_stickyW, g_stickyH};
+        return g_setWindowSize(self, edx, req);
+    }
+    if (g_liveWorldW > 0 && wh && !IsBadReadPtr(wh, 8) && !FrontEndNow()) {   // the world's size the player chose on the settings page
+        ds2::log().Write("display: leaving the menus: the world is %dx%d (the settings page), the game asked for %dx%d", g_liveWorldW, g_liveWorldH, wh[0], wh[1]);
+        int req[2] = {g_liveWorldW, g_liveWorldH};
+        g_liveWorldW = g_liveWorldH = 0;
+        return g_setWindowSize(self, edx, req);
+    }
     if (g_winMenus && g_mode == Mode::Window && wh && !IsBadReadPtr(wh, 8)) {
         int req[2] = {wh[0], wh[1]};
         if (FrontEndNow()) {   // the front end's layout size: only the game's virtual client changes, the real window stays as the player has it
@@ -997,6 +1026,16 @@ DWORD __fastcall HookSetWindowSize(void* self, void* edx, int* wh) {
     return g_setWindowSize(self, edx, wh);
 }
 
+// The game's "set the window size" (see HookSetWindowSize), hooked once, found by signature in both exes.
+bool InstallSetSizeHook() {
+    if (g_setWindowSize) return true;
+    DWORD setSize = ds2::FindUnique("55 8B EC 81 EC D8 00 00 00 89 8D 34 FF FF FF 8B 45 08 8B 08 8B 40 04 89 4D F8 89 45 FC 8B 45 F8 3B 05 ?? ?? ?? ?? 75 17 8B 45 FC 3B 05 ?? ?? ?? ?? 75 0C");
+    if (!setSize) return false;
+    const BYTE sizeHead[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xD8, 0x00, 0x00, 0x00};
+    g_setWindowSize = static_cast<SetWindowSize_t>(ds2::Detour(setSize, sizeHead, 9, reinterpret_cast<void*>(HookSetWindowSize), "display: window size request"));
+    return g_setWindowSize != nullptr;
+}
+
 bool InstallFrontEndHooks() {
     DWORD enter = ds2::FindUnique("55 8B EC 51 51 A1 ?? ?? ?? ?? 8B 90 ?? ?? 00 00 05 ?? 00 00 00 2B 10 C7 45 F8 ?? ?? ?? ?? 89 51 ??");
     DWORD leave = ds2::FindUnique("55 8B EC 51 51 8B 41 ?? 89 45 F8 8B 41 ?? 8B 0D ?? ?? ?? ?? 89 45 FC 8D 45 F8 50 E8");
@@ -1005,9 +1044,7 @@ bool InstallFrontEndHooks() {
         ds2::log().Write("SKIP display: WideMenus - the front end's enter/leave/set-size code was not found (%08lX, %08lX, %08lX)", enter, leave, setSize);
         return false;
     }
-    const BYTE sizeHead[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xD8, 0x00, 0x00, 0x00};
-    g_setWindowSize = static_cast<SetWindowSize_t>(ds2::Detour(setSize, sizeHead, 9, reinterpret_cast<void*>(HookSetWindowSize), "display: window size request"));
-    if (!g_setWindowSize) return false;
+    if (!InstallSetSizeHook()) return false;
     const BYTE head[5] = {0x55, 0x8B, 0xEC, 0x51, 0x51};
     g_enterFrontEnd = static_cast<FrontEnd_t>(ds2::Detour(enter, head, 5, reinterpret_cast<void*>(HookEnterFrontEnd), "display: front end enter"));
     g_leaveFrontEnd = static_cast<FrontEnd_t>(ds2::Detour(leave, head, 5, reinterpret_cast<void*>(HookLeaveFrontEnd), "display: front end leave"));
@@ -1095,6 +1132,13 @@ bool g_resizing = false;
 
 void NotifyGameSize(HWND h, int w, int hh) {
     LONG ow = g_vw, oh = g_vh;
+    if (ds2::log().detail() && (w != ow || hh != oh)) {   // who asks the game's window to change size (docs/handoff/live-settings-audit.md section 8)
+        DWORD code[12];
+        const int n = ds2::d3dhub::impl::StackCode(static_cast<const DWORD*>(_AddressOfReturnAddress()), code, 12);
+        char line[200] = "";
+        for (int i = 0; i < n; ++i) sprintf_s(line + std::strlen(line), sizeof(line) - std::strlen(line), " %06lX", static_cast<unsigned long>(code[i]));
+        ds2::log().Detail("display: window size request %dx%d -> %dx%d from:%s", static_cast<int>(ow), static_cast<int>(oh), w, hh, line);
+    }
     SetVirtualSize(w, hh);
     if ((ow == g_vw && oh == g_vh) || IsIconic(h) || g_resizing) return;
     g_resizing = true;
@@ -1278,14 +1322,31 @@ bool HasArg(const char* cmd, const char* key) {
 // command line instead: the monitor's refresh rate by default ([Display] MaxFps=refresh), 0 = no cap, or a number.
 // An explicit maxfps on the command line wins.
 char g_maxFps[16] = "refresh";
+int g_startFps = -1;   // the cap given to the game on the command line (-1 = none: the game's own or an explicit maxfps=)
 
-int MaxFpsValue() {
-    if (_stricmp(g_maxFps, "refresh") != 0) return std::atoi(g_maxFps);
+// The monitor's refresh rate, or -1 when it cannot be read.
+int MonitorRate() {
     DEVMODEA dm{};
     dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) return static_cast<int>(dm.dmDisplayFrequency);
-    return -1;   // unknown: leave the game's default
+    return -1;
 }
+
+// "refresh" = the monitor's rate, "refresh-N" (N 1..20) = the rate minus N (116 at 120 Hz: the usual cap under a G-Sync / FreeSync
+// monitor's range), a number = that many frames per second, 0 = no limit. -1 = unknown (the game's own default stays).
+int MaxFpsOf(const char* text) {
+    if (_strnicmp(text, "refresh", 7) != 0) return std::atoi(text);
+    int minus = 0;
+    if (text[7] == '-') {
+        minus = std::atoi(text + 8);
+        if (minus < 1 || minus > 20) minus = 0;   // not 1..20: plain "refresh"
+    }
+    const int rate = MonitorRate();
+    if (rate < 0) return -1;
+    return rate - minus > 1 ? rate - minus : rate;
+}
+
+int MaxFpsValue() { return MaxFpsOf(g_maxFps); }
 
 // The command line without the arguments whose "key=" prefixes are listed (comma separated); never the program name.
 void StripArgs(const char* cmd, const char* keys, char* out, size_t cap) {
@@ -1366,6 +1427,8 @@ void BuildCommandLine() {
         char cap[24];
         sprintf_s(cap, " maxfps=%d", fps);
         strcat_s(extra, cap);
+        g_startFps = fps;
+        ds2::log().Write("display: MaxFps=%s -> frame cap %d fps", g_maxFps, fps);
     }
     sprintf_s(g_cmdline, "%s%s", orig, extra);
     ds2::log().Detail("display: command line +%s", extra[0] ? extra : " (nothing: set on the command line)");
@@ -1517,10 +1580,129 @@ bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH) { return FrontEndWid
 // menu stretch, no HUD layer, no INTZ depth, no sampler changes. DS2Graphics does nothing in it (no SMAA, sharpening, SSAO,
 // anisotropy; the game's own Shaders handling, fixed-function).
 
+// A setting changed while the game runs (camera.cpp's DS2ApplyLiveSetting asks): [Display] MaxFps. The game's frame limiter reads the
+// cap from the AppModule object (+0x7c, see the comment at MaxFpsValue); the member is only written when it still holds exactly the
+// cap this plugin gave the game on the command line (an int or a float of that value), so a wrong offset or an explicit maxfps= on
+// the command line is never written over. 1 = applied, -1 = a restart is needed.
+int ApplyLiveMaxFps(const char* value) {
+    if (g_startFps < 0) return -1;   // the cap was not ours (command line, Mode=off / fullscreen)
+    const int fps = MaxFpsOf(value);
+    if (fps < 0 || (fps == 0) != (g_startFps == 0)) return -1;   // "no limit" also switches vsync off on the command line: start-up only
+    auto singleton = reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(GetModuleHandleA(nullptr), "?FUBI_GetClassSingleton@AppModule@@CAPAV1@XZ"));
+    BYTE* app = singleton ? static_cast<BYTE*>(singleton()) : nullptr;
+    if (!app || IsBadWritePtr(app + 0x7c, 4)) return -1;
+    DWORD raw;
+    std::memcpy(&raw, app + 0x7c, 4);
+    float asFloat;
+    std::memcpy(&asFloat, &raw, 4);
+    static int member = 0;   // 1 = int, 2 = float: learnt when the value matched the cap given at start
+    if (!member) member = raw == static_cast<DWORD>(g_startFps) ? 1 : asFloat == static_cast<float>(g_startFps) ? 2 : 0;
+    if (!member) {
+        ds2::log().Write("display: MaxFps live: AppModule+0x7c holds 0x%08lX, not the cap %d given at start - restart needed", raw, g_startFps);
+        return -1;
+    }
+    if (member == 1) {
+        const DWORD now = static_cast<DWORD>(fps);
+        std::memcpy(app + 0x7c, &now, 4);
+    } else {
+        const float now = static_cast<float>(fps);
+        std::memcpy(app + 0x7c, &now, 4);
+    }
+    ds2::log().Write("display: MaxFps changed live to %s = %d fps (AppModule+0x7c, %s)", value, fps, member == 1 ? "int" : "float");
+    return 1;
+}
+
+// ---- class C live settings: [Display] Resolution (docs/handoff/live-settings-audit.md sections 5 and 7) --------------------------------
+// The game's own "set the window size" (AppModule, thiscall(this, int* {w, h})) is what the game itself calls when its window changes: it
+// moves the window (our MoveWindow / SetWindowPos hooks keep the real window on the monitor and tell the game its new client size with a
+// WM_SIZE), stores the size as the application's window rectangle and has the renderer reset from it (the hub's Reset hook, then the game's
+// own rebuild of its resources). The stock Options > Video page does NOT do this in a windowed game: it only writes width / height into
+// the game's ini (measured, section 8). So the live apply calls the game's function itself, in the world; in the front end the size is
+// kept and put in place when the game asks for the world's size on leaving the menus (HookSetWindowSize).
+char g_resText[32] = "desktop";   // the [Display] Resolution value in force this run (the log line of a failed live apply)
+
+void* AppObject() {
+    auto singleton = reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(GetModuleHandleA(nullptr), "?FUBI_GetClassSingleton@AppModule@@CAPAV1@XZ"));
+    return singleton ? singleton() : nullptr;
+}
+
+SetWindowSize_t SetSizeFunction() {
+    if (g_setWindowSize) return g_setWindowSize;
+    static DWORD found = ds2::FindUnique("55 8B EC 81 EC D8 00 00 00 89 8D 34 FF FF FF 8B 45 08 8B 08 8B 40 04 89 4D F8 89 45 FC 8B 45 F8 3B 05 ?? ?? ?? ?? 75 17 8B 45 FC 3B 05 ?? ?? ?? ?? 75 0C");
+    return reinterpret_cast<SetWindowSize_t>(found);
+}
+
+int LogEscaping(EXCEPTION_POINTERS* e) {
+    static int n = 0;   // (the engine's lazy resource views fault on purpose, thousands of times: not an error)
+    if (++n <= 2) ds2::log().Detail("display: exception %08lX at %p passed through the game's window size call to the game's own handler", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// 1 = applied (or kept for the world), -1 = a restart is needed (the old value is back in the ini).
+int ApplyLiveResolution(const char* value) {
+    if (g_mode != Mode::Borderless || !g_wnd) return -1;
+    int w = 0, h = 0;
+    const bool desktop = _stricmp(value, "desktop") == 0;
+    if (!desktop && (sscanf_s(value, "%dx%d", &w, &h) != 2 || w < 640 || h < 480 || w > 16384 || h > 16384)) return -1;
+    const int oldW = g_width, oldH = g_height;
+    if (desktop) {
+        UpdateMonitor(g_wnd);
+        w = MonW();
+        h = MonH();
+    }
+    const LONG curW = g_vw, curH = g_vh;
+    // The settings page has already written the new value to the ini (revivalui Apply: PutSettings, then the plugins): it stays there and
+    // takes effect at the next start, as the page then says. Only this run's size goes back.
+    auto restore = [&](const char* why) {
+        g_width = oldW;
+        g_height = oldH;
+        ds2::log().Write("display: Resolution %s could not be applied live (%s): this run stays at %s; the new value applies at the next start", value, why, g_resText);
+        return -1;
+    };
+    if (FrontEndNow()) {   // the menus run at their own size; the world gets the new one when the game leaves them
+        if (!g_setWindowSize) return restore("the front end hooks are not installed");
+        g_width = desktop ? 0 : w;
+        g_height = desktop ? 0 : h;
+        g_liveWorldW = w;
+        g_liveWorldH = h;
+        strcpy_s(g_resText, value);
+        ds2::log().Write("display: Resolution changed to %s: the world will be %dx%d (put in place when the game leaves the menus)", value, w, h);
+        return 1;
+    }
+    SetWindowSize_t fn = SetSizeFunction();
+    void* app = AppObject();
+    if (!fn || !app) return restore("the game's window size call was not found");
+    g_width = desktop ? 0 : w;
+    g_height = desktop ? 0 : h;
+    const LONG events0 = g_deviceEvents, fails0 = g_resetFailures;
+    int req[2] = {w, h};
+    __try {
+        fn(app, nullptr, req);
+    } __except (LogEscaping(GetExceptionInformation())) {   // (only logs: the engine fills resource views from its own access-violation handler)
+    }
+    ds2::log().Write("display: Resolution %s live: game size %ldx%ld -> %ldx%ld, %ld device events, %ld refused Resets", value, static_cast<long>(curW),
+                     static_cast<long>(curH), static_cast<long>(g_vw.load()), static_cast<long>(g_vh.load()), g_deviceEvents - events0, g_resetFailures - fails0);
+    if (g_resetFailures != fails0 || g_vw != w || g_vh != h) {   // the new size did not take: the previous one goes back the same way
+        int back[2] = {static_cast<int>(curW), static_cast<int>(curH)};
+        fn(app, nullptr, back);
+        return restore("the Direct3D reset was refused");
+    }
+    strcpy_s(g_resText, value);
+    g_stickyW = w;
+    g_stickyH = h;
+    return 1;
+}
+
+int ApplyLiveDisplay(const char* key, const char* value) {
+    if (_stricmp(key, "Resolution") == 0) return ApplyLiveResolution(value);
+    return 0;
+}
+
 void InstallDisplay(const ds2::Ini& ini) {
     char mode[32], res[32];
     ini.String("Display", "Mode", "borderless", mode, sizeof(mode));
     ini.String("Display", "Resolution", "desktop", res, sizeof(res));
+    lstrcpynA(g_resText, res, sizeof(g_resText));
     ini.String("Display", "MaxFps", "refresh", g_maxFps, sizeof(g_maxFps));
     g_cs.on = ini.Bool("Display", "LogCursor", false);
     QueryPerformanceFrequency(&g_cs.freq);
@@ -1720,6 +1902,7 @@ void InstallDisplay(const ds2::Ini& ini) {
                 cb.BeforeReset = OnBeforeReset;
                 cb.Created = OnCreated;
                 cb.AfterReset = OnAfterReset;
+                cb.ResetFailed = OnResetFailed;
             }
             if (hud || cursorOn) cb.Frame = OnFrame;
             if (borderless || hud || g_winMenus) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
@@ -1767,6 +1950,7 @@ void InstallDisplay(const ds2::Ini& ini) {
         ds2::HookImport("KERNEL32.dll", "GetCommandLineA", reinterpret_cast<void*>(HookGetCommandLineA), "GetCommandLineA (display)"));
     if (!g_GetCommandLineA) return;
     BuildCommandLine();
+    if (g_mode == Mode::Borderless) InstallSetSizeHook();   // (the live Resolution keeps the stock Video page from undoing it)
     if (g_mode != Mode::Borderless && !g_winMenus) return;
     g_SetWindowLongA = static_cast<SetWindowLongA_t>(
         ds2::HookImport("USER32.dll", "SetWindowLongA", reinterpret_cast<void*>(HookSetWindowLongA), "SetWindowLongA (display)"));

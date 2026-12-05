@@ -322,6 +322,19 @@ bool Wanted(const ds2::Ini& ini, bool remix) {
     return !(g_setting == 1 && !remix);   // 1 = the game's own cursor: nothing to hook
 }
 
+// [Display] CursorScale changed while the game runs (DS2ApplyLiveSetting in camera.cpp): Factor() reads g_setting at every frame and every
+// ShowCursor, and the cursor is rebuilt when the factor differs. -1 when the cursor hooks were not put on a device (the setting was 1 at
+// start-up: nothing was hooked).
+int ApplyLive(const char* v) {
+    if (!g_active) return -1;
+    int s = _stricmp(v, "auto") == 0 ? 0 : std::atoi(v);
+    if (s < 0) s = 0;
+    if (s > kMaxFactor) s = kMaxFactor;
+    g_setting = s;
+    ds2::log().Write("cursor: CursorScale changed live to %s", s ? v : "auto");
+    return 1;
+}
+
 // A device was created or reset: hook it; windowed = its presentation parameters say Windowed.
 void DeviceCreated(IDirect3DDevice9* dev, bool windowed) {
     if (!dev) return;

@@ -13,6 +13,7 @@
 
 namespace gfx {
 namespace tweaks {
+int ApplyLive(const char* key, const char* value);
 bool Wanted(const ds2::Ini& ini);
 void DeviceCreated(IDirect3DDevice9* dev);
 void Revalidate(IDirect3DDevice9* dev);
@@ -21,6 +22,7 @@ namespace glow {
 void Install(const ds2::Ini& ini);
 }
 namespace post {
+int ApplyLive(const char* key, const char* value);
 bool Wanted(const ds2::Ini& ini);
 void BeforeCreate();
 void DeviceCreated(IDirect3DDevice9* dev);
@@ -95,4 +97,16 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     else if (g_post && !(have & ds2::d3dhub::kHaveWorld))
         ds2::log().Write("graphics: the world-finished point is not available - anti-aliasing, sharpening and SSAO are off");
     return TRUE;
+}
+
+// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi). 1 = applied now, 0 = not a live setting of this
+// plugin, -1 = a restart is needed (docs/handoff/live-settings-audit.md). Same contract as DS2Widescreen's export.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value || _stricmp(section, "Graphics") != 0) return 0;
+    if (!_strnicmp(key, "Remix", 5)) return 0;   // the Remix profiles keys belong to DS2Widescreen
+    if (!g_samplers && !g_post) return -1;   // nothing of this plugin runs (Remix profile, or everything off at start-up)
+    int r = gfx::post::ApplyLive(key, value);
+    if (r == 0) r = gfx::tweaks::ApplyLive(key, value);
+    return r;
 }

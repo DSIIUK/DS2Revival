@@ -2965,3 +2965,13 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     ds2::log().Write("StashPages: %d pages (stream version %02lX, page switch %08lX, strings %08lX / %08lX, save entry %08lX%s)", g_pages, static_cast<unsigned long>(g_streamVersion), sw, ctor, dtor, save,
                      g_saveSlot ? " through its slot" : "");
 }
+
+// [Fixes] RescueOversizedHeroes changed while the game runs (DS2ApplyLiveSetting): g_rescue is read at each hero load and each save.
+// -1 when the inventory transfer hook was not put in at start-up (the setting was off, or the vault code was not installed).
+int ApplyLiveRescue(const char* value) {
+    const bool on = std::atoi(value) != 0;
+    if (on && !g_invXferOrig) return -1;
+    g_rescue = on;
+    ds2::log().Write("RescueOversizedHeroes: changed live to %d", on ? 1 : 0);
+    return 1;
+}

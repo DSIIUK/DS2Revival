@@ -18,6 +18,7 @@ const char* ServerName();
 // In-game news / version check (news.cpp): [Network] NewsUrl.
 bool NewsEnabled(const ds2::Ini& ini);   // NewsUrl is set and usable (then DistroId is served non-zero)
 void InstallNews(const ds2::Ini& ini, ds2::Exe exe);
+int ApplyLiveNewsScreen(bool on);   // news.cpp: DS2ApplyLiveSetting; 1 applied, -1 the redirect hooks are not installed
 struct NewsTarget {                       // where NewsUrl points
     wchar_t host[256];
     unsigned short port;

@@ -31,6 +31,7 @@
 namespace widescreen {
 void WorldSize(int* w, int* h);
 bool Borderless();
+bool InWorldNow();   // display.cpp
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);   // display.cpp (WideMenus)
 namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
 bool Wanted(const ds2::Ini& ini);
@@ -75,6 +76,7 @@ bool g_inUI = false;                   // UIShell::Draw is running in HudRender=
 bool g_surveyFrame = false;            // this frame's draws are logged (Ctl::survey)
 bool g_renderSetting = false;          // HudRender=native
 NFilter g_nfilterSetting = NFilter::Sharp;
+bool g_installed = false;  // Install() hooked the interface (ApplyLive needs it)
 float g_setting = 0;      // [Display] HudScale: 0 = auto
 Filter g_filter = Filter::Sharp;
 float g_scale = 1;        // the scale in use while the HUD is scaled (world size / layout size)
@@ -1247,6 +1249,7 @@ bool Install() {
     if (g_traceRect) InstallRectTrace();
     if (g_renderSetting) widescreen::hudloc::Install();
     if (g_renderSetting) widescreen::hudtext::Install();   // HudText=truetype (spike): the hook is harmless, the atlases are made only when asked for
+    g_installed = true;
     return true;
 }
 
@@ -1538,6 +1541,61 @@ void BeforePresent(IDirect3DDevice9* dev) {
     }
     g_state->Apply();
     dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+}
+
+// A setting changed while the game runs (DS2ApplyLiveSetting in camera.cpp). HudFilter is read each time the interface is composited
+// and RadarFilter at each radar draw, so a new value is just stored. -1 = the interface hooks are not installed (Mode=off / window, or
+// HudScale off and the wide menus off at start-up): a restart is needed.
+int ApplyLive(const char* key, const char* value) {
+    if (!_stricmp(key, "HudFilter")) {
+        if (!g_installed) return -1;
+        g_filter = _stricmp(value, "smooth") == 0 ? Filter::Smooth : _stricmp(value, "point") == 0 ? Filter::Point : Filter::Sharp;
+        ds2::log().Write("hud: HudFilter changed live to %s", value);
+        return 1;
+    }
+    if (!_stricmp(key, "HudScale")) {
+        // Class C (live-settings audit, section 8): the world's interface is laid out at a divided size and drawn into a layer. A new
+        // scale puts the shell back at the world's full size, drops the layer and sets the division up again exactly as the world entry
+        // does (Layout + pending): ApplyScale shrinks the shell at the next world-finished point, before the interface is drawn.
+        if (!g_installed || g_failed) return -1;
+        float v = _stricmp(value, "auto") == 0 ? 0.0f : static_cast<float>(std::atof(value));
+        if (!(v > 0.0f)) v = 0.0f;
+        const bool inWorld = widescreen::InWorldNow() && g_shell;
+        if (!inWorld) {   // the front end (or no shell yet): the world's entry reads it
+            g_setting = v;
+            ds2::log().Write("hud: HudScale changed to %s (the world takes it when it is entered)", value);
+            return 1;
+        }
+        if (!(widescreen::Borderless() || g_testWindowed)) return -1;
+        int mw = 0, mh = 0;
+        widescreen::WorldSize(&mw, &mh);
+        const float old = g_setting;
+        g_setting = v;
+        const float n = ScaleFor(mh);
+        if (n > 1.0f && (g_layerFailed || mw <= 0 || mh <= 0)) { g_setting = old; return -1; }
+        if (g_active || g_pending) g_resize(g_shell, nullptr, mw, mh);   // the full size again
+        ReleaseLayer();
+        g_active = false;
+        g_pending = false;
+        g_relayout = false;
+        if (n > 1.0f) {
+            Layout(mw, mh, n);
+            g_pending = true;
+        } else {
+            g_scale = 1.0f;
+            g_sx = g_sy = 1.0f;
+            g_whole = true;
+        }
+        ds2::log().Write("hud: HudScale changed live to %s: world %dx%d, scale %.3f", value, mw, mh, n);
+        return 1;
+    }
+    if (!_stricmp(key, "RadarFilter")) {
+        if (!g_installed || !(g_radarSetting || g_renderSetting)) return -1;
+        g_radarSmooth = _stricmp(value, "point") != 0;
+        ds2::log().Write("hud: RadarFilter changed live to %s", value);
+        return 1;
+    }
+    return 0;
 }
 
 }  // namespace widescreen::hud

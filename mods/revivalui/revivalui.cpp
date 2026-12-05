@@ -18,10 +18,13 @@
 #include "menu.h"
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
+#include <tlhelp32.h>
 #include <string>
 #include <vector>
 #include <shellapi.h>
@@ -183,12 +186,23 @@ struct Row {
     bool changed = false;
 };
 std::vector<Row> g_rows;
+std::set<std::string> g_restartRows;   // rows saved but not applied in the running game (a restart is needed), by "Section.Key"
 constexpr int kSlots = 6;
 struct Slot {
     void *label = nullptr, *btn = nullptr, *btnText = nullptr, *slider = nullptr, *valText = nullptr, *sl = nullptr, *sr = nullptr, *st = nullptr;
     int row = -1;
+    bool vShifted = false;   // the value text was moved right to make room for the Frame rate box
+    int vx = 0, vy = 0, vw = 0, vh = 0;   // the value text's rectangle (where the Frame rate box goes)
 };
 Slot g_slots[kSlots];
+// The Frame rate limit text box (Display.MaxFps only): one edit box, a clone of the stock gold-amount box, moved to the slot that shows that
+// row. Digits only (the template restricts to ascii 48..57), four characters, never permanent focus (a permanent focus would take every key).
+void *g_fpsEdit, *g_fpsFrame;
+std::string g_fpsShown;   // the text the page last put into the box; a different text in the box is the player's typing
+bool g_fpsGrey;
+DWORD g_fpsBoxAt, g_fpsOtherAt, g_fpsEnterAt;   // when a press last reached the box / any other window
+bool g_fpsFocus, g_fpsClear, g_fpsBlur;   // the box holds the keyboard (set by a press on it); a press elsewhere ends it; clear = empty it at the next frame
+constexpr int kFpsMax = 2000;
 void *g_catLabel, *g_catPrev, *g_catBtn, *g_catBtnText, *g_catNext;
 void *g_pageLabel, *g_pagePrev, *g_pageBtn, *g_pageBtnText, *g_pageNext;
 void* g_help[4];
@@ -200,6 +214,15 @@ void* g_tab;
 int g_cat, g_page, g_helpRow = -1;
 unsigned g_labelColor = 0xFFFFFFFF, g_btnColor = 0xFFFFFFFF;
 bool g_built, g_pageUp, g_loaded;
+// The tooltip (shown after the mouse rests on one row for kTipDelayMs): a backdrop and kTipLines text lines, clones of stock widgets.
+constexpr unsigned kTipDelayMs = 1000;
+constexpr int kTipLines = 12;
+constexpr size_t kTipChars = 38;   // characters per tooltip line
+constexpr const char* kTipIface = "options_revival_tip";   // the tooltip lives in its own interface, shown on top of the page
+void *g_tipFill, *g_tipBg, *g_tip[kTipLines];
+bool g_tipUp, g_tipClick;   // g_tipClick: a mouse press was seen by the message hook
+float g_charW = 7.0f;   // interface units per character of the page's font (measured from the help lines' width)
+int g_lineH = 13, g_lblH = 12, g_pad = 6;
 
 const char* UnitSuffix(const char* unit) {
     static const struct { const char* word; const char* suffix; } map[] = {{"seconds", " s"}, {"metres", " m"}, {"degrees", " deg"}, {"MB", " MB"}, {"pixels", " px"}};
@@ -226,6 +249,15 @@ void InitRows() {
         if (g.kind == gen::kSwitch) {
             r.choices = {{"On", "1"}, {"Off", "0"}};
         } else if (g.kind == gen::kChoice) {
+            const char* p = g.choices;
+            while (*p) {
+                const char* sep = std::strchr(p, '\x1f');
+                const char* end = sep ? std::strchr(sep, '\x1e') : nullptr;
+                if (!sep || !end) break;
+                r.choices.push_back({std::string(p, sep), std::string(sep + 1, end)});
+                p = end + 1;
+            }
+        } else if (*g.choices) {   // a number whose slider positions the generator made by hand (named values first, finer steps where it matters)
             const char* p = g.choices;
             while (*p) {
                 const char* sep = std::strchr(p, '\x1f');
@@ -343,6 +375,7 @@ const Tr kTr[] = {
     {"Settings", "Ustawienia"},
     {"No effect now: ", "Bez efektu teraz: "},
     {"Applies at once.", "Dzia\xB3" "a od razu."},
+    {"Saved. Restart the game to apply it.", "Zapisano. Uruchom gr\xEA ponownie."},
     {"Applies at the next game start.", "Dzia\xB3" "a po ponownym uruchomieniu gry."},
     {"More", "Wi\xEA" "cej"},
     {"Open log", "Dziennik"},
@@ -351,6 +384,9 @@ const Tr kTr[] = {
     {"Restore", "Przywr\xF3\xE6"},
     {"Cancel", "Anuluj"},
     {"Default", "Domy\x9Clne"},
+    {"Default: ", "Domy\x9Clnie: "},
+    {"Now: ", "Teraz: "},
+    {" (unsaved)", " (niezapisane)"},
     {"Put every setting of this category back to its default? It is saved at once; the Cancel button of this window does not undo it.", "Przywr\xF3\xE6 domy\x9Clne warto\x9C" "ci wszystkich ustawie\xF1 tej kategorii? Zapis nast\xEApuje od razu; przycisk Anuluj tego okna go nie cofnie."},
     {"Window", "Okno"},
     {"Menus", "Menu"},
@@ -456,6 +492,11 @@ void SetTextColor(void* w, unsigned c) {
     static auto f = Export<void(__thiscall*)(void*, unsigned)>("?SetColor@UIText@@QAEXI@Z");
     if (w && f) f(w, c);
 }
+void HideTip(bool force = false) {
+    if (!g_tipUp && !force) return;
+    g_tipUp = false;
+    if (g_hideIface && g_strCtor && Shell()) { GStr n(kTipIface); g_hideIface(Shell(), n.p()); }
+}
 unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
 
 // The position of a number on its slider (the nearest one); a value between two positions is kept as it is until the slider moves.
@@ -466,7 +507,11 @@ void NearestPosition(Row& r, const std::string& text) {
     int best = g.optional ? 1 : 0;
     double bestD = 1e300;
     for (size_t i = g.optional ? 1 : 0; i < r.choices.size(); ++i) {
-        const double d = std::fabs(std::strtod(r.choices[i].value.c_str(), nullptr) - v);
+        if (SameValue(r.choices[i].value.c_str(), text.c_str())) { r.cur = static_cast<int>(i); r.offGrid = false; return; }   // "refresh-4" and the like: by text first
+        char* e2;
+        const double pv = std::strtod(r.choices[i].value.c_str(), &e2);
+        if (*e2) continue;   // a named position (not a number): never the nearest one
+        const double d = std::fabs(pv - v);
         if (d < bestD) { bestD = d; best = static_cast<int>(i); }
     }
     r.cur = best;
@@ -508,14 +553,14 @@ void LoadRowValue(Row& r) {
 constexpr size_t kHelpChars = 60;
 // narrowThird: the third line of every group of three is shorter (the More button sits beside the fourth line, right under it).
 constexpr size_t kHelpCharsThird = 42;
-std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false) {
+std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false, size_t limit = kHelpChars) {
     std::vector<std::string> out;
     std::string line, word;
     auto flush = [&]() { if (!line.empty()) out.push_back(line); line.clear(); };
     for (size_t i = 0; i <= text.size(); ++i) {
         if (i == text.size() || text[i] == ' ') {
             if (!word.empty()) {
-                const size_t lim = narrowThird && out.size() % 3 == 2 ? kHelpCharsThird : kHelpChars;
+                const size_t lim = narrowThird && out.size() % 3 == 2 ? kHelpCharsThird : limit;
                 if (!line.empty() && line.size() + 1 + word.size() > lim) flush();
                 line += (line.empty() ? "" : " ") + word;
                 word.clear();
@@ -528,10 +573,37 @@ std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool nar
     if (maxLines && out.size() > maxLines) {
         out.resize(maxLines);
         std::string& last = out.back();
-        if (last.size() > kHelpChars - 3) last.resize(last.rfind(' ') == std::string::npos ? kHelpChars - 3 : last.rfind(' '));
+        if (last.size() > limit - 3) last.resize(last.rfind(' ') == std::string::npos ? limit - 3 : last.rfind(' '));
         last += "...";
     }
     return out;
+}
+// The default of a row as the page's own control shows it ("On", "Default" for an optional number, "1.50 ..."): the choice whose value is the
+// template default, else the nearest slider position, else the raw text.
+int DefaultIndex(int row) {   // the choice / slider position that is the template default (-1: none)
+    const Row& r = g_rows[row];
+    const gen::Row& g = *r.g;
+    for (size_t i = 0; i < r.choices.size(); ++i)
+        if (SameValue(r.choices[i].value.c_str(), g.def)) return static_cast<int>(i);
+    if (g.kind == gen::kNumber) {
+        char* end;
+        const double v = std::strtod(g.def, &end);
+        if (*g.def && !*end) {
+            double bestD = 1e300;
+            int best = -1;
+            for (size_t i = g.optional ? 1 : 0; i < r.choices.size(); ++i) {
+                const double d = std::fabs(std::strtod(r.choices[i].value.c_str(), nullptr) - v);
+                if (d < bestD) { bestD = d; best = static_cast<int>(i); }
+            }
+            return best;
+        }
+    }
+    return -1;
+}
+std::string DefaultShown(int row) {
+    const int i = DefaultIndex(row);
+    if (i >= 0) return g_rows[row].choices[i].text;
+    return *g_rows[row].g->def ? std::string(g_rows[row].g->def) : std::string("Default");
 }
 void UpdateHelp() {
     if (!g_built) return;
@@ -543,8 +615,10 @@ void UpdateHelp() {
     if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
         if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
+        text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
         text += g.help;
-        cls = g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start.");
+        cls = g_restartRows.count(g_rows[hr].ref) ? T("Saved. Restart the game to apply it.")
+            : g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start.");
     }
     if (hr != g_helpShownRow) { g_helpShownRow = hr; g_helpPage = 0; }
     std::vector<std::string> lines = Wrap(text, 0);
@@ -564,6 +638,75 @@ void UpdateHelp() {
     SetText(g_help[3], cls);
 }
 
+// ---- the Frame rate limit text box ------------------------------------------------------------------------------------------------
+using EditGet_t = void(__thiscall*)(const void* edit, void* gpbstring);
+using EditSet_t = void(__thiscall*)(void* edit, const void* gpbstring);
+EditGet_t g_editGet;
+EditSet_t g_editSet;
+int FpsRowIndex() {
+    static int idx = -2;
+    if (idx == -2) { idx = -1; for (size_t i = 0; i < g_rows.size(); ++i) if (g_rows[i].ref == "Display.MaxFps") idx = static_cast<int>(i); }
+    return idx;
+}
+bool IsFpsRow(int row) { return row >= 0 && row == FpsRowIndex(); }
+std::string FpsBoxText() {
+    if (!g_fpsEdit || !g_editGet) return "";
+    GStr g("");
+    g_editGet(g_fpsEdit, g.b);
+    const char* c = *reinterpret_cast<const char* const*>(g.b);
+    return c && !IsBadReadPtr(c, 1) ? std::string(c, strnlen(c, 16)) : "";
+}
+void SetFpsBoxText(const std::string& t) {
+    if (!g_fpsEdit || !g_editSet) return;
+    GStr g(t.c_str());
+    g_editSet(g_fpsEdit, g.p());
+    g_fpsShown = t;
+}
+// The box shows a number (the slider's position or the off-grid value); the named positions ("Monitor rate", "Monitor -4") leave the box
+// empty and show their name to its right, as "No limit" does next to the 0. The value text moves right of the box for this row only.
+void PlaceFpsBox(Slot& s, const Row& r, const std::string& shown, bool grey) {
+    const std::string val = r.offGrid ? shown : r.choices[r.cur].value;
+    char* end;
+    const double v = std::strtod(val.c_str(), &end);
+    const bool numeric = !val.empty() && !*end;
+    const int bw = s.vw * 33 / 60;
+    g_setRect(g_fpsFrame, s.vx - 3, s.vx + bw + 2, s.vy - 3, s.vy + s.vh + 3, false);
+    g_setRect(g_fpsEdit, s.vx + 2, s.vx + bw - 1, s.vy - 1, s.vy + s.vh + 1, false);
+    g_setRect(s.valText, s.vx + bw + 8, s.vx + bw + 8 + s.vw, s.vy, s.vy + s.vh, false);
+    s.vShifted = true;
+    SetFpsBoxText(numeric ? Fmt(v, 0) : "");
+    SetText(s.valText, numeric && v != 0 ? "" : T(shown.c_str()));
+    static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+    g_fpsGrey = grey;
+    if (setAllow) setAllow(g_fpsEdit, !grey);
+    SetVis(g_fpsFrame, true);
+    SetVis(g_fpsEdit, true);
+}
+void RefreshPage();
+// The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. A number that is not a slider position stays exact.
+void FpsCommit() {
+    const int ri = FpsRowIndex();
+    if (!g_fpsEdit || ri < 0) return;
+    const std::string typed = FpsBoxText();
+    if (typed == g_fpsShown) return;
+    g_fpsShown = typed;   // before RefreshPage puts the shown value back (it would find the box dirty again otherwise)
+    Row& r = g_rows[ri];
+    if (!typed.empty() && !GreyReason(ri)) {
+        long n = 0;
+        for (char c : typed) if (c >= '0' && c <= '9' && n < 100000) n = n * 10 + (c - '0');
+        const long c = std::min(n, static_cast<long>(kFpsMax));
+        const std::string text = std::to_string(c);
+        NearestPosition(r, text);
+        r.pending = text;
+        r.changed = !SameValue(r.pending.c_str(), r.saved.c_str());
+        g_helpRow = ri;
+        ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), n != c ? " (clamped)" : "", r.changed ? "" : " (as saved)");
+    } else {
+        ds2::log().Write("revivalui: %s typed '%s': %s", r.ref.c_str(), typed.c_str(), typed.empty() ? "empty, the value stays" : "greyed, ignored");
+    }
+    RefreshPage();
+}
+
 void ShowSlot(Slot& s) {
     if (s.row < 0) {
         for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, false);
@@ -578,7 +721,7 @@ void ShowSlot(Slot& s) {
     SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
     SetVis(s.btn, !num);
     for (void* w : {s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, num);
-    const std::string shown = r.offGrid ? r.saved : r.choices[r.cur].text;
+    const std::string shown = r.offGrid ? (r.changed ? r.pending : r.saved) : r.choices[r.cur].text;
     if (num) {
         static auto setRange = Export<void(__thiscall*)(void*, int, int)>("?SetRange@UISlider@@QAEXHH@Z");
         static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
@@ -590,7 +733,12 @@ void ShowSlot(Slot& s) {
             setValue(s.slider, r.cur, false);   // no notification: this is the page setting the slider, not the player
             g_settingSlider = false;
         }
-        SetText(s.valText, T(shown.c_str()));
+        if (g_fpsEdit && IsFpsRow(s.row)) {
+            PlaceFpsBox(s, r, shown, grey != nullptr);
+        } else {
+            if (s.vShifted) { s.vShifted = false; g_setRect(s.valText, s.vx, s.vx + s.vw, s.vy, s.vy + s.vh, false); }
+            SetText(s.valText, T(shown.c_str()));
+        }
         SetTextColor(s.valText, grey ? Dim(g_labelColor) : g_labelColor);
     } else {
         SetText(s.btnText, T(shown.c_str()));
@@ -601,6 +749,10 @@ void ShowSlot(Slot& s) {
 void ShowConfirm();
 void RefreshPage() {
     if (!g_built) return;
+    HideTip();
+    FpsCommit();   // text typed in the Frame rate box is taken before the rows are laid out again
+    SetVis(g_fpsFrame, false);
+    SetVis(g_fpsEdit, false);   // ShowSlot shows them again on the slot that holds the Frame rate row
     if (g_confirm) { ShowConfirm(); return; }
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
     SetText(g_actText[0], T("Open log"));
@@ -653,14 +805,15 @@ constexpr const char* kSliderTpl[3] = {"ui:interfaces:backend:options_video:opti
                                        "ui:interfaces:backend:options_audio:options_audio:slider_mastervolume",
                                        "ui:interfaces:backend:options_audio:options_audio:slider_musicvolume"};
 // The page's windows are made once: a second build (the world makes its own "options") finds them by name and only lays them out again.
-void* Clone(void* shell, const char* tpl, const char* name) {
-    if (void* w = g_find(shell, name, "options_revival")) return w;
+void* Clone(void* shell, const char* tpl, const char* name, const char* iface = "options_revival") {
+    if (void* w = g_find(shell, name, iface)) return w;
     std::string t = std::strncmp(tpl, "ui:", 3) ? std::string(kVideo) + tpl : std::string(tpl);
-    void* w = g_create(shell, "options_revival", t.c_str(), name);
+    void* w = g_create(shell, iface, t.c_str(), name);
     if (!w) ds2::log().Write("revivalui: clone of %s failed", tpl);
     return w;
 }
 
+int g_builtBx = INT_MIN, g_builtBy = INT_MIN;   // the stock panel's top-left when the page was built (FollowStockPanel)
 void BuildPage(void* shell) {
     DetectLanguage(shell);
     if (!g_findIface(shell, "options_revival")) {
@@ -701,10 +854,10 @@ void BuildPage(void* shell) {
         std::snprintf(nm, sizeof(nm), "rev_%s_next", tag);
         next = Clone(shell, "button_texture_filtering", nm);
         if (!label || !prev || !mid || !next) return false;
-        g_setRect(label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
-        g_setRect(prev, cx, cx + aw, y, y + ch, false);
-        g_setRect(mid, cx + aw + gap, cx + cw - aw - gap, y, y + ch, false);
-        g_setRect(next, cx + cw - aw, cx + cw, y, y + ch, false);
+        g_setRect(label, lx, std::min(lx + lw, cx - 2 * gap - aw), y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        g_setRect(prev, cx - gap - aw, cx - gap, y, y + ch, false);
+        g_setRect(mid, cx, cx + cw, y, y + ch, false);
+        g_setRect(next, cx + cw + gap, cx + cw + gap + aw, y, y + ch, false);
         midText = ChildOf(iface, mid, "_text");
         SetText(ChildOf(iface, prev, "_text"), "<");
         SetText(ChildOf(iface, next, "_text"), ">");
@@ -748,7 +901,27 @@ void BuildPage(void* shell) {
         }
         const int tl = cx + 2 * arrow + trackW + P(6);
         g_setRect(s.valText, tl, tl + P(60), y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        s.vx = tl; s.vy = y + (ch - lh) / 2; s.vw = P(60); s.vh = lh;
         y += pitch;
+    }
+    {   // the Frame rate limit text box: the stock gold-amount edit box (digits only) in a stock inner frame; both optional (no box = the slider alone)
+        constexpr const char* kGold = "ui:interfaces:backend:gold_transfer:gold_transfer:";
+        g_fpsFrame = Clone(shell, (std::string(kGold) + "gold_tbox").c_str(), "rev_fps_frame");
+        g_fpsEdit = Clone(shell, (std::string(kGold) + "edit_gold").c_str(), "rev_fps_edit");
+        if (g_fpsEdit && g_editGet && g_editSet) {
+            static auto setMax = Export<void(__thiscall*)(void*, int)>("?SetMaxStringSize@UIEditBox@@QAEXH@Z");
+            static auto setPerm = Export<void(__thiscall*)(void*, bool)>("?SetPermanentFocus@UIEditBox@@QAEX_N@Z");
+            if (setMax) setMax(g_fpsEdit, 4);
+            if (setPerm) setPerm(g_fpsEdit, false);
+            SetVis(g_fpsEdit, false);
+            SetVis(g_fpsFrame, false);
+            ds2::log().Write("revivalui: Frame rate text box made (edit %p frame %p)", g_fpsEdit, g_fpsFrame);
+        } else {
+            ds2::log().Write("revivalui: Frame rate text box not made (clone %p, accessors %p %p): the slider stays alone", g_fpsEdit, static_cast<void*>(g_editGet), static_cast<void*>(g_editSet));
+            if (g_fpsEdit) SetVis(g_fpsEdit, false);
+            g_fpsEdit = nullptr;
+            if (g_fpsFrame) SetVis(g_fpsFrame, false);
+        }
     }
     if (!strip("page", y, g_pageLabel, g_pagePrev, g_pageBtn, g_pageBtnText, g_pageNext)) { g_failed = true; ds2::log().Write("FAIL revivalui: the page strip was not made"); return; }
     y += P(27);
@@ -786,12 +959,35 @@ void BuildPage(void* shell) {
     if (!g_more || !g_moreText) { g_failed = true; ds2::log().Write("FAIL revivalui: the More button was not made"); return; }
     g_setRect(g_more, cx + cw - P(100), cx + cw, y - P(13) + P(5), y - P(13) + P(19), false);   // beside the fourth line; nothing else is in its columns
     SetVis(g_more, false);
+    // The tooltip: the page's own dark panel (a clone of the stock frame) and text lines like the help lines; made last so it draws on top.
+    g_charW = (cx + cw - lx) / 60.0f * 1.12f;
+    g_lineH = P(13); g_lblH = lh; g_pad = P(6);
+    if (!g_findIface(shell, kTipIface)) { GStr n(kTipIface); g_addBlank(shell, n.p()); }
+    // The dark fill: the Steam game's Options has a plain centre piece (background_05); Broken World's differently built dialog has window_0.
+    for (const char* piece : {"background_05", "window_0"}) {
+        if (g_tipFill) break;
+        const std::string t = std::string("ui:interfaces:backend:options:options:") + piece;
+        g_tipFill = g_find(shell, "rev_tip_fill", kTipIface);
+        if (!g_tipFill && g_find(shell, piece, "options")) g_tipFill = g_create(shell, kTipIface, t.c_str(), "rev_tip_fill");
+        if (g_tipFill) ds2::log().Write("revivalui: tooltip fill cloned from %s", piece);
+    }
+    g_tipBg = Clone(shell, "options_bg", "rev_tip_bg", kTipIface);
+    for (int i = 0; i < kTipLines; ++i) {
+        std::snprintf(nm, sizeof(nm), "rev_tip_%d", i);
+        g_tip[i] = Clone(shell, "text_filtering", nm, kTipIface);
+        if (g_tip[i] && setJ) setJ(g_tip[i], just);
+    }
+    HideTip(true);
     ds2::log().Write("revivalui: page built, %d rows in %d categories", gen::kRowCount, gen::kCategoryCount);
     g_built = true;
+    g_builtBx = bx;
+    g_builtBy = by;
 }
 
 void ShowPage(void* shell, bool on) {
+    HideTip();
     if (on == g_pageUp) return;
+    g_fpsFocus = g_fpsClear = g_fpsBlur = false;
     GStr name("options_revival");
     if (on) {
         for (const char* p : {"options_video", "options_audio", "options_input", "options_game", "options_bindings", "options_item_filters"}) {
@@ -812,21 +1008,51 @@ Slot* SlotOf(void* w) {
     return nullptr;
 }
 
+// Asks every loaded Revival plugin (every module of the process that exports DS2ApplyLiveSetting; the first non-zero answer wins).
+// 1 = applied now, -1 = the plugin owns the key but a restart is needed, 0 = no plugin took it. Rows that did not get a 1 are
+// remembered in g_restartRows: the help line of such a row says that a restart is needed, whatever the row's class says.
+// The engine fills its resource views from its own access-violation handler (the unhandled-exception filter), so a guard here must not take
+// an access violation: it is passed on (a live apply that rebuilds the device runs d3dx code that faults on purpose, section 8 of the audit).
+int PassAv(DWORD code) { return code == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER; }
+int CallLive(Live_t fn, const char* section, const char* key, const char* value) {   // (no objects here: __try)
+    __try { return fn(section, key, value); } __except (PassAv(GetExceptionCode())) { return -2; }
+}
+__declspec(noinline) int AskPlugins(const char* section, const char* key, const char* value) {
+    int answer = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    MODULEENTRY32 me = {};
+    me.dwSize = sizeof(me);
+    for (BOOL ok = Module32First(snap, &me); ok && !answer; ok = Module32Next(snap, &me)) {
+        Live_t fn = reinterpret_cast<Live_t>(GetProcAddress(me.hModule, "DS2ApplyLiveSetting"));
+        if (!fn) continue;
+        answer = CallLive(fn, section, key, value);
+        if (answer == -2) { ds2::log().Write("FAIL revivalui: %s raised an exception in DS2ApplyLiveSetting", me.szModule); answer = -1; }
+        if (answer) ds2::log().Write("revivalui: live [%s] %s=%s -> %d (%s)", section, key, value, answer, me.szModule);
+    }
+    CloseHandle(snap);
+    if (!answer) ds2::log().Write("revivalui: live [%s] %s=%s -> no plugin took it", section, key, value);
+    const std::string ref = std::string(section) + "." + key;
+    if (answer == 1) g_restartRows.erase(ref); else g_restartRows.insert(ref);
+    return answer;
+}
+
 void Apply() {
+    HideTip();
+    FpsCommit();   // OK pressed while the Frame rate box still holds typed text
     std::vector<std::pair<std::pair<std::string, std::string>, std::string>> ch;
     for (Row& r : g_rows)
         if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
     g_loaded = false;   // the dialog is closing: the next opening reads the file again
     if (ch.empty()) { ds2::log().Write("revivalui: OK, nothing changed on the Revival page"); return; }
     if (!PutSettings(ch)) return;
-    HMODULE ws = GetModuleHandleA("DS2Widescreen.asi");
-    Live_t live = ws ? reinterpret_cast<Live_t>(GetProcAddress(ws, "DS2ApplyLiveSetting")) : nullptr;
     for (Row& r : g_rows) {
         if (!r.changed) continue;
-        if (r.g->cls == gen::kLive && live) {
-            int res = live(r.g->section, r.g->key, r.pending.c_str());
-            ds2::log().Write("revivalui: live [%s] %s=%s -> %d", r.g->section, r.g->key, r.pending.c_str(), res);
+        if (r.g->cls == gen::kLive) {
+            const int res = AskPlugins(r.g->section, r.g->key, r.pending.c_str());
+            if (res != 1) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
         } else {
+            g_restartRows.insert(r.ref);
             ds2::log().Write("revivalui: [%s] %s=%s saved; takes effect at the next game start", r.g->section, r.g->key, r.pending.c_str());
         }
         r.saved = r.pending;
@@ -834,7 +1060,8 @@ void Apply() {
         r.changed = false;
     }
 }
-void Discard() {   // Cancel, or the dialog closed any other way: our page's unsaved choices are dropped; the file is not touched
+void Discard() {
+    HideTip();   // Cancel, or the dialog closed any other way: our page's unsaved choices are dropped; the file is not touched
     bool any = false;
     for (Row& r : g_rows)
         if (r.changed) { any = true; r.changed = false; r.pending.clear(); }
@@ -889,11 +1116,11 @@ void DoRestore() {
         if (!r.saved.empty() && !SameValue(r.saved.c_str(), r.g->def)) ch.push_back({{r.g->section, r.g->key}, r.g->def});
     }
     if (!ch.empty() && !PutSettings(ch)) return;
-    HMODULE ws = GetModuleHandleA("DS2Widescreen.asi");
-    Live_t live = ws ? reinterpret_cast<Live_t>(GetProcAddress(ws, "DS2ApplyLiveSetting")) : nullptr;
     for (const auto& c : ch)
-        if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str()))
-            if (r->g->cls == gen::kLive && live) ds2::log().Write("revivalui: live [%s] %s=%s -> %d", c.first.first.c_str(), c.first.second.c_str(), c.second.c_str(), live(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str()));
+        if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str())) {
+            if (r->g->cls == gen::kLive) AskPlugins(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str());
+            else g_restartRows.insert(r->ref);
+        }
     for (int i : idx) LoadRowValue(g_rows[i]);
     ds2::log().Write("revivalui: restored the defaults of category %s: %zu settings written", gen::kCategories[g_cat], ch.size());
 }
@@ -919,6 +1146,32 @@ void OnAction(int i, void* shell) {
     }
 }
 
+// The row holds r.cur now (a press, a slider move, a reset): that is the player's choice: unsaved state, restart note, greying and help follow.
+void CommitChoice(Row& r) {
+    r.offGrid = false;
+    r.pending = r.choices[r.cur].value;
+    const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
+    r.changed = !SameValue(r.pending.c_str(), was.c_str());
+    ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
+    RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
+}
+// A double-click on a slider (track or thumb) puts the setting back to its default. Seen by the message hook, done at the next frame
+// (after the click's own move of the slider, so the end result is the default).
+int g_dblSlot = -1, g_dblArmed = -1;
+DWORD g_dblAt;   // when the second click was released; the reset waits kDblSettleMs so the click's own slider move (it can arrive a frame later) is over
+constexpr DWORD kDblSettleMs = 300;
+void ResetSliderToDefault(int slot) {
+    Slot& s = g_slots[slot];
+    if (s.row < 0 || GreyReason(s.row)) return;
+    Row& r = g_rows[s.row];
+    const int d = DefaultIndex(s.row);
+    if (d < 0) return;
+    g_helpRow = s.row;
+    r.cur = d;
+    ds2::log().Write("revivalui: [%s] %s reset to default by double-click", r.g->section, r.g->key);
+    CommitChoice(r);
+}
+
 // A notify from a window of ours. True = taken (the stock handler must not run).
 bool OnNotify(const char* notify, void* window, void* shell) {
     if (!window) return false;
@@ -934,6 +1187,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         return true;
     }
     if (!g_built) return false;
+    if (g_fpsEdit && window == g_fpsEdit) { g_fpsEnterAt = GetTickCount(); g_fpsFocus = false; FpsCommit(); RefreshPage(); return true; }   // Enter in the Frame rate box (the template's own notify): take it, the gold dialog's handler must not run
     for (int i = 0; i < 3; ++i)
         if (window == g_act[i]) { OnAction(i, shell); return true; }
     if (window == g_more) { ++g_helpPage; UpdateHelp(); ds2::log().Write("revivalui: help page %d", g_helpPage + 1); return true; }
@@ -973,12 +1227,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         } else {
             r.cur = (r.cur + 1) % static_cast<int>(r.choices.size());
         }
-        r.offGrid = false;
-        r.pending = r.choices[r.cur].value;
-        const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
-        r.changed = !SameValue(r.pending.c_str(), was.c_str());
-        ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
-        RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
+        CommitChoice(r);
         return true;
     }
     return false;
@@ -1017,7 +1266,29 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
     if (m && window && !g_failed && g_built) {
         if (g_logMsgs) {
             const char* n = WinName(window);
-            if (std::strstr(n, "rev_") || std::strstr(n, "slider")) ds2::log().Write("revivalui: msg %u from '%s' (%p)", m[0], n, window);
+            if (std::strstr(n, "rev_") || std::strstr(n, "slider") || std::strstr(n, "button_ok")) ds2::log().Write("revivalui: msg %u from '%s' (%p)", m[0], n, window);
+        }
+        if (m[0] == 3 && g_fpsEdit) {   // a press: on the Frame rate box it takes the keyboard (the old text goes, so a number can be typed at once); anywhere else it ends the typing
+            // One press reaches every window under the pointer (the box, its frame, the panel, the dialog): the box lost the keyboard only
+            // when a press came that did not include the box (Tick compares the two times).
+            if (window == g_fpsEdit || window == g_fpsFrame) {
+                g_fpsBoxAt = GetTickCount();
+                if (!g_fpsFocus) { g_fpsFocus = true; g_fpsClear = true; }
+            } else {
+                g_fpsOtherAt = GetTickCount();
+            }
+        }
+        if (m[0] == 3 && g_tipUp) { HideTip(); g_tipClick = true; }
+        if (m[0] == 4 && g_dblArmed >= 0) { g_dblSlot = g_dblArmed; g_dblArmed = -1; g_dblAt = GetTickCount(); }
+        if (m[0] == 3) {   // a press: two on the same slider's track or thumb within the system's double-click time = reset to default
+            static int lastSlot = -1;
+            static DWORD lastAt;
+            int hit = -1;
+            for (int i = 0; i < kSlots; ++i)
+                if (g_slots[i].row >= 0 && g_slots[i].slider && (window == g_slots[i].slider || window == g_slots[i].st) && gen::kRows[g_slots[i].row].kind == gen::kNumber) hit = i;
+            const DWORD now = GetTickCount();
+            if (hit >= 0 && hit == lastSlot && now - lastAt <= GetDoubleClickTime()) { g_dblArmed = hit; lastSlot = -1; }   // done when the button is released: the click's own move of the slider comes with the release
+            else { lastSlot = hit; lastAt = now; }
         }
         if (m[0] == 9) {
             for (Slot& s : g_slots) {
@@ -1034,16 +1305,30 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
     }
     g_msgHook.Original<void(__thiscall*)(void*, const unsigned*, void*)>(self)(self, m, window);
 }
+// Enter / Escape pressed in the Frame rate box also reach the dialog's own OK / Cancel (their onenter / onescape): with the keyboard in
+// the box they only finish the typing (Enter applies the number, Escape drops it). A mouse press elsewhere within a second is a real click.
+bool FpsKeyFinish(const char* n) {
+    const bool ok = !std::strcmp(n, "set_options"), cancel = !std::strcmp(n, "cancel_options");
+    if (!(ok || cancel) || !g_fpsEdit || !g_pageUp || !g_built) return false;
+    if (!(g_fpsFocus || GetTickCount() - g_fpsEnterAt < 300) || GetTickCount() - g_fpsOtherAt <= 1000) return false;
+    g_fpsFocus = false;
+    if (cancel) g_fpsShown = FpsBoxText();   // the typed text is dropped: the row's own value goes back into the box
+    else FpsCommit();
+    ds2::log().Write("revivalui: %s in the Frame rate box: typing %s, the dialog stays", ok ? "Enter" : "Escape", ok ? "applied" : "dropped");
+    RefreshPage();
+    return true;
+}
 void __fastcall HookedNotify(void* self, void*, const char** notify, void* window) {
     const char* n = notify && *notify ? *notify : "";
     if (!g_failed && g_tab) {
         if (std::strncmp(n, "modal_", 6) && std::strncmp(n, "dialog_box_", 11)) ds2::log().Detail("revivalui: notify '%s' from '%s' (%p)", n, WinName(window), window);
         __try {
             if (OnNotify(n, window, Shell())) return;
+            if (FpsKeyFinish(n)) return;
             if (!std::strncmp(n, "show_options_", 13) && g_pageUp) ShowPage(Shell(), false);   // another stock tab: the stock handler shows its page
             if (!std::strcmp(n, "set_options")) { Apply(); ShowPage(Shell(), false); }
             if (!std::strcmp(n, "cancel_options")) { Discard(); ShowPage(Shell(), false); }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        } __except (PassAv(GetExceptionCode())) {
             g_failed = true;
             ds2::log().Write("FAIL revivalui: exception %08lX while handling '%s'; the page is off for this run", GetExceptionCode(), n);
         }
@@ -1126,12 +1411,22 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         std::snprintf(n, sizeof(n), "slot%d_right", i); one(n, g_slots[i].sr);
         std::snprintf(n, sizeof(n), "slot%d_thumb", i); one(n, g_slots[i].st);
     }
+    one("fps_edit", g_fpsEdit); one("fps_frame", g_fpsFrame);
     one("ok", g_find(shell, "button_ok", "options")); one("cancel", g_find(shell, "button_cancel", "options")); one("tab_revival", g_tab);
 }
 void BumpSlider(const Slot& s) {   // test only: a slider moves one position first, as the pad's Right does
     if (s.row < 0 || gen::kRows[s.row].kind != gen::kNumber || GreyReason(s.row)) return;
     static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
     if (setValue) setValue(s.slider, (g_rows[s.row].cur + 1) % static_cast<int>(g_rows[s.row].choices.size()), false);
+}
+void ShowTip(int row, int fakeX, int fakeY);
+void DumpWindows(void* shell) {
+        for (const char* in : {"options", "options_video", "options_game"})
+            for (void* w : Windows(g_findIface(shell, in)))
+                ds2::log().Write("revivalui: dump %s '%s' %p parent %p (%d,%d) %dx%d order %d", in, WinName(w), w, Rd<void*>(w, 0x84), g_getPosX(w), g_getPosY(w), g_getW(w), g_getH(w), Export<ThisInt_t>("?GetDrawOrder@UIWindow@@QBEHXZ")(w));
+}
+__declspec(noinline) void PressRevivalTab(void* shell) {   // (own function: __try cannot share one with objects that need unwinding)
+    __try { OnNotify("show_options_game", g_tab, shell); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; }
 }
 void TestCommands(void* shell) {
     char path[MAX_PATH];
@@ -1142,7 +1437,7 @@ void TestCommands(void* shell) {
     FILE* f = nullptr;
     fopen_s(&f, path, "rb");
     if (!f) return;
-    char cmd[32] = {};
+    char cmd[96] = {};
     std::fread(cmd, 1, sizeof(cmd) - 1, f);
     std::fclose(f);
     std::remove(path);
@@ -1160,6 +1455,21 @@ void TestCommands(void* shell) {
         OnNotify("", g_catNext, shell);
     } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
         OnNotify("", g_act[cmd[3] - '0'], shell);
+    } else if (!std::strncmp(cmd, "live ", 5)) {   // test only: "live Section Key Value" asks the plugins as OK would (no row, no ini)
+        char sec[40] = {}, key[40] = {}, val[40] = {};
+        if (sscanf_s(cmd + 5, "%39s %39s %39s", sec, 40, key, 40, val, 40) == 3) AskPlugins(sec, key, val);
+    } else if (!std::strncmp(cmd, "fpsfocus", 8) && g_fpsEdit && g_built) {   // test only: the box takes the keyboard as a click on it does (the front end's mouse is not reachable by the harness)
+        static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
+        if (give) give(g_fpsEdit);
+        g_fpsFocus = true;
+        g_fpsClear = true;
+    } else if (!std::strncmp(cmd, "dump", 4)) {
+        DumpWindows(shell);
+    } else if (!std::strncmp(cmd, "tipat", 5) && g_built) {   // tooltip of the first slot's row as if the mouse were at X Y
+        int x = 0, y = 0;
+        sscanf_s(cmd + 5, "%d %d", &x, &y);
+        HideTip();
+        ShowTip(g_slots[0].row, x, y);
     } else if (!std::strncmp(cmd, "rects", 5) && g_built) {
         LogRects(shell);
     } else if (!std::strncmp(cmd, "more", 4) && g_built) {
@@ -1173,12 +1483,93 @@ void TestCommands(void* shell) {
         const void* m = cmd[0] == 'o' ? MsgStr(true) : MsgStr(false);
         if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(m)), g_find(shell, cmd[0] == 'o' ? "button_ok" : "button_cancel", "options"));
     } else if (!std::strncmp(cmd, "page", 4) && g_tab && !g_failed) {
-        __try { OnNotify("show_options_game", g_tab, shell); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; }
+        PressRevivalTab(shell);
     }
+}
+
+// ---- the mouse over a row ---------------------------------------------------------------------------------------------------------
+// Which row the mouse is over: any part of it (label, button, slider track / thumb / arrows, value text). The engine keeps a rollover flag
+// per window (UIWindow::GetRollover); windows that are hidden are never "rolled over".
+bool Over(void* w) {
+    static auto f = Export<GetBool_t>("?FUBI_RENAME_GetRollover@UIWindow@@QAE_NXZ");
+    return w && f && f(w);
+}
+int HoveredRow() {
+    for (const Slot& s : g_slots) {
+        if (s.row < 0) continue;
+        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st})
+            if (Over(w)) return s.row;
+    }
+    return -1;
+}
+
+void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend mouse position (the edge tests)
+    if (!g_tipBg || !g_tipFill || !g_tip[0] || row < 0) return;
+    const Row& r = g_rows[row];
+    const gen::Row& g = *r.g;
+    std::vector<std::string> L;
+    L.push_back(T(g.label));
+    L.push_back(std::string("[") + g.section + "] " + g.key);
+    L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
+    L.push_back(std::string(T("Now: ")) + T((r.offGrid ? r.saved : r.choices[r.cur].text).c_str()) + (r.changed ? T(" (unsaved)") : ""));
+    L.push_back(g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start."));
+    if (const char* why = GreyReason(row))
+        for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
+    for (const std::string& l : Wrap(g.help, 5, false, kTipChars)) L.push_back(l);
+    if (L.size() > static_cast<size_t>(kTipLines)) L.resize(kTipLines);
+    size_t longest = 0;
+    for (const std::string& l : L) longest = std::max(longest, l.size());
+    static auto mx = Export<ThisInt_t>("?GetMouseX@UIShell@@QBEHXZ"), my = Export<ThisInt_t>("?GetMouseY@UIShell@@QBEHXZ");
+    static auto sw = Export<ThisInt_t>("?GetScreenWidth@UIShell@@QBEHXZ"), sh = Export<ThisInt_t>("?GetScreenHeight@UIShell@@QBEHXZ");
+    void* shell = Shell();
+    if (!mx || !my || !sw || !sh || !shell) return;
+    const int W = static_cast<int>(std::max<size_t>(longest, 16) * g_charW) + 2 * g_pad, H = static_cast<int>(L.size()) * g_lineH + 2 * g_pad + g_pad / 2;   // the font sits slightly high in its line: a little more room below
+    const int m_x = fakeX >= 0 ? fakeX : mx(shell), m_y = fakeY >= 0 ? fakeY : my(shell), SW = sw(shell), SH = sh(shell), off = g_pad * 2;
+    // next to the mouse (right and below, so it never covers the pointer or the row), flipped to the other side near an edge, then clamped
+    int x = m_x + off, y = m_y + off;
+    if (x + W > SW) x = m_x - off - W;
+    if (y + H > SH) y = m_y - off - H;
+    x = std::max(0, std::min(x, SW - W));
+    y = std::max(0, std::min(y, SH - H));
+    g_setRect(g_tipFill, x, x + W, y, y + H, false);
+    g_setRect(g_tipBg, x, x + W, y, y + H, false);
+    SetVis(g_tipFill, true);
+    SetVis(g_tipBg, true);
+    for (int i = 0; i < kTipLines; ++i) {
+        if (i < static_cast<int>(L.size())) {
+            g_setRect(g_tip[i], x + g_pad, x + W - g_pad, y + g_pad + i * g_lineH, y + g_pad + i * g_lineH + g_lineH, false);
+            SetText(g_tip[i], L[i]);
+            SetVis(g_tip[i], true);
+        } else {
+            SetVis(g_tip[i], false);
+        }
+    }
+    { GStr n(kTipIface); g_showOnTop(shell, n.p()); }
+    g_tipUp = true;
+    ds2::log().Write("revivalui: tooltip for %s at (%d,%d) size %dx%d, mouse (%d,%d) screen %dx%d", r.ref.c_str(), x, y, W, H, m_x, m_y, SW, SH);
 }
 
 // ---- per frame -----------------------------------------------------------------------------------------------------------------
 GStr* g_optionsName;
+// A live change of the 3D resolution (DS2Widescreen) lays the interface out again, and the stock Options windows move with it; the page's
+// clones were placed once, from the stock Video page's panel at that time. Each window of the page (and the tooltip) is shifted by how far
+// the panel moved. Panel size (scale) changes are not followed: the page is then rebuilt when the dialog is made again.
+void FollowStockPanel(void* shell) {
+    if (!g_built || g_builtBx == INT_MIN) return;
+    void* sbg = g_find(shell, "options_bg", "options_video");
+    if (!sbg) return;
+    const int dx = g_getPosX(sbg) - g_builtBx, dy = g_getPosY(sbg) - g_builtBy;
+    if (!dx && !dy) return;
+    for (const char* in : {"options_revival", kTipIface})
+        for (void* w : Windows(g_findIface(shell, in))) {
+            const int x = g_getPosX(w), y = g_getPosY(w);
+            g_setRect(w, x + dx, x + dx + g_getW(w), y + dy, y + dy + g_getH(w), false);
+        }
+    ds2::log().Write("revivalui: the interface moved by %d,%d (a resolution change): the page follows", dx, dy);
+    g_builtBx += dx;
+    g_builtBy += dy;
+}
+
 void Tick() {
     void* shell = Shell();
     if (!shell) return;
@@ -1214,6 +1605,7 @@ void Tick() {
         g_tab = nullptr; g_built = false; g_pageUp = false;
     }
     if (g_built && !g_findIface(shell, "options_revival")) { g_built = false; g_pageUp = false; }
+    FollowStockPanel(shell);
     if (!g_tab) {
         InitRows();
         if (g_find(shell, "tab_revival", "options")) { g_failed = true; ds2::log().Write("FAIL revivalui: a Revival tab exists that this plugin did not make; off for this run"); return; }
@@ -1249,6 +1641,53 @@ void Tick() {
                 if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
         }
     }
+    if (g_fpsEdit && g_pageUp && g_built) {
+        if (g_fpsFocus && g_fpsOtherAt && g_fpsOtherAt - g_fpsBoxAt < 0x80000000u && g_fpsOtherAt - g_fpsBoxAt > 150) g_fpsBlur = true;   // a later press elsewhere
+        {   // the template's Enter handling switches the box's input off after the select message; the page wants it ready for the next click
+            static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+            static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+            if (setAllow && getAllow && !g_fpsGrey && !getAllow(g_fpsEdit)) setAllow(g_fpsEdit, true);
+        }
+        if (g_fpsClear) { g_fpsClear = false; SetFpsBoxText(""); }
+        if (g_fpsBlur) { g_fpsBlur = false; g_fpsFocus = false; FpsCommit(); RefreshPage(); ds2::log().Write("revivalui: Frame rate box lost the keyboard"); }
+    }
+    if (g_testHook && g_fpsEdit && g_pageUp) {   // test only: which bytes of the edit box change with the focus
+        static BYTE last[0x40];
+        BYTE now[0x40];
+        std::memcpy(now, static_cast<BYTE*>(g_fpsEdit) + 0x170, sizeof(now));
+        if (std::memcmp(now, last, sizeof(now))) {
+            std::string d;
+            char b[8];
+            for (int i = 0; i < 0x40; ++i) if (now[i] != last[i]) { std::snprintf(b, sizeof(b), "%X:%02X ", 0x170 + i, now[i]); d += b; }
+            ds2::log().Write("revivalui: test: edit box bytes now %s", d.c_str());
+            std::memcpy(last, now, sizeof(now));
+        }
+    }
+    if (g_dblSlot >= 0 && g_pageUp && g_built && GetTickCount() - g_dblAt >= kDblSettleMs) { const int sl = g_dblSlot; g_dblSlot = -1; ResetSliderToDefault(sl); }
+    // The bottom help follows the mouse too: the row under it at once (no row under it: the help keeps the last one). Whichever moved last
+    // (mouse or pad) wins, because each only acts when its own state changes. The tooltip appears after kTipDelayMs on one row.
+    if (g_pageUp && g_built) {
+        static int lastHover = -1;
+        static DWORD since;
+        static bool tipDone;   // the tooltip was shown or dismissed for this stay on the row: it does not come back until the mouse has left
+        static bool wasDown;
+        const int hr = HoveredRow();
+        if (hr != lastHover) {
+            lastHover = hr;
+            since = GetTickCount();
+            tipDone = false;
+            HideTip();
+            if (hr >= 0 && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", g_rows[hr].ref.c_str()); }
+        }
+        static auto down = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
+        const bool d = down && down(shell);
+        if ((d && !wasDown) || g_tipClick) { HideTip(); tipDone = true; }
+        g_tipClick = false;
+        wasDown = d;
+        if (hr >= 0 && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
+    } else {
+        HideTip();
+    }
     // The dialog was closed some way other than OK or Cancel (Escape, the world closing it): our page's unsaved choices go.
     if (!g_ifaceVisible(shell, g_optionsName->p()) && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
 }
@@ -1261,7 +1700,7 @@ bool g_posted, g_menu;
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == kWm) {
         g_posted = false;
-        __try { Tick(); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
+        __try { Tick(); } __except (PassAv(GetExceptionCode())) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
         if (g_menu) revmenu::OnFrame();   // the main-menu button and menu (menu.cpp), independent of the Options page's state
         return 0;
     }
@@ -1299,6 +1738,8 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_setRect = Export<SetRect_t>("?FUBI_RENAME_SetRect@UIWindow@@QAEXHHHH_N@Z");
     g_setVisible = Export<SetVisible_t>("?FUBI_RENAME_SetVisible@UIWindow@@QAEX_N@Z");
     g_setText = Export<SetText_t>("?SetText@UIText@@AAEXABV?$gpbstring@D@@_N@Z");
+    g_editGet = Export<EditGet_t>("?GetText@UIEditBox@@ABEXAAV?$gpbstring@D@@@Z");
+    g_editSet = Export<EditSet_t>("?SetText@UIEditBox@@AAEXABV?$gpbstring@D@@@Z");
     g_getUIText = Export<GetUIText_t>("?GetUIText@UIText@@SAPAV1@PAVUIWindow@@@Z");
     g_getText = Export<GetText_t>("?GetText@UIText@@ABEXAAV?$gpbstring@D@@@Z");
     g_addBlank = Export<IfaceStr_t>("?AddBlankInterface@UIShell@@QAEXABV?$gpbstring@D@@@Z");

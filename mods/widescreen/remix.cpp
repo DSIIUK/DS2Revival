@@ -19,6 +19,7 @@ namespace {
 
 bool g_sky = false;
 bool g_skipOffscreen = false;
+bool g_wanted = false, g_clearHooked = false, g_offHooked = false;   // Wanted() ran (Remix profile); which hooks were put on the device at start-up
 bool g_offscreen = false;   // render target 0 is not the back buffer (render thread only)
 unsigned g_skipped = 0;
 
@@ -193,9 +194,26 @@ bool Wanted(const ds2::Ini& ini) {
         g_light.Diffuse = {r, g, b, 1.0f};
         g_light.Direction = {0.3f, -1.0f, 0.5f};   // from above, slightly from the front
     }
+    g_wanted = true;
+    g_clearHooked = g_sky || g_menuLight;
+    g_offHooked = g_skipOffscreen;
     ds2::log().Write("remix: RemixSky=%d RemixSkipOffscreen=%d RemixCursor=%d RemixMenuLight=%s", g_sky ? 1 : 0,
                      g_skipOffscreen ? 1 : 0, g_cursorFix ? 1 : 0, g_menuLight ? ml : "off");
     return g_sky || g_skipOffscreen || g_menuLight;
+}
+
+// [Graphics] RemixSky / RemixSkipOffscreen changed while the game runs (DS2ApplyLiveSetting in camera.cpp): the bools are read by the draw
+// hooks. Switching one ON needs its hook, which was put on the device only when it was on at start-up (-1); switching OFF is always live.
+// Not tested in game: the Remix profile is not run on the AMD PC.
+int ApplyLive(const char* key, const char* value) {
+    const bool sky = _stricmp(key, "RemixSky") == 0, off = _stricmp(key, "RemixSkipOffscreen") == 0;
+    if (!sky && !off) return 0;
+    if (!g_wanted) return -1;   // the Remix profile is not active in this run
+    const bool on = std::atoi(value) != 0;
+    if (on && (sky ? !g_clearHooked : !g_offHooked)) return -1;
+    (sky ? g_sky : g_skipOffscreen) = on;
+    ds2::log().Write("remix: %s changed live to %d", key, on ? 1 : 0);
+    return 1;
 }
 
 // [Display] RemixCursor: the Windows cursor of cursor.cpp is wanted with the Remix profile.

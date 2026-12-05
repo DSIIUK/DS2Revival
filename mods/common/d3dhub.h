@@ -28,6 +28,7 @@
 #include <d3d9.h>
 #include <tlhelp32.h>
 #include <cstddef>
+#include <intrin.h>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -71,6 +72,9 @@ struct Callbacks {
     // discarded at the next Present), so it must be used rarely and for a bounded number of frames. A hub of an older build
     // ignores this member (it copies only the members it knows): the frame is presented as before.
     bool (*SkipPresent)(IDirect3DDevice9* dev) = nullptr;
+    // A Reset (or the Reset of a reused device) the driver refused. After the hub's own fallback to the game's parameters. A hub of an
+    // older build ignores this member.
+    void (*ResetFailed)(IDirect3DDevice9* dev, HRESULT hr) = nullptr;
 };
 
 struct Api {
@@ -398,13 +402,44 @@ inline HRESULT CallReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* p) {
     return flip::IsFlipDevice(dev) ? flip::Reset(dev, p) : g_resetHook.Original<Reset_t>(dev)(dev, p);
 }
 
+// Detail log: who called Reset / CreateDevice (the return address and the code addresses of the game's exe found on the stack above it, as
+// module+offset). Used to see which game function drives a device change (docs/handoff/live-settings-audit.md section 8).
+inline int StackCode(const DWORD* sp, DWORD* out, int cap) {
+    int found = 0;
+    __try {
+        for (int k = 0; k < 600 && found < cap; ++k)
+            if (sp[k] >= 0x401000 && sp[k] < 0xD00000 && IsCodeAddress(sp[k])) out[found++] = sp[k];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return found;
+}
+
+inline void LogCaller(const char* what, void* returnAddress, const DWORD* sp) {
+    if (!ds2::log().detail()) return;
+    char w[128];
+    Where(reinterpret_cast<DWORD>(returnAddress), w, sizeof(w));
+    DWORD code[14];
+    const int n = StackCode(sp, code, 14);
+    std::string line = std::string("d3dhub: ") + what + " called from " + w + "; exe code on the stack:";
+    for (int i = 0; i < n; ++i) {
+        char t[32];
+        sprintf_s(t, " %06lX", static_cast<unsigned long>(code[i]));
+        line += t;
+    }
+    ds2::log().Detail("%s", line.c_str());
+}
+
 inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
+    LogCaller("Reset", _ReturnAddress(), static_cast<const DWORD*>(_AddressOfReturnAddress()));
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
     DWORD t0 = GetTickCount();
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     LogReset("Reset", pp, hr, GetTickCount() - t0);
+    if (FAILED(hr))
+        for (int i = 0; i < g_n; ++i)
+            if (g_cb[i].ResetFailed) g_cb[i].ResetFailed(dev, hr);
     if (SUCCEEDED(hr))
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].AfterReset) g_cb[i].AfterReset(dev, pp, adjusted);
@@ -466,6 +501,8 @@ inline HRESULT ReuseKept(D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
     bool adjusted = false;
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     if (FAILED(hr)) {
+        for (int i = 0; i < g_n; ++i)
+            if (g_cb[i].ResetFailed) g_cb[i].ResetFailed(dev, hr);
         ds2::log().Write("d3dhub: ReuseDevice: Reset refused (0x%08lX), the game creates a new device", static_cast<unsigned long>(hr));
         return hr;
     }
@@ -483,6 +520,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
     ds2::log().Detail("d3dhub: CreateDevice begin: %ux%u %s (thread %lu, %ld Presents on the previous device)", pp ? pp->BackBufferWidth : 0,
                      pp ? pp->BackBufferHeight : 0, pp && pp->Windowed ? "windowed" : "fullscreen", GetCurrentThreadId(), g_presentsOnDevice);
     g_lastDeviceTick = GetTickCount();
+    LogCaller("CreateDevice", _ReturnAddress(), static_cast<const DWORD*>(_AddressOfReturnAddress()));
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeCreate) g_cb[i].BeforeCreate();
     flip::Forget();
@@ -640,7 +678,7 @@ inline DWORD Register(const Callbacks* cb) {
     }
     g_cb[at] = c;
     bool needWorld = c.WorldFinished || c.BindInterface;
-    bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || needWorld;
+    bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || c.ResetFailed || needWorld;
     bool needPresent = c.Frame || c.Present || c.SkipPresent;
     DWORD have = 0;
     if (needDevice && InstallDevice()) have |= kHaveDevice;
