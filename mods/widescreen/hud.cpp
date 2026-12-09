@@ -1598,4 +1598,13 @@ int ApplyLive(const char* key, const char* value) {
     return 0;
 }
 
+// The interface laid out again with the setting in force (the live Resolution apply refused its Reset and went back to the old size: the
+// game made a new device on the way and the world's interface came back undivided - measured 2026-12-05, docs/handoff/live-settings-audit.md).
+int RefreshLive() {
+    char v[24];
+    if (g_setting > 0.0f) _snprintf_s(v, sizeof(v), _TRUNCATE, "%g", static_cast<double>(g_setting));
+    else strcpy_s(v, "auto");
+    return ApplyLive("HudScale", v);
+}
+
 }  // namespace widescreen::hud

@@ -399,6 +399,19 @@ inline void LogReset(const char* who, const D3DPRESENT_PARAMETERS* pp, HRESULT h
 
 // The device's own Reset - a flip-model (Ex) device is reset with ResetEx and its flip parameters.
 inline HRESULT CallReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* p) {
+    {   // Test only (the ds2dev harness command "failreset hub N" sets the variable): the next N Resets are refused as if the device were lost,
+        // for the Reset paths the harness's own device-table hook does not see (the flip-model device is reset through ResetEx).
+        char v[16];
+        if (GetEnvironmentVariableA("DS2_HUB_FAILRESET", v, sizeof(v)) > 0) {
+            const int n = std::atoi(v);
+            if (n > 0) {
+                _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", n - 1);
+                SetEnvironmentVariableA("DS2_HUB_FAILRESET", v);
+                ds2::log().Write("d3dhub: test: this Reset is refused (DS2_HUB_FAILRESET), %d more", n - 1);
+                return static_cast<HRESULT>(0x88760868);
+            }
+        }
+    }
     return flip::IsFlipDevice(dev) ? flip::Reset(dev, p) : g_resetHook.Original<Reset_t>(dev)(dev, p);
 }
 

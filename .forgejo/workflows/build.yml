@@ -46,9 +46,18 @@ jobs:
             dist/DS2Revival.zip
             dist/DS2Revival.zip.sha256
 
+      - name: Mirror code and tags to GitHub
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        # a failed mirror must never hold back the Forgejo release below
+        continue-on-error: true
+        env:
+          MIRROR_GITHUB_TOKEN: ${{ secrets.MIRROR_GITHUB_TOKEN }}
+        run: python3 tools/ci_mirror_github.py DSIIUK/DS2Revival
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           # the job's own short-lived token (this repository only, expires with the job); no stored secret
           RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/ci_release.py --notes .forgejo/release-notes.md "${{ github.ref_name }}" dist/DS2Revival.zip dist/DS2Revival.zip.sha256
+          MIRROR_GITHUB_TOKEN: ${{ secrets.MIRROR_GITHUB_TOKEN }}
+        run: python3 tools/ci_release.py --notes .forgejo/release-notes.md --github-mirror DSIIUK/DS2Revival "${{ github.ref_name }}" dist/DS2Revival.zip dist/DS2Revival.zip.sha256

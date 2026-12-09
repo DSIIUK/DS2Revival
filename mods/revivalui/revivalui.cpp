@@ -184,6 +184,8 @@ struct Row {
     std::string saved;              // ini value at load / after OK
     std::string pending;            // chosen, not written yet (valid when changed)
     bool changed = false;
+    bool typedMode = false;         // Display.MaxFps only: the row is on its "Custom" button and a number box sits beside the button
+    std::string customText;         // ... and this is what the box holds (digits; empty = the row keeps a named value such as refresh-2)
 };
 std::vector<Row> g_rows;
 std::set<std::string> g_restartRows;   // rows saved but not applied in the running game (a restart is needed), by "Section.Key"
@@ -191,17 +193,20 @@ constexpr int kSlots = 6;
 struct Slot {
     void *label = nullptr, *btn = nullptr, *btnText = nullptr, *slider = nullptr, *valText = nullptr, *sl = nullptr, *sr = nullptr, *st = nullptr;
     int row = -1;
-    bool vShifted = false;   // the value text was moved right to make room for the Frame rate box
-    int vx = 0, vy = 0, vw = 0, vh = 0;   // the value text's rectangle (where the Frame rate box goes)
+    int bx = 0, by = 0, bw = 0, bh = 0;   // the button's full rectangle (the Frame rate row's button shrinks to make room for the box)
+    bool bShrunk = false;
 };
 Slot g_slots[kSlots];
-// The Frame rate limit text box (Display.MaxFps only): one edit box, a clone of the stock gold-amount box, moved to the slot that shows that
-// row. Digits only (the template restricts to ascii 48..57), four characters, never permanent focus (a permanent focus would take every key).
+// The Frame rate limit number box (Display.MaxFps only): one edit box, a clone of the stock gold-amount box, moved beside the button of the
+// slot that shows that row and shown only while the row is on its "Custom" button. Digits only (the template restricts to ascii 48..57), four characters, never permanent focus (a permanent focus would take every key).
 void *g_fpsEdit, *g_fpsFrame;
 std::string g_fpsShown;   // the text the page last put into the box; a different text in the box is the player's typing
 bool g_fpsGrey;
 DWORD g_fpsBoxAt, g_fpsOtherAt, g_fpsEnterAt;   // when a press last reached the box / any other window
 bool g_fpsFocus, g_fpsClear, g_fpsBlur;   // the box holds the keyboard (set by a press on it); a press elsewhere ends it; clear = empty it at the next frame
+bool g_fpsOnPage;     // the page shows the box (the Frame rate row is on screen)
+bool g_fpsUnderTip;   // the box is hidden because the tooltip covers it (an edit box draws over the tooltip's interface, Finoderi 2026-12-07)
+int g_fpsL, g_fpsR, g_fpsT, g_fpsB;   // the box's frame rectangle
 constexpr int kFpsMax = 2000;
 void *g_catLabel, *g_catPrev, *g_catBtn, *g_catBtnText, *g_catNext;
 void *g_pageLabel, *g_pagePrev, *g_pageBtn, *g_pageBtnText, *g_pageNext;
@@ -249,15 +254,6 @@ void InitRows() {
         if (g.kind == gen::kSwitch) {
             r.choices = {{"On", "1"}, {"Off", "0"}};
         } else if (g.kind == gen::kChoice) {
-            const char* p = g.choices;
-            while (*p) {
-                const char* sep = std::strchr(p, '\x1f');
-                const char* end = sep ? std::strchr(sep, '\x1e') : nullptr;
-                if (!sep || !end) break;
-                r.choices.push_back({std::string(p, sep), std::string(sep + 1, end)});
-                p = end + 1;
-            }
-        } else if (*g.choices) {   // a number whose slider positions the generator made by hand (named values first, finer steps where it matters)
             const char* p = g.choices;
             while (*p) {
                 const char* sep = std::strchr(p, '\x1f');
@@ -496,6 +492,10 @@ void HideTip(bool force = false) {
     if (!g_tipUp && !force) return;
     g_tipUp = false;
     if (g_hideIface && g_strCtor && Shell()) { GStr n(kTipIface); g_hideIface(Shell(), n.p()); }
+    if (g_fpsUnderTip) {   // the Frame rate box comes back where the tooltip was
+        g_fpsUnderTip = false;
+        if (g_fpsOnPage) { SetVis(g_fpsFrame, true); SetVis(g_fpsEdit, true); }
+    }
 }
 unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
 
@@ -517,12 +517,34 @@ void NearestPosition(Row& r, const std::string& text) {
     r.cur = best;
     r.offGrid = bestD > 1e-6;
 }
+// The Frame rate row's "Custom" button (the last of its list, value "custom", which is never written to the file).
+constexpr const char* kCustomValue = "custom";
+bool IsFpsRef(const Row& r) { return r.ref == "Display.MaxFps"; }
+bool IsFpsCustom(const Row& r) { return IsFpsRef(r) && r.cur >= 0 && r.cur < static_cast<int>(r.choices.size()) && r.choices[r.cur].value == kCustomValue; }
+bool AllDigits(const std::string& t) {
+    if (t.empty()) return false;
+    for (char c : t) if (c < '0' || c > '9') return false;
+    return true;
+}
+// The value the row has on the page now: the unsaved choice, else the file's value, else the template default.
+std::string EffectiveValue(const Row& r) { return r.changed ? r.pending : (r.saved.empty() ? std::string(r.g->def) : r.saved); }
+// What the Custom row's number box holds for a value: a plain positive number as it is; a named value (0, refresh, refresh-2) or anything
+// else leaves the box empty (the row then keeps that value until a number is typed).
+std::string CustomBoxFor(const std::string& value) { return AllDigits(value) && std::strtol(value.c_str(), nullptr, 10) > 0 && value.size() <= 4 ? value : std::string(); }
+// The value of a row as the tooltip says it: a Custom frame rate is its number ("116 fps") or, when it has no number box text, the raw value.
+std::string ShownNow(const Row& r) {
+    if (r.offGrid) return r.saved;
+    if (r.typedMode) { const std::string v = EffectiveValue(r); return AllDigits(v) ? v + " fps" : v; }
+    return r.choices[r.cur].text;
+}
 void LoadRowValue(Row& r) {
     const gen::Row& g = *r.g;
     r.saved = GetSetting(g.section, g.key);
     r.pending.clear();
     r.changed = false;
     r.offGrid = false;
+    r.typedMode = false;
+    r.customText.clear();
     if (g.kind == gen::kNumber) {
         if (r.saved.empty()) {
             if (g.optional) r.cur = 0;
@@ -535,9 +557,14 @@ void LoadRowValue(Row& r) {
     const std::string want = r.saved.empty() ? std::string(g.def) : r.saved;
     r.cur = -1;
     for (size_t i = 0; i < r.choices.size(); ++i)
-        if (SameValue(r.choices[i].value.c_str(), want.c_str())) { r.cur = static_cast<int>(i); break; }
+        if (!(IsFpsRef(r) && r.choices[i].value == kCustomValue) && SameValue(r.choices[i].value.c_str(), want.c_str())) { r.cur = static_cast<int>(i); break; }
     if (r.cur < 0) {
-        if (g.custom) {   // a value typed by hand that the list has no button for: it becomes a button (the file is only written when a button is pressed)
+        if (IsFpsRef(r)) {   // a frame rate the list has no button for (116, 75, refresh-2): the Custom button, with the number in the box when it is one
+            r.cur = static_cast<int>(r.choices.size()) - 1;
+            r.typedMode = true;
+            r.customText = CustomBoxFor(want);
+            ds2::log().Write("revivalui: [%s] %s=%s is not on the list: shown as Custom%s", g.section, g.key, want.c_str(), r.customText.empty() ? " (box empty, the value is kept)" : "");
+        } else if (g.custom) {   // a value typed by hand that the list has no button for: it becomes a button (the file is only written when a button is pressed)
             r.choices.push_back({want, want});
             r.cur = static_cast<int>(r.choices.size()) - 1;
         } else {
@@ -648,7 +675,6 @@ int FpsRowIndex() {
     if (idx == -2) { idx = -1; for (size_t i = 0; i < g_rows.size(); ++i) if (g_rows[i].ref == "Display.MaxFps") idx = static_cast<int>(i); }
     return idx;
 }
-bool IsFpsRow(int row) { return row >= 0 && row == FpsRowIndex(); }
 std::string FpsBoxText() {
     if (!g_fpsEdit || !g_editGet) return "";
     GStr g("");
@@ -662,28 +688,30 @@ void SetFpsBoxText(const std::string& t) {
     g_editSet(g_fpsEdit, g.p());
     g_fpsShown = t;
 }
-// The box shows a number (the slider's position or the off-grid value); the named positions ("Monitor rate", "Monitor -4") leave the box
-// empty and show their name to its right, as "No limit" does next to the 0. The value text moves right of the box for this row only.
-void PlaceFpsBox(Slot& s, const Row& r, const std::string& shown, bool grey) {
-    const std::string val = r.offGrid ? shown : r.choices[r.cur].value;
-    char* end;
-    const double v = std::strtod(val.c_str(), &end);
-    const bool numeric = !val.empty() && !*end;
-    const int bw = s.vw * 33 / 60;
-    g_setRect(g_fpsFrame, s.vx - 3, s.vx + bw + 2, s.vy - 3, s.vy + s.vh + 3, false);
-    g_setRect(g_fpsEdit, s.vx + 2, s.vx + bw - 1, s.vy - 1, s.vy + s.vh + 1, false);
-    g_setRect(s.valText, s.vx + bw + 8, s.vx + bw + 8 + s.vw, s.vy, s.vy + s.vh, false);
-    s.vShifted = true;
-    SetFpsBoxText(numeric ? Fmt(v, 0) : "");
-    SetText(s.valText, numeric && v != 0 ? "" : T(shown.c_str()));
+// The Frame rate row is a button row like the others; its last button, "Custom", shrinks to the left part of the button column and the number
+// box takes the right part, so nothing reaches past the column's right edge (s.bx + s.bw, where the other rows' buttons end). The box shows
+// the row's customText; the button's own text stays "Custom".
+void PlaceFpsBox(Slot& s, const Row& r, bool grey) {
+    const int btnW = s.bw * 11 / 20;          // 55% of the column: "Custom" fits with room to spare
+    const int gap = std::max(2, s.bw / 30);   // between the button and the box
+    const int boxL = s.bx + btnW + gap, boxR = s.bx + s.bw;
+    g_setRect(s.btn, s.bx, s.bx + btnW, s.by, s.by + s.bh, false);
+    s.bShrunk = true;
+    // the frame is as tall as the button; the edit box sits inside it (the stock gold dialog's proportions: more room on the left than the right)
+    g_fpsL = boxL; g_fpsR = boxR; g_fpsT = s.by; g_fpsB = s.by + s.bh;
+    g_setRect(g_fpsFrame, g_fpsL, g_fpsR, g_fpsT, g_fpsB, false);
+    g_setRect(g_fpsEdit, boxL + 4, boxR - 3, s.by + 2, s.by + s.bh - 2, false);
+    SetFpsBoxText(r.customText);
     static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
     g_fpsGrey = grey;
     if (setAllow) setAllow(g_fpsEdit, !grey);
     SetVis(g_fpsFrame, true);
     SetVis(g_fpsEdit, true);
+    g_fpsOnPage = true;
 }
 void RefreshPage();
-// The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. A number that is not a slider position stays exact.
+// The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. Only while the row is on its Custom button
+// (a text left over in the hidden box is never taken).
 void FpsCommit() {
     const int ri = FpsRowIndex();
     if (!g_fpsEdit || ri < 0) return;
@@ -691,14 +719,15 @@ void FpsCommit() {
     if (typed == g_fpsShown) return;
     g_fpsShown = typed;   // before RefreshPage puts the shown value back (it would find the box dirty again otherwise)
     Row& r = g_rows[ri];
+    if (!r.typedMode) return;
     if (!typed.empty() && !GreyReason(ri)) {
         long n = 0;
         for (char c : typed) if (c >= '0' && c <= '9' && n < 100000) n = n * 10 + (c - '0');
         const long c = std::min(n, static_cast<long>(kFpsMax));
         const std::string text = std::to_string(c);
-        NearestPosition(r, text);
+        r.customText = text;
         r.pending = text;
-        r.changed = !SameValue(r.pending.c_str(), r.saved.c_str());
+        r.changed = !SameValue(r.pending.c_str(), (r.saved.empty() ? std::string(r.g->def) : r.saved).c_str());
         g_helpRow = ri;
         ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), n != c ? " (clamped)" : "", r.changed ? "" : " (as saved)");
     } else {
@@ -710,6 +739,7 @@ void FpsCommit() {
 void ShowSlot(Slot& s) {
     if (s.row < 0) {
         for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, false);
+        if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         return;
     }
     Row& r = g_rows[s.row];
@@ -733,14 +763,12 @@ void ShowSlot(Slot& s) {
             setValue(s.slider, r.cur, false);   // no notification: this is the page setting the slider, not the player
             g_settingSlider = false;
         }
-        if (g_fpsEdit && IsFpsRow(s.row)) {
-            PlaceFpsBox(s, r, shown, grey != nullptr);
-        } else {
-            if (s.vShifted) { s.vShifted = false; g_setRect(s.valText, s.vx, s.vx + s.vw, s.vy, s.vy + s.vh, false); }
-            SetText(s.valText, T(shown.c_str()));
-        }
+        SetText(s.valText, T(shown.c_str()));
         SetTextColor(s.valText, grey ? Dim(g_labelColor) : g_labelColor);
     } else {
+        const bool box = g_fpsEdit && r.typedMode && IsFpsRef(r);   // the Frame rate row on its Custom button: the number box goes beside it
+        if (box) PlaceFpsBox(s, r, grey != nullptr);
+        else if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         SetText(s.btnText, T(shown.c_str()));
         SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
     }
@@ -753,6 +781,7 @@ void RefreshPage() {
     FpsCommit();   // text typed in the Frame rate box is taken before the rows are laid out again
     SetVis(g_fpsFrame, false);
     SetVis(g_fpsEdit, false);   // ShowSlot shows them again on the slot that holds the Frame rate row
+    g_fpsOnPage = false;
     if (g_confirm) { ShowConfirm(); return; }
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
     SetText(g_actText[0], T("Open log"));
@@ -768,6 +797,7 @@ void RefreshPage() {
         g_slots[i].row = idx < n ? rows[idx] : -1;
         ShowSlot(g_slots[i]);
     }
+    if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
     SetText(g_catBtnText, T(gen::kCategories[g_cat]));
     char buf[64];
     const int a = g_page * kSlots + 1, b = std::min(n, (g_page + 1) * kSlots);
@@ -882,6 +912,8 @@ void BuildPage(void* shell) {
         g_setRect(s.label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
         g_setRect(s.btn, cx, cx + cw, y, y + ch - 1, false);
         s.btnText = ChildOf(iface, s.btn, "_text");
+        s.bx = cx; s.by = y; s.bw = cw; s.bh = ch - 1;   // the full button (the Frame rate row's button shrinks on its Custom button)
+        s.bShrunk = false;
         // A slider like the stock Video page's (arrow, track with thumb, arrow), shortened so the value text fits to its right.
         const int arrow = ssl ? g_getPosX(ssl) - cx : 32, trackW = ssl ? g_getW(ssl) * 5 / 8 : 52, th = ssl ? g_getH(ssl) : 16;
         const int ty = y + (ch - th) / 2;
@@ -901,10 +933,9 @@ void BuildPage(void* shell) {
         }
         const int tl = cx + 2 * arrow + trackW + P(6);
         g_setRect(s.valText, tl, tl + P(60), y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
-        s.vx = tl; s.vy = y + (ch - lh) / 2; s.vw = P(60); s.vh = lh;
         y += pitch;
     }
-    {   // the Frame rate limit text box: the stock gold-amount edit box (digits only) in a stock inner frame; both optional (no box = the slider alone)
+    {   // the Frame rate limit text box: the stock gold-amount edit box (digits only) in a stock inner frame; both optional (no box = the list alone, its Custom button is skipped)
         constexpr const char* kGold = "ui:interfaces:backend:gold_transfer:gold_transfer:";
         g_fpsFrame = Clone(shell, (std::string(kGold) + "gold_tbox").c_str(), "rev_fps_frame");
         g_fpsEdit = Clone(shell, (std::string(kGold) + "edit_gold").c_str(), "rev_fps_edit");
@@ -917,7 +948,7 @@ void BuildPage(void* shell) {
             SetVis(g_fpsFrame, false);
             ds2::log().Write("revivalui: Frame rate text box made (edit %p frame %p)", g_fpsEdit, g_fpsFrame);
         } else {
-            ds2::log().Write("revivalui: Frame rate text box not made (clone %p, accessors %p %p): the slider stays alone", g_fpsEdit, static_cast<void*>(g_editGet), static_cast<void*>(g_editSet));
+            ds2::log().Write("revivalui: Frame rate text box not made (clone %p, accessors %p %p): the list stays alone, Custom is skipped", g_fpsEdit, static_cast<void*>(g_editGet), static_cast<void*>(g_editSet));
             if (g_fpsEdit) SetVis(g_fpsEdit, false);
             g_fpsEdit = nullptr;
             if (g_fpsFrame) SetVis(g_fpsFrame, false);
@@ -1149,7 +1180,15 @@ void OnAction(int i, void* shell) {
 // The row holds r.cur now (a press, a slider move, a reset): that is the player's choice: unsaved state, restart note, greying and help follow.
 void CommitChoice(Row& r) {
     r.offGrid = false;
-    r.pending = r.choices[r.cur].value;
+    if (IsFpsCustom(r)) {   // the Frame rate row's Custom button: the row keeps the value it had until a number is typed; the box starts from it
+        const std::string prior = EffectiveValue(r);
+        if (!r.typedMode) r.customText = CustomBoxFor(prior);   // 60 stays 60; No limit / Monitor rate (named values) start an empty box
+        r.typedMode = true;
+        r.pending = prior;
+    } else {
+        r.typedMode = false;
+        r.pending = r.choices[r.cur].value;
+    }
     const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
     r.changed = !SameValue(r.pending.c_str(), was.c_str());
     ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
@@ -1226,6 +1265,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             r.cur = v;
         } else {
             r.cur = (r.cur + 1) % static_cast<int>(r.choices.size());
+            if (!g_fpsEdit && IsFpsCustom(r)) r.cur = 0;   // no number box could be made: the Custom button would do nothing, so it is skipped
         }
         CommitChoice(r);
         return true;
@@ -1511,7 +1551,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     L.push_back(T(g.label));
     L.push_back(std::string("[") + g.section + "] " + g.key);
     L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
-    L.push_back(std::string(T("Now: ")) + T((r.offGrid ? r.saved : r.choices[r.cur].text).c_str()) + (r.changed ? T(" (unsaved)") : ""));
+    L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
     L.push_back(g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start."));
     if (const char* why = GreyReason(row))
         for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
@@ -1531,6 +1571,13 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     if (y + H > SH) y = m_y - off - H;
     x = std::max(0, std::min(x, SW - W));
     y = std::max(0, std::min(y, SH - H));
+    // The Frame rate box shows through the tooltip although the tooltip's interface is on top (Finoderi 2026-12-07: its "116" over the
+    // Window mode tooltip; why the edit box draws later is not known). It is hidden while a tooltip covers it, unless it is being typed in.
+    if (g_fpsOnPage && !g_fpsFocus && x < g_fpsR && g_fpsL < x + W && y < g_fpsB && g_fpsT < y + H) {
+        SetVis(g_fpsFrame, false);
+        SetVis(g_fpsEdit, false);
+        g_fpsUnderTip = true;
+    }
     g_setRect(g_tipFill, x, x + W, y, y + H, false);
     g_setRect(g_tipBg, x, x + W, y, y + H, false);
     SetVis(g_tipFill, true);
@@ -1565,14 +1612,33 @@ void FollowStockPanel(void* shell) {
             const int x = g_getPosX(w), y = g_getPosY(w);
             g_setRect(w, x + dx, x + dx + g_getW(w), y + dy, y + dy + g_getH(w), false);
         }
+    for (Slot& s : g_slots) { s.bx += dx; s.by += dy; }   // the buttons' full rectangles (the Frame rate button shrinks from them)
+    g_fpsL += dx; g_fpsR += dx; g_fpsT += dy; g_fpsB += dy;
     ds2::log().Write("revivalui: the interface moved by %d,%d (a resolution change): the page follows", dx, dy);
     g_builtBx += dx;
     g_builtBy += dy;
 }
 
+// The Frame rate box may hold the keyboard (the edit box's "allow input") only while the page shows it. Held anywhere else, the world
+// ignores every key while the mouse still works (Finoderi 2026-12-07, v1.6.0-beta3, Broken World: the page opened in the main menu, then
+// a save loaded: no keyboard in the world; beta2, without the box, was fine). The page's interface and its windows outlive the dialog
+// (they are kept for the next build), so the box is looked up by name each frame rather than through a pointer that may be stale.
+void KeepFpsKeyboardOnPage(void* shell) {
+    static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+    static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+    if (!getAllow || !setAllow || !g_find) return;
+    if (g_pageUp && g_built && g_fpsOnPage && !g_failed) return;   // the page's own handling (Tick below) keeps it ready to type
+    void* box = g_find(shell, "rev_fps_edit", "options_revival");
+    if (!box || !getAllow(box)) return;
+    setAllow(box, false);
+    static int n;
+    if (n < 20) { ++n; ds2::log().Write("revivalui: the Frame rate box held the keyboard while %s; released", g_pageUp ? "the page did not show it" : "the page was down"); }
+}
+
 void Tick() {
     void* shell = Shell();
     if (!shell) return;
+    KeepFpsKeyboardOnPage(shell);
     if (g_testHook) TestCommands(shell);
     if (g_failed) {   // something broke: take our tab away (if it is still the one in the dialog) so the Options menu is the game's own
         static bool taken;
@@ -1646,7 +1712,7 @@ void Tick() {
         {   // the template's Enter handling switches the box's input off after the select message; the page wants it ready for the next click
             static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
             static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
-            if (setAllow && getAllow && !g_fpsGrey && !getAllow(g_fpsEdit)) setAllow(g_fpsEdit, true);
+            if (setAllow && getAllow && g_fpsOnPage && !g_fpsGrey && !getAllow(g_fpsEdit)) setAllow(g_fpsEdit, true);
         }
         if (g_fpsClear) { g_fpsClear = false; SetFpsBoxText(""); }
         if (g_fpsBlur) { g_fpsBlur = false; g_fpsFocus = false; FpsCommit(); RefreshPage(); ds2::log().Write("revivalui: Frame rate box lost the keyboard"); }

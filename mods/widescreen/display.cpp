@@ -44,6 +44,7 @@ void BeforeCreate();
 void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void BeforePresent(IDirect3DDevice9* dev);
+int RefreshLive();   // the interface laid out again with the setting in force (a refused live Resolution apply)
 void Revalidate(IDirect3DDevice9* dev);
 void AfterPresent(IDirect3DDevice9* dev);
 void WorldFinished(IDirect3DDevice9* dev);
@@ -991,6 +992,14 @@ DWORD __fastcall HookSetWindowSize(void* self, void* edx, int* wh) {
         g_liveWorldW = g_liveWorldH = 0;
         return g_setWindowSize(self, edx, req);
     }
+    // Any OK of the Options dialog makes the stock Video page ask for its own size, 0x0 = the desktop (measured 2026-12-05: every request in the
+    // world is 0x0 from the same caller as the world entry's). With a fixed Resolution in force (set at the start or applied live) that would
+    // put the world back to the desktop size, so the size in force is asked for instead.
+    if (wh && !IsBadReadPtr(wh, 8) && wh[0] == 0 && wh[1] == 0 && g_mode == Mode::Borderless && g_width > 0 && g_height > 0 && !FrontEndNow() && g_liveWorldW <= 0) {
+        int req[2] = {g_width, g_height};
+        ds2::log().Write("display: the game asked for the desktop size in the world: Resolution %dx%d is kept", g_width, g_height);
+        return g_setWindowSize(self, edx, req);
+    }
     if (g_winMenus && g_mode == Mode::Window && wh && !IsBadReadPtr(wh, 8)) {
         int req[2] = {wh[0], wh[1]};
         if (FrontEndNow()) {   // the front end's layout size: only the game's virtual client changes, the real window stays as the player has it
@@ -1656,6 +1665,7 @@ int ApplyLiveResolution(const char* value) {
     auto restore = [&](const char* why) {
         g_width = oldW;
         g_height = oldH;
+        if (!FrontEndNow()) widescreen::hud::RefreshLive();   // a refused Reset made the game build a new device: the interface is laid out again
         ds2::log().Write("display: Resolution %s could not be applied live (%s): this run stays at %s; the new value applies at the next start", value, why, g_resText);
         return -1;
     };
