@@ -35,12 +35,70 @@ def api(method, path, body=None, ctype=None):
             return e.code, msg
 
 
+def mirror_github(repo, tag, files, intro):
+    token = os.environ.get('MIRROR_GITHUB_TOKEN', '').strip()
+    if not token:
+        print('MIRROR_GITHUB_TOKEN is not set; skipping GitHub release mirror')
+        return
+    api_base = 'https://api.github.com/repos/' + repo
+    gh_url = 'https://github.com/' + repo
+    gh_intro = intro.replace('{tag}', tag).replace('{repo_url}', gh_url)
+
+    def gh(method, url, body=None, ctype=None):
+        if not url.startswith('https://'):
+            url = api_base + url
+        headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'ds2-ci-release'}
+        if body is not None and ctype is None:
+            body, ctype = json.dumps(body).encode(), 'application/json'
+        if ctype:
+            headers['Content-Type'] = ctype
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                data = r.read()
+                return r.status, (json.loads(data) if data.strip() else None)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode('utf-8', 'replace')[:500]
+
+    status, rel = gh('GET', '/releases/tags/' + urllib.parse.quote(tag))
+    if status == 404:
+        notes = ([gh_intro, ''] if gh_intro else []) + ['Built by CI from %s.' % os.environ.get('GITHUB_SHA', tag), '']
+        for f in files:
+            if not f.endswith('.sha256'):
+                notes.append('SHA-256 of %s: `%s`' % (os.path.basename(f), hashlib.sha256(open(f, 'rb').read()).hexdigest()))
+        status, rel = gh('POST', '/releases', {'tag_name': tag, 'name': tag, 'body': '\n'.join(notes),
+                                               'draft': False, 'prerelease': '-' in tag})
+        if status not in (200, 201):
+            sys.exit('GitHub release %s failed: HTTP %s %s' % (tag, status, rel))
+        print('created GitHub release', tag, rel.get('html_url', ''))
+    elif status != 200:
+        sys.exit('GitHub release lookup %s failed: HTTP %s %s' % (tag, status, rel))
+
+    upload_base = rel['upload_url'].split('{', 1)[0]
+    for f in files:
+        name = os.path.basename(f)
+        for old in rel.get('assets') or []:
+            if old['name'] == name:
+                dst_st, dst_msg = gh('DELETE', '/releases/assets/%d' % old['id'])
+                if dst_st not in (200, 204):
+                    sys.exit('removing old GitHub asset %s failed: HTTP %s %s' % (name, dst_st, dst_msg))
+        ust, umsg = gh('POST', '%s?name=%s' % (upload_base, urllib.parse.quote(name)), open(f, 'rb').read(), 'application/octet-stream')
+        if ust not in (200, 201):
+            sys.exit('uploading GitHub asset %s failed: HTTP %s %s' % (name, ust, umsg))
+        print('attached GitHub asset', name)
+
+
 def main():
     a = sys.argv[1:]
     intro = ''
+    gh_mirror = None
     if '--notes' in a:
         i = a.index('--notes')
         intro = open(a[i + 1], encoding='utf-8').read().strip()
+        del a[i:i + 2]
+    if '--github-mirror' in a:
+        i = a.index('--github-mirror')
+        gh_mirror = a[i + 1]
         del a[i:i + 2]
     if len(a) < 2:
         sys.exit(__doc__)
@@ -80,6 +138,8 @@ def main():
         if status not in (200, 201):
             sys.exit('uploading %s failed: HTTP %s %s' % (name, status, msg))
         print('attached', name, msg.get('browser_download_url', '') if isinstance(msg, dict) else '')
+    if gh_mirror:
+        mirror_github(gh_mirror, tag, files, intro)
 
 
 if __name__ == '__main__':

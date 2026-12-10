@@ -136,6 +136,36 @@ struct Atlas {
     bool failed = false;
 };
 std::map<std::pair<void*, int>, Atlas> g_atlases;   // (the game's atlas texture, mode)
+
+// FlipModel (mods/common/d3dflip.h): the game's managed textures are a SYSTEMMEM shadow (what the game made and holds, lockable) and a default-pool twin
+// (what is bound and drawn). IDirect3DDevice9::GetTexture returns the twin, which cannot be locked, so the atlas pixels are read from the shadow: the twin
+// carries the shadow's pointer as private data (kShadowOf below = d3dflip.h's GUID of that name; kTwin = the shadow's private data that holds the twin).
+// The pointer has no reference, so it is used only after the shadow itself says that `bound` is its twin (a call guarded against a freed object).
+// Null when `bound` is not a twin (a normal device: the bound texture is the game's own and can be locked).
+bool ShadowHoldsTwin(IDirect3DTexture9* sh, IDirect3DTexture9* bound) {
+    static const GUID kTwin = {0x5f1b6c0a, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
+    __try {
+        IUnknown* t = nullptr;
+        DWORD size = sizeof(t);
+        if (FAILED(sh->GetPrivateData(kTwin, &t, &size)) || !t) return false;
+        t->Release();
+        return static_cast<void*>(t) == static_cast<void*>(bound);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+IDirect3DTexture9* ShadowOfTwin(IDirect3DTexture9* bound) {
+    static const GUID kShadowOf = {0x5f1b6c0b, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
+    IDirect3DTexture9* sh = nullptr;
+    DWORD size = sizeof(sh);
+    if (FAILED(bound->GetPrivateData(kShadowOf, &sh, &size)) || size != sizeof(sh) || !sh) return nullptr;
+    if (!ShadowHoldsTwin(sh, bound)) {
+        ds2::log().Write("hudtext: texture %p carries a shadow pointer %p that no longer holds it as its twin; ignored", static_cast<void*>(bound), static_cast<void*>(sh));
+        return nullptr;
+    }
+    return sh;
+}
 int g_builds = 0;
 double g_buildMs = 0, g_swapMs = 0, g_lastStat = 0;   // costs: time in Build(), time in the per-draw Swap() (steady state), atlas memory
 long g_swapCalls = 0;
@@ -162,9 +192,18 @@ bool MakeSource(void* font, IDirect3DTexture9* orig, SourceBuf& sb) {
     const int cellH = f[2];
     const UINT aw = static_cast<UINT>(f[0x303]), ah = static_cast<UINT>(f[0x304]);
     D3DSURFACE_DESC d{};
-    if (FAILED(orig->GetLevelDesc(0, &d)) || d.Width != aw || d.Height != ah || d.Format != D3DFMT_A8R8G8B8 || cellH <= 0 || cellH > 128) return false;
+    const HRESULT hrDesc = orig->GetLevelDesc(0, &d);
+    if (FAILED(hrDesc) || d.Width != aw || d.Height != ah || d.Format != D3DFMT_A8R8G8B8 || cellH <= 0 || cellH > 128) {
+        ds2::log().Write("hudtext: atlas source not usable: GetLevelDesc 0x%08lX, texture %ux%u fmt %d pool %d, font says %ux%u cell %d", static_cast<unsigned long>(hrDesc), d.Width, d.Height,
+                         static_cast<int>(d.Format), static_cast<int>(d.Pool), aw, ah, cellH);
+        return false;
+    }
     D3DLOCKED_RECT lr{};
-    if (FAILED(orig->LockRect(0, &lr, nullptr, D3DLOCK_READONLY))) return false;
+    const HRESULT hrLock = orig->LockRect(0, &lr, nullptr, D3DLOCK_READONLY);
+    if (FAILED(hrLock)) {
+        ds2::log().Write("hudtext: atlas source not usable: LockRect 0x%08lX (texture pool %d usage 0x%lX)", static_cast<unsigned long>(hrLock), static_cast<int>(d.Pool), d.Usage);
+        return false;
+    }
     sb.px.resize(static_cast<size_t>(aw) * ah);
     for (UINT y = 0; y < ah; ++y) std::memcpy(&sb.px[static_cast<size_t>(y) * aw], static_cast<BYTE*>(lr.pBits) + y * lr.Pitch, aw * 4);
     orig->UnlockRect(0);
@@ -181,7 +220,10 @@ bool MakeSource(void* font, IDirect3DTexture9* orig, SourceBuf& sb) {
                 for (int x = 0; x < cw; ++x) ink[mode] += Alpha(sb.px[(cy + y) * aw + cx + x]) > 0x80;
         }
     sb.mode = ink[0] >= ink[1] ? 0 : 1;
-    if (ink[sb.mode] < 50) return false;
+    if (ink[sb.mode] < 50) {
+        ds2::log().Write("hudtext: atlas source not usable: only %ld ink pixels found in the cells", ink[sb.mode]);
+        return false;
+    }
     sb.s.w = static_cast<int>(aw), sb.s.h = static_cast<int>(ah), sb.s.cellH = cellH, sb.s.px = sb.px.data();
     for (int c = 32; c < 256; ++c) {
         const int cw = f[0x203 + c];
@@ -427,8 +469,9 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
         } else if (face == Face::Slyph) {
             t = TtfFor(3);
         }
-        if (t && (face == Face::Village || face == Face::Slyph)) {
+        if (t) {
             // the b1 atlas first; the face's glyphs replace its cells, a cell the file has no glyph for stays as b1 made it
+            // (Ringbearer too: its TrueType has no punctuation at all, so - : / ' [ ] ( ) , . % + = ? ! would otherwise vanish)
             std::vector<uint32_t> base;
             std::vector<int> fb;
             hudatlas::TtfStyle style;
@@ -439,10 +482,17 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
                 style.shadow = false;                              // the Slyph atlases have no shadow of their own
                 how = style.smallCaps ? "sylfaen TrueType (small capitals) + b1 fallback" : "sylfaen TrueType + b1 fallback";
                 if (hudatlas::DarkInkAtlas(sb.s)) fbInfo = " [dark ink]";
-            } else {
+            } else if (face == Face::Village) {
                 how = "village TrueType + b1 fallback";
+            } else if (useOfl) {
+                how = "ofl TrueType + b1 fallback";
+            } else {
+                how = mode == kOfl ? "ttf (HudTextFontFile2 not usable) + b1 fallback" : "ttf + b1 fallback";
             }
-            const float gain = face == Face::Slyph ? g_slyphGain : g_villageGain, blur = face == Face::Slyph ? g_slyphBlur : g_villageBlur;
+            if (face == Face::Ringbearer) style.capOutline = style.edgeCoverage = true;   // the outline of a cell is never stronger than the game's own, so a neighbour's overlap does not eat a letter's end
+            // Ringbearer without ofl: 0, 0 = the BuildTtf tunables, as before the fallback
+            const float gain = face == Face::Slyph ? g_slyphGain : face == Face::Village ? g_villageGain : useOfl ? g_oflGain : 0.0f;
+            const float blur = face == Face::Slyph ? g_slyphBlur : face == Face::Village ? g_villageBlur : useOfl ? g_oflBlur : 0.0f;
             ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, base) && hudatlas::BuildTtf(sb.s, K, *t, dst, gain, blur, &base, &fb, &style);
             char buf[48];
             std::snprintf(buf, sizeof(buf), ", %u cells kept as b1", static_cast<unsigned>(fb.size()));
@@ -455,8 +505,7 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
                 }
                 fbInfo += ")";
             }
-        } else if (t) ok = useOfl ? hudatlas::BuildTtf(sb.s, K, *t, dst, g_oflGain, g_oflBlur) : hudatlas::BuildTtf(sb.s, K, *t, dst);
-        else ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst), how = "b1 (no TrueType for this face)";
+        } else ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst), how = "b1 (no TrueType for this face)";
         break;
     }
     case kB2:
@@ -469,9 +518,15 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
     if (!ok) return false;
 
     IDirect3DTexture9* tex = nullptr;
-    if (FAILED(dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)) || !tex) return false;
+    const HRESULT hrNew = dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr);
+    if (FAILED(hrNew) || !tex) {
+        ds2::log().Write("hudtext: atlas %ux%u not created: CreateTexture 0x%08lX", W, H, static_cast<unsigned long>(hrNew));
+        return false;
+    }
     D3DLOCKED_RECT lr2{};
-    if (FAILED(tex->LockRect(0, &lr2, nullptr, 0))) {
+    const HRESULT hrNewLock = tex->LockRect(0, &lr2, nullptr, 0);
+    if (FAILED(hrNewLock)) {
+        ds2::log().Write("hudtext: atlas %ux%u not filled: LockRect 0x%08lX", W, H, static_cast<unsigned long>(hrNewLock));
         tex->Release();
         return false;
     }
@@ -602,7 +657,15 @@ IDirect3DBaseTexture9* SwapImpl(IDirect3DDevice9* dev, float scale, int mode) {
         const int K = g_kSetting > 0 ? std::min(8, g_kSetting) : std::max(2, std::min(6, static_cast<int>(std::ceil(scale * 1.5f - 0.01f))));
         if (g_builds < 600) {
             ++g_builds;
-            if (!Build(g_font, dev, static_cast<IDirect3DTexture9*>(cur), K, mode, a)) a.failed = true;
+            IDirect3DTexture9* src = static_cast<IDirect3DTexture9*>(cur);
+            if (IDirect3DTexture9* sh = ShadowOfTwin(src)) {
+                ds2::log().Write("hudtext: FlipModel: texture %p is a default-pool twin; reading the atlas from the game's own texture %p", static_cast<void*>(cur), static_cast<void*>(sh));
+                src = sh;
+            }
+            if (!Build(g_font, dev, src, K, mode, a)) {
+                a.failed = true;
+                ds2::log().Write("hudtext: no atlas for texture %p (mode %s, K=%d): that font's text is drawn by the game", static_cast<void*>(cur), kModeName[mode], K);
+            }
         } else {
             a.failed = true;
         }

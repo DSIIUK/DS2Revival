@@ -104,6 +104,7 @@ int g_msaa = 0;                       // requested sample count, 0 = none
 // particles (non-indexed draws). The pass runs at the first non-indexed draw that follows the hero. (MSAA does not work there: with
 // a multisampled target the interface draws of this scene vanish, see the handoff.)
 bool g_menuAa = false;
+bool g_active = false;   // Wanted() said the pass runs (ApplyLive)
 bool g_menuArmed = false, g_menuPending = false;
 bool g_msFailed = false;              // set up refused on this device: SMAA instead
 IDirect3DDevice9* g_worldDev = nullptr;   // the device that has run the world-finished point (menus stay single-sampled)
@@ -694,7 +695,30 @@ bool Wanted(const ds2::Ini& ini) {
     ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));
     if (g_sharpen > 1.0f) g_sharpen = 1.0f;
-    return g_enabled || g_msaa || g_menuAa || g_sharpen > 0 || g_ssao != Ssao::Off;
+    g_active = g_enabled || g_msaa || g_menuAa || g_sharpen > 0 || g_ssao != Ssao::Off;
+    return g_active;
+}
+
+// A setting changed while the game runs (DS2ApplyLiveSetting of DS2Graphics). The sharpening strength and the SSAO radius / intensity are
+// read every frame by the world-finished pass (the sharpening shaders are made with the SMAA ones whatever the strength was); a change of
+// the SSAO mode or the anti-aliasing needs targets made for the device and stays a restart setting. -1 = this part of the plugin is not
+// running (no anti-aliasing, sharpening or SSAO was on at start-up).
+int ApplyLive(const char* key, const char* value) {
+    if (!_stricmp(key, "Sharpen")) {
+        if (!g_active) return -1;
+        g_sharpen = static_cast<float>(std::atof(value));
+        if (g_sharpen < 0) g_sharpen = 0;
+        if (g_sharpen > 1.0f) g_sharpen = 1.0f;
+        ds2::log().Write("post: Sharpen changed live to %.2f", g_sharpen);
+        return 1;
+    }
+    if (!_stricmp(key, "SSAORadius") || !_stricmp(key, "SSAOIntensity")) {
+        if (!g_active) return -1;
+        (!_stricmp(key, "SSAORadius") ? g_ssaoRadius : g_ssaoIntensity) = static_cast<float>(std::atof(value));
+        ds2::log().Write("post: %s changed live to %.2f (used while SSAO is on)", key, !_stricmp(key, "SSAORadius") ? g_ssaoRadius : g_ssaoIntensity);
+        return 1;
+    }
+    return 0;
 }
 
 bool MsaaWanted() { return g_msaa > 0 || g_menuAa || g_ssao != Ssao::Off; }   // (the draw / clear hooks are wanted; SSAO: the fader guard)

@@ -17,7 +17,8 @@
 //                                                                              (one plugin may replace the call itself)
 //   world finished     the radar call at +0x19 of the interface pass          WorldFinished (in priority order: HUD scale
 //                                                                              0, anti-aliasing 100, photo 200), then the
-//                                                                              interface layer (BindInterface/Unbind)
+//                                                                              interface layer (BindInterface/Unbind), and
+//                                                                              RadarCall (begin/end, every registrant)
 //
 // Callbacks run in ascending priority. Version skew: the API carries a version and every Callbacks a size; a plugin that
 // finds an older/newer incompatible owner logs it and goes without D3D features instead of crashing.
@@ -28,6 +29,7 @@
 #include <d3d9.h>
 #include <tlhelp32.h>
 #include <cstddef>
+#include <intrin.h>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -71,6 +73,13 @@ struct Callbacks {
     // discarded at the next Present), so it must be used rarely and for a bounded number of frames. A hub of an older build
     // ignores this member (it copies only the members it knows): the frame is presented as before.
     bool (*SkipPresent)(IDirect3DDevice9* dev) = nullptr;
+    // A Reset (or the Reset of a reused device) the driver refused. After the hub's own fallback to the game's parameters. A hub of an
+    // older build ignores this member.
+    void (*ResetFailed)(IDirect3DDevice9* dev, HRESULT hr) = nullptr;
+    // Around the radar call of the interface pass, for EVERY registrant that sets it (BindInterface / BindRadar are for one plugin only):
+    // begin = true just before the call (`radar` = the UIRadar), false right after it (after the interface layer was unbound). A plugin that
+    // only wants to know "the radar is being drawn" (to look at its draw calls) uses this. A hub of an older build ignores this member.
+    void (*RadarCall)(IDirect3DDevice9* dev, void* radar, bool begin) = nullptr;
 };
 
 struct Api {
@@ -90,7 +99,7 @@ inline bool HasFlip(const Api* api) { return api && api->size >= offsetof(Api, S
 
 namespace impl {
 
-constexpr int kMax = 8;
+constexpr int kMax = 16;   // (was 8: the default plugin set registers ten callbacks, so the last ones - photo mode's world-finished point - were dropped)
 inline Callbacks g_cb[kMax];
 inline int g_n = 0;
 inline bool g_revalidate = true;
@@ -395,16 +404,60 @@ inline void LogReset(const char* who, const D3DPRESENT_PARAMETERS* pp, HRESULT h
 
 // The device's own Reset - a flip-model (Ex) device is reset with ResetEx and its flip parameters.
 inline HRESULT CallReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* p) {
+    {   // Test only (the ds2dev harness command "failreset hub N" sets the variable): the next N Resets are refused as if the device were lost,
+        // for the Reset paths the harness's own device-table hook does not see (the flip-model device is reset through ResetEx).
+        char v[16];
+        if (GetEnvironmentVariableA("DS2_HUB_FAILRESET", v, sizeof(v)) > 0) {
+            const int n = std::atoi(v);
+            if (n > 0) {
+                _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", n - 1);
+                SetEnvironmentVariableA("DS2_HUB_FAILRESET", v);
+                ds2::log().Write("d3dhub: test: this Reset is refused (DS2_HUB_FAILRESET), %d more", n - 1);
+                return static_cast<HRESULT>(0x88760868);
+            }
+        }
+    }
     return flip::IsFlipDevice(dev) ? flip::Reset(dev, p) : g_resetHook.Original<Reset_t>(dev)(dev, p);
 }
 
+// Detail log: who called Reset / CreateDevice (the return address and the code addresses of the game's exe found on the stack above it, as
+// module+offset). Used to see which game function drives a device change (docs/handoff/live-settings-audit.md section 8).
+inline int StackCode(const DWORD* sp, DWORD* out, int cap) {
+    int found = 0;
+    __try {
+        for (int k = 0; k < 600 && found < cap; ++k)
+            if (sp[k] >= 0x401000 && sp[k] < 0xD00000 && IsCodeAddress(sp[k])) out[found++] = sp[k];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return found;
+}
+
+inline void LogCaller(const char* what, void* returnAddress, const DWORD* sp) {
+    if (!ds2::log().detail()) return;
+    char w[128];
+    Where(reinterpret_cast<DWORD>(returnAddress), w, sizeof(w));
+    DWORD code[14];
+    const int n = StackCode(sp, code, 14);
+    std::string line = std::string("d3dhub: ") + what + " called from " + w + "; exe code on the stack:";
+    for (int i = 0; i < n; ++i) {
+        char t[32];
+        sprintf_s(t, " %06lX", static_cast<unsigned long>(code[i]));
+        line += t;
+    }
+    ds2::log().Detail("%s", line.c_str());
+}
+
 inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
+    LogCaller("Reset", _ReturnAddress(), static_cast<const DWORD*>(_AddressOfReturnAddress()));
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeReset) g_cb[i].BeforeReset(dev);
     bool adjusted = false;
     DWORD t0 = GetTickCount();
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     LogReset("Reset", pp, hr, GetTickCount() - t0);
+    if (FAILED(hr))
+        for (int i = 0; i < g_n; ++i)
+            if (g_cb[i].ResetFailed) g_cb[i].ResetFailed(dev, hr);
     if (SUCCEEDED(hr))
         for (int i = 0; i < g_n; ++i)
             if (g_cb[i].AfterReset) g_cb[i].AfterReset(dev, pp, adjusted);
@@ -466,6 +519,8 @@ inline HRESULT ReuseKept(D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
     bool adjusted = false;
     HRESULT hr = WithAdjustedParams(pp, [&](D3DPRESENT_PARAMETERS* p) { return CallReset(dev, p); }, &adjusted);
     if (FAILED(hr)) {
+        for (int i = 0; i < g_n; ++i)
+            if (g_cb[i].ResetFailed) g_cb[i].ResetFailed(dev, hr);
         ds2::log().Write("d3dhub: ReuseDevice: Reset refused (0x%08lX), the game creates a new device", static_cast<unsigned long>(hr));
         return hr;
     }
@@ -483,6 +538,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
     ds2::log().Detail("d3dhub: CreateDevice begin: %ux%u %s (thread %lu, %ld Presents on the previous device)", pp ? pp->BackBufferWidth : 0,
                      pp ? pp->BackBufferHeight : 0, pp && pp->Windowed ? "windowed" : "fullscreen", GetCurrentThreadId(), g_presentsOnDevice);
     g_lastDeviceTick = GetTickCount();
+    LogCaller("CreateDevice", _ReturnAddress(), static_cast<const DWORD*>(_AddressOfReturnAddress()));
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].BeforeCreate) g_cb[i].BeforeCreate();
     flip::Forget();
@@ -582,11 +638,15 @@ inline void __fastcall HookRadar(void* self, void* edx) {
     }
     for (int i = 0; i < g_n; ++i)
         if (g_cb[i].WorldFinished) g_cb[i].WorldFinished(dev);
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].RadarCall) g_cb[i].RadarCall(dev, self, true);
     int bound = -1;
     for (int i = 0; i < g_n && bound < 0; ++i)
         if (g_cb[i].BindRadar ? g_cb[i].BindRadar(dev, self) : (g_cb[i].BindInterface && g_cb[i].BindInterface(dev))) bound = i;
     g_radar(self, edx);
     if (bound >= 0 && g_cb[bound].UnbindInterface) g_cb[bound].UnbindInterface();
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].RadarCall) g_cb[i].RadarCall(dev, self, false);
 }
 
 inline bool InstallDevice() {
@@ -630,7 +690,11 @@ inline bool InstallWorld() {
 }
 
 inline DWORD Register(const Callbacks* cb) {
-    if (!cb || cb->size < offsetof(Callbacks, BeforeCreate) || g_n >= kMax) return 0;
+    if (!cb || cb->size < offsetof(Callbacks, BeforeCreate)) return 0;
+    if (g_n >= kMax) {
+        ds2::log().Write("FAIL d3dhub: no room for '%s' (%d callbacks registered already): raise d3dhub kMax", cb->name ? cb->name : "?", g_n);
+        return 0;
+    }
     Callbacks c;
     std::memcpy(&c, cb, cb->size < sizeof(Callbacks) ? cb->size : sizeof(Callbacks));
     int at = g_n++;   // insertion by priority (stable)
@@ -639,8 +703,8 @@ inline DWORD Register(const Callbacks* cb) {
         --at;
     }
     g_cb[at] = c;
-    bool needWorld = c.WorldFinished || c.BindInterface;
-    bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || needWorld;
+    bool needWorld = c.WorldFinished || c.BindInterface || c.RadarCall;
+    bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || c.ResetFailed || needWorld;
     bool needPresent = c.Frame || c.Present || c.SkipPresent;
     DWORD have = 0;
     if (needDevice && InstallDevice()) have |= kHaveDevice;

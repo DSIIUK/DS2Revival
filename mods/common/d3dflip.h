@@ -48,6 +48,10 @@ inline int EnvInt(const char* name, int fallback) {
 
 // {5F1B6C0A-6D1E-4C0B-9A52-3D8E7F2B4A11}: the private data of a shadow texture holds its default-pool twin.
 inline const GUID kTwin = {0x5f1b6c0a, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
+// {5F1B6C0B-6D1E-4C0B-9A52-3D8E7F2B4A11}: the private data of a twin holds the raw pointer of its shadow (no reference: the shadow owns the twin). What
+// a plugin finds with IDirect3DDevice9::GetTexture is the twin (default pool, not lockable); to read the pixels it needs the shadow, the object the game
+// made. The pointer is valid while the game still holds the shadow, so a reader checks it against what the game itself holds (hudtext.cpp copies this GUID).
+inline const GUID kShadowOf = {0x5f1b6c0b, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
 
 constexpr int kDev_CreateTexture = 23, kDev_CreateVolumeTexture = 24, kDev_CreateCubeTexture = 25, kDev_CreateVertexBuffer = 26,
               kDev_CreateIndexBuffer = 27, kDev_SetTexture = 65, kDev_DrawPrimitive = 81, kDev_DrawIndexedPrimitive = 82,
@@ -392,6 +396,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w
         return hr;
     }
     hr = shadow->SetPrivateData(kTwin, static_cast<IUnknown*>(twin), sizeof(IUnknown*), D3DSPD_IUNKNOWN);
+    if (SUCCEEDED(hr)) twin->SetPrivateData(kShadowOf, &shadow, sizeof(shadow), 0);   // (a copy of the pointer, no reference; failure only means a reader finds no shadow)
     twin->Release();   // (the private data holds it now)
     if (FAILED(hr)) {
         shadow->Release();

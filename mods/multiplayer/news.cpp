@@ -213,4 +213,13 @@ void InstallNews(const ds2::Ini& ini, ds2::Exe exe) {
     InstallNewsUi(ini, exe, target);
 }
 
+// [Network] NewsScreen changed while the game runs (DS2ApplyLiveSetting): read at each host-name lookup of the redirect; -1 when the redirect
+// hooks were not installed at start-up (NewsUrl unusable or the imports missing).
+int ApplyLiveNewsScreen(bool on) {
+    if (!g_openRequest || !g_connect) return -1;
+    g_newsScreen = on;
+    ds2::log().Write("news: NewsScreen changed live to %d", on ? 1 : 0);
+    return 1;
+}
+
 }  // namespace mp

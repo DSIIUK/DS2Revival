@@ -52,6 +52,16 @@ namespace widescreen {
 bool WideMenusOn();   // display.cpp: [Display] WideMenus (spike)
 }
 
+namespace widescreen::cursor { int ApplyLive(const char* value); }   // cursor.cpp: [Display] CursorScale
+namespace widescreen::remix { int ApplyLive(const char* key, const char* value); }   // remix.cpp: [Graphics] RemixSky, RemixSkipOffscreen
+
+namespace widescreen::viewdist {   // viewdist.cpp: [Camera] ViewDistance, a passive frustum around the party
+void Configure(const ds2::Ini& ini);
+bool Wanted();
+void Resolve();
+void OnFrame();
+}  // namespace widescreen::viewdist
+
 namespace widescreen::photo {   // photo.cpp: wider limits and its own field of view while photo mode is on
 bool Wanted();
 void NoZoom();
@@ -338,6 +348,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     }
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
+    if (full) widescreen::viewdist::OnFrame();
     if (g_viewReady && full && !photo && cam == g_engineCamera(g_engineSingleton(), nullptr)) view::Step(cam);
     if (zoom > 1.0f || st.zoomOn) {
         float& f = F(cam, o_maxDist);
@@ -466,9 +477,12 @@ void InstallCamera(const ds2::Ini& ini) {
     g_startPitch = Setting(ini, "StartPitch");
     if (g_startPitch < 1.0f) g_startPitch = 0;
     if (g_startPitch > 89.0f) g_startPitch = 89.0f;
+    widescreen::viewdist::Configure(ini);
     bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
     bool wantView = g_keepView || g_startDistance > 0 || g_startPitch > 0;
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0)) return;
+    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0) &&
+        !widescreen::viewdist::Wanted())
+        return;
 
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -538,8 +552,97 @@ void InstallCamera(const ds2::Ini& ini) {
             ds2::log().Write("camera: fog %.1f m further out", g_fogExtra);
         }
     }
+    widescreen::viewdist::Resolve();
     DetourAt("55 8B EC 83 EC 20 53 56 8B F1 57 8D 8E 38 01 00 00 E8 ?? ?? ?? ?? 84 C0 8D 8E 28 01 00 00 74 23", 6,
              reinterpret_cast<void*>(HookUpdate), reinterpret_cast<void**>(&g_update), "camera: SiegeCamera update");
 }
 
 }  // namespace widescreen
+
+/// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi, docs/handoff/ingame-settings-spike.md and
+// docs/handoff/live-settings-audit.md). The page asks every loaded Revival plugin; each answers for its own keys.
+// Returns 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the hook the value drives was not
+// installed at start-up because the value was off). The camera values are read by the camera update hook at every update (and
+// the hook puts the game's own value back when a value goes off), [Camera] FogDistance by HookFogNearFar at every fog update.
+namespace widescreen {
+int ApplyLiveMaxFps(const char* value);   // display.cpp
+int ApplyLiveDisplay(const char* key, const char* value);   // display.cpp (Resolution, Mode)
+namespace photo { int ApplyLive(const char* key, const char* value); }   // photo.cpp
+namespace hud { int ApplyLive(const char* key, const char* value); }     // hud.cpp
+}  // namespace widescreen
+
+namespace {
+
+int ApplyLiveCamera(const char* key, const char* value) {
+    const float num = static_cast<float>(std::atof(value));
+    if (_stricmp(key, "KeepView") == 0) {   // read at every arrival (the settle step of the view memory); the memory itself runs whenever the hooks are up
+        if (!g_viewReady) return -1;
+        g_keepView = std::atoi(value) != 0;
+        ds2::log().Write("camera: KeepView changed live to %d", g_keepView ? 1 : 0);
+        return 1;
+    }
+    if (_stricmp(key, "FogDistance") == 0) {
+        if (!g_fogNearFar) return -1;
+        g_fogExtra = num > 40.0f ? 40.0f : num > 0 ? num : 0;
+        ds2::log().Write("camera: FogDistance changed live to %.1f m", g_fogExtra);
+        return 1;
+    }
+    const bool known = !_stricmp(key, "FOV") || !_stricmp(key, "MaxZoom") || !_stricmp(key, "MinPitch") || !_stricmp(key, "MaxPitch") ||
+                       !_stricmp(key, "ZoomStep") || !_stricmp(key, "StartDistance") || !_stricmp(key, "StartPitch");
+    if (!known) return 0;
+    if (!g_update) return -1;   // the camera update hook is only installed when some camera option was on at start-up
+    if (!_stricmp(key, "FOV")) {
+        if (_stricmp(value, "auto") == 0) g_fovMode = 1;
+        else if (num >= 20.0f) g_fovMode = 2, g_fovVertical = num > 100.0f ? 100.0f : num;
+        else g_fovMode = 0;   // "game" (the hook puts the game's value back: CamState::fovOn)
+        ds2::log().Write("camera: FOV changed live to %s (mode %d)", value, g_fovMode);
+    } else if (!_stricmp(key, "MaxZoom")) {
+        const float v = num > 4.0f ? 4.0f : num;
+        if (v > 1.0f && !(g_fogNearFar && g_farClip)) return -1;   // further zoom needs the fog and far clip hooks (installed only for MaxZoom > 1 / photo mode / fog)
+        g_maxZoom = v > 1.0f ? v : 1.0f;
+        ds2::log().Write("camera: MaxZoom changed live to %.2f", g_maxZoom);
+    } else if (!_stricmp(key, "MinPitch")) {
+        g_minPitch = num > 0 && num < 5.0f ? 5.0f : num > 0 ? num : 0;
+        ds2::log().Write("camera: MinPitch changed live to %.0f", g_minPitch);
+    } else if (!_stricmp(key, "MaxPitch")) {
+        g_maxPitch = num > 89.0f ? 89.0f : num > 0 ? num : 0;
+        ds2::log().Write("camera: MaxPitch changed live to %.0f", g_maxPitch);
+    } else if (!_stricmp(key, "ZoomStep")) {
+        const float v = num > 0.9f ? 0.9f : num > 0 ? num : 0;
+        if (v > 0 && !(g_uiCamera && o_zoomStep)) return -1;   // the UICamera zoom field is only looked up when ZoomStep was on at start-up
+        if (v == 0 && g_zoomStep > 0 && g_uiCamera && o_zoomStep && s_zoomStep.valid) {   // off: the game's own step goes back
+            if (void* ui = g_uiCamera()) {
+                float& f = F(ui, o_zoomStep);
+                if (f == s_zoomStep.written) f = s_zoomStep.base;
+            }
+        }
+        g_zoomStep = v;
+        ds2::log().Write("camera: ZoomStep changed live to %.2f", g_zoomStep);
+    } else {   // StartDistance / StartPitch: used at the next arrival by the view memory
+        const bool dist = !_stricmp(key, "StartDistance");
+        float v = num;
+        if (dist) v = v < 0.5f ? 0 : v > 100.0f ? 100.0f : v;
+        else v = v < 1.0f ? 0 : v > 89.0f ? 89.0f : v;
+        if (v > 0 && !g_viewReady) return -1;
+        (dist ? g_startDistance : g_startPitch) = v;
+        ds2::log().Write("camera: %s changed live to %.1f (used at the next arrival)", key, v);
+    }
+    return 1;
+}
+
+}  // namespace
+
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value) return 0;
+    if (_stricmp(section, "Camera") == 0) return ApplyLiveCamera(key, value);
+    if (_stricmp(section, "Photo") == 0) return widescreen::photo::ApplyLive(key, value);
+    if (_stricmp(section, "Display") == 0) {
+        if (_stricmp(key, "MaxFps") == 0) return widescreen::ApplyLiveMaxFps(value);
+        if (_stricmp(key, "CursorScale") == 0) return widescreen::cursor::ApplyLive(value);
+        if (int r = widescreen::ApplyLiveDisplay(key, value)) return r;
+        return widescreen::hud::ApplyLive(key, value);
+    }
+    if (_stricmp(section, "Graphics") == 0) return widescreen::remix::ApplyLive(key, value);   // 0 for every key that is not a Remix one
+    return 0;
+}

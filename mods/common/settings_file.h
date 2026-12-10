@@ -172,7 +172,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 9;   // 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 10;   // 10: hero inventory pages off by default (InventoryPages 9 -> 1; items on extra pages move to the Storage Vault); 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -188,6 +188,7 @@ constexpr ChangedDefault kChangedDefaults[] = {
     {"Graphics", "SSAOIntensity", "3.0", "4.5", 7, "v1.5.3"},
     {"Graphics", "SSAORadius", "2.5", "1.0", 9, "v1.5.7"},                               // 2.5 darkened walls and floor around characters (a dark smudge)
     {"Graphics", "SSAOIntensity", "4.5", "6.0", 9, "v1.5.7"},                            // stronger in the smaller radius: corners stay as visible
+    {"Fixes", "InventoryPages", "9", "1", 10, "v1.6.0"},                                 // hero inventory pages are off by default again (items on pages 2+ move to the Storage Vault)
 };
 
 // ---- editing --------------------------------------------------------------------------------------------------------
@@ -275,6 +276,7 @@ inline std::vector<std::string> MergeMissing(Doc& d, const Doc& tmpl, std::vecto
             legacy.emplace(Lower(k), v);
     }
     std::vector<std::string> added;
+    const size_t origSize = d.lines.size();   // sections that are new are appended after this
     std::map<size_t, Lines> inserts;   // line index -> lines to insert after it
     Lines comments;
     Lines header;   // the template's comment/blank lines since its last setting: the banner above the next [section]
@@ -318,6 +320,22 @@ inline std::vector<std::string> MergeMissing(Doc& d, const Doc& tmpl, std::vecto
     }
     for (auto it = inserts.rbegin(); it != inserts.rend(); ++it)
         d.lines.insert(d.lines.begin() + it->first + 1, it->second.begin(), it->second.end());
+    {   // whole new sections go above the file's closing [Settings] marker (the last section), so the marker stays last
+        size_t tail = origSize;
+        for (const auto& in : inserts)
+            if (in.first < origSize) tail += in.second.size();
+        size_t marker = std::string::npos;
+        for (size_t i = 0; i < tail && i < d.lines.size(); ++i) {
+            if (IsSection(d.lines[i], &name)) marker = Lower(name) == "settings" ? i : std::string::npos;
+        }
+        if (marker != std::string::npos && tail < d.lines.size()) {
+            Lines block(d.lines.begin() + tail, d.lines.end());
+            d.lines.erase(d.lines.begin() + tail, d.lines.end());
+            size_t at = marker;
+            while (at > 0 && Trim(d.lines[at - 1]).empty()) --at;   // above the blank lines that precede [Settings]
+            d.lines.insert(d.lines.begin() + at, block.begin(), block.end());
+        }
+    }
     if (!moved.empty()) {   // the carried-over options leave [Display]
         Lines keep;
         section.clear();

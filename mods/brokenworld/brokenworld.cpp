@@ -182,6 +182,8 @@ constexpr EngineState kBwEngine = {0xd015d8, 0xd01554};
 constexpr EngineState kSteamEngine = {0xbcb21c, 0xbcb290};
 constexpr int kFirstMpState = 33, kLastMpState = 44;
 bool g_acceptAnySave;
+bool g_checkHooked;       // the content check is hooked (live changes of the two Accept settings need it)
+bool g_anySaveGuarded = true;   // GuardSteamParties ran (the Steam exe: only when AcceptAnySaveSinglePlayer was on at start-up)
 EngineState g_engine;
 
 bool InSinglePlayer() {
@@ -523,6 +525,7 @@ void AcceptSteamContentCrc(const ds2::Ini& ini) {
     g_bwContentCheck = reinterpret_cast<ContentCheck_t>(orig);
     ds2::PatchPointer(kBwContentCheckSlot, orig, reinterpret_cast<void*>(BwContentCheck),
                       "Broken World: accept the known editions' content ids for imported parties");
+    g_checkHooked = true;
 }
 
 // The Steam exe hides foreign-data parties the same way: its content check (0x4139d0, __stdcall(crc) -> bool,
@@ -549,9 +552,11 @@ void AcceptAnySaveSteam(const ds2::Ini& ini) {
     g_engine = kSteamEngine;
     if (!g_acceptKnownEditions && !g_extraCrcCount && !g_acceptAnySave) return;
     if (g_acceptAnySave) GuardSteamParties();
+    g_anySaveGuarded = g_acceptAnySave;
     g_steamContentCheck = static_cast<SteamContentCheck_t>(
         ds2::Detour(kSteamContentCheck, kSteamContentCheckBytes, sizeof(kSteamContentCheckBytes),
                     reinterpret_cast<void*>(SteamContentCheck), "Steam: accept parties made with the known editions' data (single player: any data)"));
+    g_checkHooked = g_steamContentCheck != nullptr;
 }
 
 using LaunchGetCommandLineA_t = LPSTR(WINAPI*)();
@@ -1106,6 +1111,26 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
 }
 
 }  // namespace
+
+// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi; docs/handoff/live-settings-audit.md).
+// 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the check it drives was not hooked at start-up).
+// Both flags are read at each party check.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value || _stricmp(section, "BrokenWorld") != 0) return 0;
+    const bool on = std::atoi(value) != 0;
+    if (!_stricmp(key, "AcceptKnownEditions")) {
+        if (!g_checkHooked) return -1;
+        g_acceptKnownEditions = on;
+    } else if (!_stricmp(key, "AcceptAnySaveSinglePlayer")) {
+        if (!g_checkHooked || (on && !g_anySaveGuarded)) return -1;
+        g_acceptAnySave = on;
+    } else {
+        return 0;
+    }
+    ds2::log().Write("brokenworld: %s changed live to %d", key, on ? 1 : 0);
+    return 1;
+}
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;

@@ -753,6 +753,32 @@ void WorldDone(IDirect3DDevice9* dev) {
     g_outlineHidden = false;
 }
 
+// A setting changed while the game runs (DS2ApplyLiveSetting in camera.cpp). Every value is read where it is used (the camera limits at each
+// camera update, the field-of-view and free camera values at each key step, HideSelection at each picture), so a new value is just stored.
+// -1 = photo mode was not set up at start-up ([Photo] Key=none, or an engine entry point missing): a restart is needed.
+int ApplyLive(const char* key, const char* value) {
+    struct Num { const char* name; float* var; float def, lo, hi; };
+    static const Num nums[] = {{"MaxZoom", &g_zoom, 3.0f, 1.0f, 5.0f}, {"MinPitch", &g_minPitch, 10.0f, 5.0f, 60.0f},
+                               {"MaxPitch", &g_maxPitch, 89.0f, 60.0f, 89.0f}, {"FovMin", &g_fovMin, 20.0f, 10.0f, 60.0f},
+                               {"FovMax", &g_fovMax, 110.0f, 60.0f, 140.0f}, {"FovSpeed", &g_fovSpeed, 30.0f, 5.0f, 120.0f},
+                               {"FreeCameraSpeed", &g_freeSpeed, 6.0f, 0.5f, 60.0f}, {"FreeCameraRadius", &g_freeRadius, 0.0f, 0.0f, 500.0f}};
+    if (!_stricmp(key, "HideSelection")) {
+        if (!g_wanted) return -1;
+        g_hideSelection = std::atoi(value) != 0;
+        ds2::log().Write("photo: HideSelection changed live to %d", g_hideSelection ? 1 : 0);
+        return 1;
+    }
+    for (const Num& n : nums) {
+        if (_stricmp(key, n.name) != 0) continue;
+        if (!g_wanted) return -1;
+        float f = value[0] ? static_cast<float>(std::atof(value)) : n.def;
+        *n.var = f < n.lo ? n.lo : f > n.hi ? n.hi : f;
+        ds2::log().Write("photo: %s changed live to %.2f", n.name, *n.var);
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace widescreen::photo
 
 // For other plugins (the controller, later): is photo mode on? Non-zero while it is; its world actions (a click, a walk order) are

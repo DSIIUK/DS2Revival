@@ -1489,14 +1489,19 @@ void InstallLevelUpRevive() {
 
 void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
 void InstallHideFirstWorldFrame();               // firstframe.cpp
+void InstallRadarDots();                         // radardots.cpp
 void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
 void InstallSessionLog(const ds2::Ini& ini, ds2::Exe exe);               // sessionlog.cpp
 void InstallMaxBuffsMessage();                   // buffmessage.cpp
 void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
 void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
+int ApplyTtfLive(const char* key, const char* value);   // ttfcache.cpp
+int ApplyLiveSessionLog(const char* key, const char* value);   // sessionlog.cpp
+int ApplyLiveRescue(const char* value);                        // vault.cpp
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
 void InstallSaveStringGrowth(const ds2::Ini& ini);                       // savestrings.cpp
 void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
+void InstallAzuniteArcherHero(const ds2::Ini& ini);                       // azunitearcher.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1528,6 +1533,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "LevelUpRevive", true)) InstallLevelUpRevive();
     if (ini.Bool("Fixes", "SkipSignUpForm", true)) SkipSignUpForm(plugin.exe == ds2::Exe::BrokenWorld);
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
+    if (ini.Bool("Fixes", "RadarDots", true)) InstallRadarDots();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
     if (ini.Bool("Fixes", "SafeRadarSave", true)) InstallSafeRadarSave(plugin.exe);
@@ -1535,6 +1541,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallVaultPages(ini, plugin.exe);
     InstallSaveStringGrowth(ini);
     InstallRebellionMorden(ini);   // after LevelUpRevive: both wrap Victory::Update
+    InstallAzuniteArcherHero(ini);
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
@@ -1542,3 +1549,21 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
 
 // For the profiler (profiler.cpp): how many Gos have their animation data released right now (main thread).
 unsigned DormantReleasedGos() { return static_cast<unsigned>(g_byHandle.size()); }
+
+// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi; docs/handoff/live-settings-audit.md).
+// 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the hook it drives was not installed at start-up).
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value) return 0;
+    if (!_stricmp(section, "Logging") && (!_stricmp(key, "SessionLog") || !_stricmp(key, "SessionLogSeconds"))) return ApplyLiveSessionLog(key, value);
+    if (_stricmp(section, "Fixes") != 0) return 0;
+    if (!_stricmp(key, "DormantDelaySeconds")) {   // read by the periodic sweep of released animations
+        if (!g_setMembership) return -1;
+        const int n = std::atoi(value);
+        g_dormantDelayMs = static_cast<DWORD>(n < 0 ? 0 : n) * 1000;
+        ds2::log().Write("dormant animations: delay changed live to %lu ms", g_dormantDelayMs);
+        return 1;
+    }
+    if (!_stricmp(key, "RescueOversizedHeroes")) return ApplyLiveRescue(value);
+    return ApplyTtfLive(key, value);
+}

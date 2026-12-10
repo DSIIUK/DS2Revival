@@ -417,6 +417,21 @@ int __fastcall HookClear(void* font) {   // the Font is being destroyed: forget 
 
 }  // namespace
 
+// A setting changed while the game runs (DS2ApplyLiveSetting in fixes.cpp). The three values are read each time the string cache is
+// swept or a string is released (g_keepMs in the clear hook, g_limit / g_idleMs in Evict), so a new value is just stored.
+// -1 = the cache hooks are not installed (TextCacheKeep and TextIndex were both off at start-up): a restart is needed.
+int ApplyTtfLive(const char* key, const char* value) {
+    const bool keepSecs = !_stricmp(key, "TextCacheKeepSeconds"), limit = !_stricmp(key, "TextListLimit"), idle = !_stricmp(key, "TextListIdleSeconds");
+    if (!keepSecs && !limit && !idle) return 0;
+    if (!g_Clear) return -1;
+    const int n = std::atoi(value);
+    if (keepSecs) g_keepMs = static_cast<DWORD>((n < 1 ? 1 : n > 600 ? 600 : n) * 1000);
+    else if (limit) g_limit = n;
+    else g_idleMs = static_cast<DWORD>(n) * 1000;
+    ds2::log().Write("textcache: %s changed live to %d", key, n);
+    return 1;
+}
+
 void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe) {
     const bool keep = ini.Bool("Fixes", "TextCacheKeep", true), memo = ini.Bool("Fixes", "TextMeasureCache", true);
     g_indexOn = ini.Bool("Fixes", "TextIndex", true);

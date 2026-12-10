@@ -32,7 +32,7 @@ LOADER_DLL_SHA256 = 'd5a059aa467a7a7127c8f6169f79fa63ff0f55986ee9eb2fd9a281bebf2
 MIN_CLANG = 19
 # project -> plugins (build/mods/<name>.asi), mods/build.py selection, packaging script (tools/), zip in dist/
 PROJECTS = {
-    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader'],
+    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI'],
                 select=['--release'], package='package.py', zip='DS2Revival.zip', versioned=False),
     'se2': dict(plugins=['DS2Toolkit', 'BWCompat'], select=['--only', 'DS2Toolkit,BWCompat'],
                 package='package_toolkit.py', zip='SE2-Revival.zip', versioned=True),

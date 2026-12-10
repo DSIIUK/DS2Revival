@@ -11,6 +11,7 @@ download and install guide: <https://dsii.uk>. Source code and releases: <https:
 | `mods/fixes/` | DS2Fixes.asi | system-wide keyboard lag, cursor stutter, camera drag at high frame rates |
 | `mods/brokenworld/` | DS2BrokenWorld.asi | runs Broken World from a subfolder, imports Steam heroes, CPUID frame-rate fix |
 | `mods/modloader/` | DS2ModLoader.asi | drop-in mods: `Mods\<name>\` tanks (.ds2res/.ds2map) and loose files, with a load order; glTF models (.glb/.gltf) used directly (converted in process into `Mods\.cache`; stb_image for PNG/JPEG) |
+| `mods/revivalui/` | DS2RevivalUI.asi | the "Revival" tab in the game's Options menu: every switch, choice and number of DS2Revival.ini, with its explanation; optional Revival button in the main menu (preview) |
 | `mods/common/` | | shared helpers: signature search, import hooks, logging, ini |
 
 The plugins are plain C++ DLLs (renamed `.asi`) loaded by

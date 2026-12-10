@@ -38,6 +38,7 @@
 // their files, cross-mod overrides and what the engine mounted.
 #include "../common/plugin.h"
 #include "gltf_mods.h"   // glTF files in mods: converted into a cache mounted above the mod's loose files
+#include "datapatch.h"   // datapatch.txt in a mod: edits of the game's own files, built at start-up (bestiary fix)
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
@@ -63,6 +64,8 @@ struct Mod {
     bool gltf = false;       // .glb/.gltf at its top level (gltf_mods.cpp places them by the naming key)
     bool modsFolder = false; // the "(Mods folder)" entry
     std::string gltfCache;   // converted glTF files to mount above the loose files ("" = none)
+    bool patch = false;      // has a datapatch.txt (datapatch.cpp)
+    std::string patchCache;  // the patched copies of the game's own files, mounted above everything of this mod ("" = none)
 };
 
 std::vector<Mod> g_mods;   // load order: later entries win
@@ -91,6 +94,7 @@ int ModBand(int i) { return 0x20000000 - (i + 1) * 0x20000; }
 int ModTankPriority(int i, int header) { return ModBand(i) - std::min(header < 0 ? 0 : header, 0xffff); }
 int ModLoosePriority(int i) { return ModBand(i) - 0x18000; }
 int ModGltfPriority(int i) { return ModBand(i) - 0x1c000; }   // converted glTF files win over the mod's own loose files
+int ModPatchPriority(int i) { return ModBand(i) - 0x1e000; }  // data patches (datapatch.txt) win over all of the mod's other files
 
 // --- helpers -------------------------------------------------------------------------------------------------------
 std::string Narrow(const std::wstring& w, UINT cp = CP_ACP) {
@@ -348,6 +352,8 @@ Mod Describe(const std::wstring& name, const std::wstring& dir, bool tanksOnly) 
     for (const auto& f : List(dir)) {
         if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (!tanksOnly) m.loose = true;
+        } else if (!_wcsicmp(f.cFileName, L"datapatch.txt")) {
+            if (!tanksOnly) m.patch = true;
         } else if (IEndsWith(f.cFileName, L".ds2res")) {
             m.res = true;
         } else if (IEndsWith(f.cFileName, L".ds2map")) {
@@ -405,7 +411,7 @@ void ScanModsFolder(const std::wstring& root, bool own) {
         Mod m = Describe(n, root + L"\\" + n, false);
         m.root = root;
         m.bwOwn = own;
-        if (!(m.res || m.map || m.loose || m.gltf)) {
+        if (!(m.res || m.map || m.loose || m.gltf || m.patch)) {
             ds2::log().Write("  %s: no .ds2res/.ds2map and no subfolders - nothing to load", U8(n).c_str());
             continue;
         }
@@ -868,6 +874,7 @@ void AddLooseFolders(void* master, void* edx) {
         const Mod& m = g_mods[i];
         if (m.loose && !m.looseA.empty()) mount(m, m.looseA, ModLoosePriority(static_cast<int>(i)), "loose files");
         if (!m.gltfCache.empty()) mount(m, m.gltfCache, ModGltfPriority(static_cast<int>(i)), "converted glTF files");
+        if (!m.patchCache.empty()) mount(m, m.patchCache, ModPatchPriority(static_cast<int>(i)), "data patches");
     }
 }
 
@@ -946,6 +953,22 @@ std::wstring Absolute(const std::wstring& base, const std::wstring& folder) {
     return out;
 }
 
+// The included pack Mods\BestiaryFix is switched from DS2Revival.ini [Bestiary] (the Revival page's "Bestiary" category): Enabled=0 skips
+// its datapatch.txt, and each key below overrides the "section|NAME|" line of that name in the file (a key the settings file lacks changes
+// nothing: the pack's own value stays). FixAll=1 (the default) turns every correction on and the single keys of the corrections are not
+// read; FixAll=0 lets each of them decide. A key that is not a correction (BossSpotsOfferNewBosses, an opt-in gameplay change) is not part
+// of FixAll: it is always read from its own key. The one place that maps a setting to a section of the pack's recipe.
+// def = the setting's default in DS2Revival.ini (tools/test_settings_ini.py reads this table as the default of each read).
+// fix = the key is one of the corrections that FixAll covers.
+const wchar_t* const kBestiaryPack = L"BestiaryFix";
+const struct { const char* key; const char* section; bool def; bool fix; } kBestiaryKeys[] = {
+    {"ColossalSangor", "mistake-sangor-off-by-one", true, true},         {"WarlockLeader", "mistake-warlock-leader", true, true},
+    {"WoundedTalon", "mistake-talon-wounded", true, true},               {"FrailShardWraith", "mistake-wraith-generator", true, true},
+    {"CrossbowmanCaptain", "mistake-captain-placed", true, true},        {"ShortEntriesOneKill", "approved-one-kill-short-entries", true, true},
+    {"SandReaperVariants", "approved-sand-reaper-variants", true, true}, {"OpeningEntries", "fix-opening-entries", true, true},
+    {"BossSpotsOfferNewBosses", "choice-boss-pool-swap", false, false},
+};
+
 }  // namespace
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
@@ -996,6 +1019,32 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
             if (g_bwRun && g_mods[i].protect && !caches[i].empty() && !g_bwFiles.empty())   // the same default for converted files
                 g_mods[i].gltfCache = FilteredFolder(g_mods[i], Widen(caches[i], CP_ACP), L"gltf");
         }
+    }
+    if (g_looseFiles && ini.Bool("ModLoader", "DataPatch", true)) {   // datapatch.txt: edits of the game's own files (datapatch.cpp)
+        std::wstring baseDir = plugin.baseDir[0] ? Widen(plugin.baseDir, CP_ACP) : std::wstring();
+        for (Mod& m : g_mods) {
+            if (!m.patch) continue;
+            std::vector<datapatch::SectionSwitch> switches;
+            if (!_wcsicmp(m.name.c_str(), kBestiaryPack)) {
+                if (!ini.Bool("Bestiary", "Enabled", true)) {
+                    ds2::log().Write("%s: [Bestiary] Enabled=0 - the pack's data patches are not applied", U8(m.name).c_str());
+                    continue;
+                }
+                const bool fixAll = ini.Bool("Bestiary", "FixAll", true);
+                ds2::log().Write("%s: [Bestiary] FixAll=%d - %s", U8(m.name).c_str(), fixAll ? 1 : 0,
+                                 fixAll ? "every correction is on (their single keys are not read)" : "each correction follows its own key");
+                for (const auto& k : kBestiaryKeys) {
+                    if (fixAll && k.fix) {
+                        switches.push_back({k.section, true, "FixAll"});
+                        continue;
+                    }
+                    const int v = ini.Int("Bestiary", k.key, -1);   // -1 = the file has no such line: the pack's own value stays
+                    if (v >= 0) switches.push_back({k.section, v != 0, "DS2Revival.ini"});
+                }
+            }
+            m.patchCache = datapatch::Prepare(m.name, m.dir, m.root, exeDir, baseDir, g_bwRun, switches);
+        }
+        datapatch::InstallKillAliases();
     }
     if (g_bwRun) {
         if (g_skipTotal > kSkipLogCap) ds2::log().Write("(%d more skipped files not listed)", g_skipTotal - kSkipLogCap);

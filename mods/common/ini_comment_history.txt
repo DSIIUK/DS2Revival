@@ -1489,3 +1489,842 @@
 ; Rotating the camera with the middle mouse button recentres the cursor every frame; 1 = keep that stable at any frame rate,
 ; and keep the button release from getting lost when the pointer leaves the window during the drag. Not used in the game's own
 ; exclusive fullscreen (Mode=off / Mode=fullscreen), which keeps the game's own camera drag.
+
+; SSAO radius in metres and strength. A small radius keeps the shading in corners and where things touch the ground; a large one
+; also darkens walls and floor around characters standing near them (1.5.3 to 1.5.6: 2.5 and 4.5, a dark smudge; 1.5.2 and older:
+; 1.5 and 3.0, hardly visible).
+
+; Push the fog (and how far you can see) this many metres further out, at most 40, e.g. 10. The game only loads the
+; ground near the party, so too far shows the edge of the world. Empty = the game's fog.
+
+; Load the world further out than the game does: the ground and the objects up to this many metres from the party (the game loads 45).
+; Nothing beyond the game's own 45 m starts to act (monsters, traps and lifts stay as the game has them), the land and the objects are just there
+; when you see them: use it with FogDistance. 50 to 90, e.g. 75; more uses more memory and time when a region loads. Single player only (it
+; switches itself off in a multiplayer game). Empty = the game's 45 m.
+
+; Load the world further out than the game does: the ground and the objects up to this many metres from the party (the game loads 45).
+; What is loaded beyond the game's own 45 m is only shown: it does not start to act until you come as close as the game would let it act.
+; Use it with FogDistance. 50 to 90, e.g. 75; more uses more memory and time when a region loads. Dungeon Siege II, single player only (it
+; switches itself off in a multiplayer game and in Broken World). Empty = the game's 45 m.
+
+; Hero inventory pages (the carried items, not the worn ones), 1 to 20 (default 1 = off, the game's own single pack). Arrows and "Page N of M" on the
+; inventory window (I). Pages work in single player. In multiplayer (hosting or joining, also a Party Mode game alone) the pack shows page 1 only,
+; as in the unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_pack_<hero>_p<N>). Page 1 is
+; always the real pack: a game without this plugin shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+; While pages are off (1) and the Storage Vault has pages (StashPages above 1), any items still on a hero's extra pages (from an earlier setting of 2 or
+; more) are moved to new Storage Vault pages at the next single player load, so you keep access to them; the log says how many.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [RevivalUI]                          DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and
+;    TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the
+;    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; ======================================================================================================================
+; DS2RevivalUI.asi - the "Revival" page in the game's own Options menu
+; ======================================================================================================================
+
+; 1 = the Options menu has a "Revival" tab with the most used settings of this file. 0 = no tab (the Options menu stays the game's own).
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value. Change a value and restart the game; a line you remove means the
+; default. One [section] per feature group. Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi). A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's
+;    DungeonSiege2.exe: one file for both games, no second copy needed. (A Broken World folder on its own, with no Dungeon
+;    Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder. The first start of a newer version moves it here (your
+;    values stay). The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist. If both
+;    exist this file wins and the plugin says in its log which one it used. When the plugins create this file (the first
+;    start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory
+;    comments above the settings up to its text (a comment you wrote or changed yourself is kept). It changes no value - with
+;    one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that
+;    is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file). A value
+;    you set yourself is never changed. Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes
+;    your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless. HudScale accepts
+;    decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate,
+;    0 = no limit). It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing). Sharpen is gentle
+;    by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the
+;    game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game. Its own old plugin copies in "Broken World\scripts" are
+;    retired (renamed to .asi.old; Broken World loads the main folder's plugins). Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V,
+;    Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot
+;    connect directly. Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and
+;    TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the
+;    full list is THIRD-PARTY-NOTICES.txt. Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with the most used settings of this file as switches, choice
+; buttons and sliders. A change is written to this file when you press OK; Cancel drops it. Settings marked "restart" apply at the
+; next start of the game, the others at once. 0 = no tab (the Options menu stays the game's own). The page follows the game's
+; language (Polish and Russian wording for the labels; English otherwise).
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with the settings of this file in categories (Display, Graphics, ...):
+; switches, choice buttons and sliders, the explanation of the focused setting at the bottom, and settings that do nothing with your other
+; choices greyed out. A change is written to this file when you press OK; Cancel drops it. The camera's fog settings apply at once, all
+; others at the next start of the game. Text values (paths, host names, key names) and developer switches are not on the page: edit this
+; file for them. 0 = no tab (the Options menu stays the game's own). The page is English; with a Polish game some of its
+; texts are Polish (the explanations stay English).
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number,
+; in 17 categories (Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings
+; per page (Page < >), switches and choice buttons change when you press them, numbers have a slider. The explanation of the setting you point
+; at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part. A setting that does nothing with your
+; other choices is greyed out and says why. A change is written to this file when you press OK; Cancel drops it. The camera's fog distance
+; and Keep view apply at once, all others at the next start of the game. Three buttons under the settings: "Open log" (the log file in your
+; text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its
+; default; it asks first and is written at once). Text values (paths, host names, key names) and developer switches are not on the page:
+; edit this file for them. 0 = no tab (the Options menu stays the game's own). The page is English; with a Polish game the category
+; names, buttons and the most used labels are Polish (the explanations stay English).
+
+; 1 = the main menu has a "Revival" button (between Options and About) that opens a menu of player tools. It is a first skeleton: the tools
+; themselves (save browser, save fixer, ...) come later. 0 = the main menu stays the game's own.
+
+; A "Revival" button in the main menu (between Options and About) that opens a menu for player tools. This is a preview: so far it only shows
+; the DS2 Revival version and where the log is; the tools themselves (save browser, save fixer, map viewer) come later. 1 = the button is
+; there (from the next start of the game); 0 = the main menu stays the game's own.
+
+; The game's frame limiter (not vsync). refresh = your screen's refresh rate; refresh-4 = the refresh rate minus 4 (116 at 120 Hz;
+; any number from 1 to 20 works, the usual cap a few frames under a G-Sync / FreeSync screen's rate); 0 = no limit; a number =
+; that many frames per second. "maxfps=" on the game's command line wins.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value.
+; Change a value and restart the game; a line you remove means the default.
+; One [section] per feature group.
+; Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader]                           DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi).
+;    A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's DungeonSiege2.exe: one file for both games, no second copy needed.
+;    (A Broken World folder on its own, with no Dungeon Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder.
+;    The first start of a newer version moves it here (your values stay).
+;    The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist.
+;    If both exist this file wins and the plugin says in its log which one it used.
+;    When the plugins create this file (the first start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory comments above the settings up to its text (a comment you wrote or changed yourself is kept).
+;    It changes no value - with one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file).
+;    A value you set yourself is never changed.
+;    Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless.
+;    HudScale accepts decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate, 0 = no limit).
+;    It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing).
+;    Sharpen is gentle by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game.
+;    Its own old plugin copies in "Broken World\scripts" are retired (renamed to .asi.old; Broken World loads the main folder's plugins).
+;    Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot connect directly.
+;    Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the full list is THIRD-PARTY-NOTICES.txt.
+;    Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; Broken World runs these same plugin files (its ASI loader loads them from the main game's scripts folder, "Broken World\version.ini").
+; 1 = on in both games;
+; 0 = off in both (the same as deleting its .asi);
+; ds2 = on in Dungeon Siege II only;
+; bw = on in Broken World only.
+; Example: DS2Graphics=ds2 keeps the graphics plugin out of Broken World.
+; Players in an online game all need DS2Multiplayer.
+
+; The multiplayer server that replaces the dead GameSpy (host name or IP).
+; 127.0.0.1 = a server on this PC.
+
+; DirectPlay transport.
+; auto = Windows DirectPlay when it is installed, otherwise our replacement (also on Linux/Steam Deck under Proton, whose built-in DirectPlay cannot host);
+; native = Windows DirectPlay only;
+; shim = always the replacement.
+; Both kinds of player can be in the same game.
+
+; News in the game: where the game's version check goes (its "new patch available" banner becomes the news banner). https://dsii.uk = the project site; an http://host:port address for a test server;
+; empty = leave it alone.
+
+; Advanced: a fixed identity number for the virtual CD key.
+; Empty = a random one kept per Windows user.
+
+; 1 = when the game looks up its own host name it gets only the main IPv4 address, which stops LAN games failing with "name is already in use" on PCs with several network adapters.
+
+; When the host's game differs from yours (another DungeonSiege2.exe file, another version) the game used to stay silently in the staging area when the host started;
+; 1 = say so and go back to the game list.
+; 0 = the game's own behaviour.
+
+; The game installs a system-wide keyboard hook that makes typing lag in every other program.
+; 1 = it is not installed.
+
+; The game changes the mouse cursor twice per mouse event (stutter while moving or clicking).
+; 1 = those calls are filtered.
+
+; Rotating the camera with the middle mouse button recentres the cursor every frame;
+; 1 = keep that stable at any frame rate, and keep the button release from getting lost when the pointer leaves the window during the drag.
+; Not used in the game's own exclusive fullscreen (Mode=off / Mode=fullscreen), which keeps the game's own camera drag.
+
+; The game's vertex upload (shadows, particles, character meshes) read up to 168 bytes past the end of its data and could crash.
+; 1 = fixed.
+
+; The game reads one setting (recon_controls) from the registry for every party member in every frame.
+; 1 = the answer is kept for a second (a registry write drops it at once): less CPU per frame.
+; Steam version only.
+
+; The "below minimum specification" box that graphics chips unknown to the game get at the first start.
+; 1 = not shown.
+
+; The Gas Powered Games newsletter form at the first single-player start.
+; 1 = skipped.
+
+; Single player: when the last conscious hero falls but a level-up (experience arriving after the killing blow) stands them up again, the game still showed "Defeat / Respawn" and sent the party back to the start.
+; 1 = the hero simply plays on: the pending defeat is cancelled (a death that a level-up undoes is not a defeat).
+; A real defeat is unchanged.
+
+; Give back the animation memory (about 7 MB per region) of objects left behind when you leave a region, so long sessions do not run out of address space.
+; 1 = on, 0 = off, auto = on for Dungeon Siege II, off for Broken World (not proven there yet).
+
+; A Documents path with characters the game's code page cannot hold (a Cyrillic or Chinese user name on an English Windows) makes the game save into its install folder.
+; 1 = the game is given an ASCII path (a junction in %ProgramData%\DS2Revival).
+
+; A few seconds after the start, check that Documents\My Games\<game> can be written and say why if not (Controlled folder access, security software) instead of the game's silent fallback.
+; 1 = on.
+
+; Language packs under a Windows that uses UTF-8 for legacy programs break text, typing and saves.
+; auto = code page 1252 only when Windows uses UTF-8 for legacy programs; off or 0 = leave everything alone; a number = force that code page (e.g. 1252, or 1251 for a Cyrillic pack).
+
+; Right after a save or a multiplayer game has loaded, the game draws its first world frame before the first animation update, so for one frame everybody stands in the bind pose with the arms spread (on a slow next frame, e.g. shaders compiling for the first time, it stays on the screen for a moment).
+; 1 = that first world frame is not shown: the loading screen stays until the next, animated frame.
+
+; Casting a buff or debuff on someone who already holds the maximum is refused, and the game explains it with "<name> cannot retain any more buffs/debuffs" - but it looked at the caster's buffs instead of the target's, so the message was missing when the target was full.
+; 1 = the message checks the target (the refusal and the limits are unchanged; only your own screen is affected).
+; Fix first made by Amlidos' Remastered.
+
+; At every start the game spends a full second measuring the processor speed (busy-waiting on one core), and a second time on a first start.
+; 1 = the measurement takes a tenth of a second; the speed it reports is the same.
+; (First made by Amlidos' Remastered.)
+
+; Only for a localised game that draws its text with TrueType (Polish, Russian with LANGUAGE.DLL, Czech, Hungarian, Asian): the game frees the rendered picture of a string the moment any text widget lets go of it, so with dozens of item labels on the screen (they swap strings every frame) it re-renders thousands of strings a second, and the frame rate falls while they are shown.
+; 1 = a string nobody holds is kept for TextCacheKeepSeconds (1-600) and used again if it is drawn again;
+; 0 = the game's own behaviour.
+; English and the Western languages are not affected.
+
+; The same games measure every label's text each frame through a device context (16 microseconds each, a fifth of the frame with a hundred labels on the screen), and the box at the top of the screen that appears while the cursor is on a hero or an enemy asks the width of each of its characters, about a hundred a frame, through a device context as well (the frame rate fell by a third to a half while it was shown).
+; 1 = the result is remembered per font and text, and per font and character.
+
+; (Found with Bati's report.) The game finds a rendered string by scanning its whole list of them, so every draw gets slower as the list grows (a long session of a localised game: 1.7 microseconds per lookup at 300 strings, 10-14 at 1100).
+; 1 = a hash index finds the string at once (the game's own list is not changed).
+
+; The game never shrinks that list by itself (strings drawn by code that does not release them stay for the whole session, and so do their textures).
+; With TextListLimit above 0, a font whose list holds more strings than that frees the ones not drawn for TextListIdleSeconds (the game renders them again if they are drawn later).
+; 0 = never free.
+
+; Profile: a profiler for a report like "the game gets slower after hours".
+; 1 = the plugin samples where the frame time goes (the game's main thread is looked at about 100 times a second), counts Direct3D calls, and every minute writes memory by type and module into ONE file next to the log, "DS2Revival.profile.csv" (Broken World: "DS2Revival.bw.profile.csv"; it holds no personal data besides the log's own).
+; Play for hours, then send that file.
+; It costs a few percent of the frame rate (less with ProfileAllocs=0); leave it 0 unless asked.
+; ProfileAllocs: also follow the game's memory allocations by call site (the biggest part of the cost; 1 = yes).
+; ProfileMaxMB: the file stops growing at this size (1-200).
+
+; A party save (the multiplayer autosave every 2 minutes, and single-player saves) writes the hero's party file and its radar file, each first to a temporary file.
+; When something else keeps the radar one from being created (a second game on the same save folder, antivirus or cloud-sync software holding the file, a read-only leftover) the game used to crash with "Exception Detected" instead of saving.
+; 1 = the party is saved and the radar file is skipped (it keeps its previous version; the log says so);
+; 0 = the original behaviour.
+
+; Every text the game reads from a save came back one NUL character longer and was written back that way, so each load and save added one byte per text to the save files (they grew for ever; the premade Broken World heroes carry up to 23 extra bytes per journal key).
+; 1 = texts keep their stored length, and the quest journal's keys and values lose the padding old saves already hold.
+; 0 = the game's own reader.
+
+; Storage Vault (party stash) pages, 1 to 20 (default 9; 1 = the game's own single page).
+; Arrows and "Page N of M" on the vault window.
+; Pages work in single player.
+; In multiplayer (hosting or joining, also a Party Mode game alone) the vault shows page 1 only for now, as in the unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_vault_p<N>), so there is no 255-item limit across pages (the game loads at most 255 items into one stash).
+; Page 1 is always the real stash: a game without this plugin shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+
+; Hero inventory pages (the carried items, not the worn ones), 1 to 20 (default 1 = off, the game's own single pack).
+; Arrows and "Page N of M" on the inventory window (I).
+; Pages work in single player.
+; In multiplayer (hosting or joining, also a Party Mode game alone) the pack shows page 1 only, as in the unmodified game, and the other pages are kept untouched in your save until you play single player again.
+; Only the shown page is real in the game; every other page is kept as text in the save file's journal (revival_pack_<hero>_p<N>).
+; Page 1 is always the real pack: a game without this plugin shows page 1 and keeps the other pages untouched in the save; with the plugin back they return.
+; While pages are off (1) and the Storage Vault has pages (StashPages above 1), any items still on a hero's extra pages (from an earlier setting of 2 or more) are moved to new Storage Vault pages at the next single player load, so you keep access to them; the log says how many.
+
+; The game loads at most 255 items into one hero (worn items and spell-book contents count too); a hero with more, for example with an inventory- enlarging mod, crashed the game while loading.
+; 1 = the items above the limit are moved to the hero's pages instead of crashing (they are kept in your save and appear on pages 2 and up; the log says so);
+; 0 = the game's own behaviour.
+
+; Kalrathia, the rebellion quest (Act 3): players report that two of the Morden stay green and cannot be killed, so the kill count never reaches 29 and the quest cannot be finished (a reload clears it; not reproduced in the unmodified game).
+; 1 = while "Clear the Morden" is active and the count is 23 or more, the host re-sends the game's own switch for a Morden that stays neutral next to your party for 20 seconds, and a count that is already past 29 (old saves) finishes the task the way the last kill does.
+; Nothing changes in a game that works.
+
+; How the game's window is made.
+; borderless = a frameless window the size of your screen (works with every Steam launch option and the Steam overlay; the 800x600 / 1024x768 menus are scaled to fit with black bars);
+; window = the game's normal window;
+; off = leave the game's video alone: the game does what its own settings (or the Steam launch option: "For modern setups" = a small window, the original method = exclusive fullscreen) say;
+; fullscreen = the game's own exclusive fullscreen at Resolution (desktop = your screen's native size) whatever the launch option says: the best frame rate, the monitor's video mode is switched (the menus run at 800x600 / 1024x768, the world at Resolution, like the unmodified game), HudScale and the pointer fix work, the Steam overlay and alt-tab are the game's own.
+
+; The game's own exclusive fullscreen (Mode=off, or fullscreen=true on the command line) shows no mouse pointer on Windows 10 and 11.
+; 1 = the pointer is brought back there (two checks of the game that hide it are skipped in memory, in Dungeon Siege II and in Broken World; a Broken World exe that has those two edits already keeps them).
+; Nothing changes in borderless / window.
+; (Mode=fullscreen always applies it.)
+
+; The size the 3D world is rendered at.
+; desktop = your screen's size; or WIDTHxHEIGHT such as 1280x720 (rendered at that size and stretched to fit with the aspect ratio kept; a smaller size also makes the interface bigger; a size above your screen is refused by the game).
+; It does not change your monitor's video mode.
+
+; The game's frame limiter (not vsync).
+; refresh = your screen's refresh rate;
+; refresh-4 = the refresh rate minus 4 (116 at 120 Hz; any number from 1 to 20 works, the usual cap a few frames under a G-Sync / FreeSync screen's rate);
+; 0 = no limit; a number = that many frames per second.
+; "maxfps=" on the game's command line wins.
+
+; How the 800x600 / 1024x768 menus are enlarged (Mode=borderless only).
+; sharp = whole-number enlargement with hard pixels, then a smooth shrink to fit;
+; integer = whole multiples only (black border, perfectly sharp);
+; smooth = the old blurry stretch.
+
+; What fills the side bars around the menus on a wide screen (Mode=borderless only). blur (default) = a dark, strongly blurred copy of the menu picture (it moves with the menu);
+; black = black bars;
+; blurlight = a lighter, less dark blur;
+; mirror = the picture mirrored outwards, dark.
+
+; The menus on a wide screen (Mode=borderless only).
+; 1 = the 3D scene behind the menus is drawn wider, as the screen is (up to WideMenusMaxAspect), and the 4:3 interface stays in the middle of it, instead of a 4:3 picture with side bars (MenuBars).
+; The sky's top corners, which the scene does not reach, are filled with the sky's own dark red.
+; 0 = the 4:3 menus with MenuBars.
+; Not used with the RTX Remix profile.
+
+; The widest the menu picture gets, as width / height: 1.78 = 16:9, about where the menu scene ends.
+; A wider screen gets the picture at this shape in the middle and MenuBars beside it.
+; 0 = no limit (the scene shows black beyond its edge).
+
+; Broken World only (with WideMenus=1): its menu picture is one flat image, so it is continued beside itself from your own copy of it. bars (default) = the menus stay 4:3 with MenuBars (the whole menu blurred at the sides, as in 1.3);
+; blur = a darkened blurred copy of the picture alone behind the sharp picture;
+; mirror = the picture mirrored outwards;
+; edge = the outer part stretched outwards.
+
+; Size of the in-game interface (Mode=borderless and Mode=fullscreen).
+; auto = screen height / 720 (1080p 1.5, 1440p 2, 2160p 3; snapped to a whole number within 0.05, off below 1.2);
+; 1 = off; or a number from 1 to 4 such as 1.25 or 2.
+; Decimals are fine.
+
+; Interface scaling filter at fractional scales (Mode=borderless and Mode=fullscreen).
+; sharp = crisp text;
+; smooth = plain bilinear;
+; point = nearest.
+
+; The round corner radar (minimap) at the screen's full resolution instead of inside the scaled interface (only with HudScale above 1): 1 = its lines stay clean while the camera turns;
+; 0 = drawn with the rest of the interface (the old look, shimmers).
+
+; How the native-resolution radar samples its map (RadarNative=1 only).
+; smooth = bilinear (steady, soft lines while the camera turns);
+; point = the game's own look (crisp texels, thin lines jump from pixel to pixel when the map rotates).
+
+; How the scaled interface is drawn (HudScale above 1).
+; native = straight onto the screen at its full resolution (sharper, and needed for HudText);
+; layer = drawn at the layout size and then enlarged as one picture (the look of 1.4.2 and earlier).
+
+; Crisp interface text (HudRender=native, HudScale above 1; with HudScale=1 the game's own text stays).
+; ttf = the game's letters redrawn from the original TrueType fonts at your screen's resolution (Ringbearer, Village and Sylfaen: the three font file settings below), so no part of the English text is enlarged from the small bitmap letters any more while all three fonts are found;
+; b1 = the sharper upscale of the game's own letters for every face;
+; game = the game's own text, as before.
+
+; The original Ringbearer TrueType font (by Pete Klassen, scripts\fonts\Ringbearer) that HudText=ttf draws the game's Ringbearer text from: headings, labels, button captions and item names.
+; A name without a drive is from this folder.
+
+; The original Village TrueType font (by Mark F. Heiman, freeware, scripts\fonts\Village) that HudText=ttf draws the game's Village text from: the Handbook tips, the dialogue window and on-screen messages.
+; A letter the file lacks keeps the upscale; an empty or missing file = the upscale for all of it.
+
+; Sylfaen, the font the game's third face (Slyph) was made from: the quest-log pages and their page numbers, and the small counts.
+; It is a Microsoft font that comes with Windows (the original game disc installed it too), so nothing is shipped: a bare file name is looked up in the Windows fonts folder (C:\Windows\Fonts).
+; A letter it lacks keeps the upscale; an empty or missing file (for example Linux/Proton without Sylfaen) = the upscale for all of it, and the log says so.
+
+; Text of a translated game (HudRender=native, HudScale above 1; games with a Language.dll such as Polish, Czech or Russian, which draw their text themselves as small pictures of each string).
+; hd = sharp at your screen's resolution;
+; sharp = the small picture enlarged with crisp edges (the look of 1.4.2 and earlier);
+; game = the game's own soft enlargement (the look of 1.5.0).
+; English and the western languages are not affected.
+
+; Size of the mouse pointer (the arrow you move around).
+; The game draws it 32 pixels big whatever the screen, so on a large screen it looks tiny next to the interface.
+; auto = the pointer is enlarged to match the interface: by the whole number nearest to how much the interface is enlarged (HudScale in the world, the menus' own enlargement in the main menu): a 1080p screen gets 2, 1440p gets 2, 2160p gets 3.
+; Crisp pixels, no blur.
+; 1 = the game's own small pointer.
+; 2, 3 or 4 = exactly that many times as big, in every Mode.
+; Where the interface is not enlarged at all (Mode=window, Mode=off) auto leaves the pointer at its normal size.
+
+; After a failed graphics reset (alt-tab, overlay) retry for 10 seconds instead of ending at once; and never wait longer than 3 seconds for a lost graphics device inside the game's window (the game waited for ever there: "not responding" after a display change or alt-tab).
+; 0 = the game's behaviour.
+
+; Dragging the edge of the game's window (Mode=window, Mode=off in a window): the game rebuilt its whole renderer for every mouse position (about a second each, so the game seemed frozen while you drag).
+; 1 = it is rebuilt once, when you let go.
+; 0 = the game's behaviour.
+
+; Wine / Proton (Linux, Steam Deck): the game rebuilds its renderer from inside the window's own size change, and there its texture restore then does nothing (a flat colour, black in the menus, until the game is restarted).
+; 1 = the rebuild is run from the message loop instead (a resized or maximized window keeps rendering).
+; Only has an effect under Wine / Proton.
+; 0 = the game's behaviour.
+
+; In a window (Mode=window) the menus (main menu, options, set-up screens, lobbies) are laid out by the game for a fixed 4:3 block (800x600, Broken World 1024x768) at the top-left of the window, so in a window of another size or shape they sit off-centre and the hero preview is distorted.
+; EXPERIMENTAL: scale = the menus are drawn at their own shape, scaled and centred in the window with the mouse mapped to match (the window can be resized freely in the menus); the world is not affected.
+; game = the game's own handling (the default).
+
+; Once per frame check that the plugin's Direct3D hooks are still installed.
+; With the native Direct3D 9 driver on AMD cards the game dropped them a few frames after the start, so the graphics options silently did nothing.
+; 0 only for diagnosing.
+
+; Experimental.
+; The game creates a new Direct3D device at every menu <-> world change.
+; If something outside the game (a Steam or capture overlay) keeps each old device alive, they pile up (about 15 driver threads and a lot of memory each, see the thread count in the log lines "d3dhub: device created") until the game runs out of memory.
+; 1 = keep one device for the whole session: the game's request for a new one is answered by resetting the same device (the same call a window resize or alt-tab makes), so nothing is left behind; if the reset is refused the game's own new device is used.
+; 0 = the game's behaviour. Mode=fullscreen always uses 1.
+
+; On by default since 1.5.0. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother.
+; 1 = the game draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab, HudScale, wide menus).
+; Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with another program's d3d9.dll in the game folder (dgVoodoo, ReShade and the like), the RTX Remix profile, in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so).
+; It works with MaxFps=refresh and with MaxFps=0 (the game then runs as fast as in exclusive fullscreen; the screen shows at most one frame per refresh and frames in between are dropped, without tearing).
+; Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
+; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics is unaffected.
+; Use 0 if the game misbehaves.
+; 0 = the game's behaviour.
+
+; Inventory: Open All (V) with 4 to 6 heroes.
+; 1 = when the interface is wide enough for them (4 heroes need a layout of about 1000 pixels, 6 heroes about 1250, once HudScale is applied: 1080p and 1440p with HudScale=auto, ultrawide) the panels are the full-size ones of one to three heroes, spread evenly across the screen, instead of the game's small compact view.
+; Narrower interfaces (800x600, 6 heroes at 1024x768, a big HudScale on a small screen) keep the compact view.
+; 0 = the game's own compact view for 4 to 6 heroes always.
+
+; DS2Graphics.asi: the graphics (GPU) options.
+; Older files had these in [Display]; the plugin still reads them there when [Graphics] lacks the key, and the plugins move them.
+; DS2Graphics works without DS2Widescreen and in every Mode (borderless, window, off).
+; Smooths jagged edges of the 3D world (text and interface stay sharp).
+; msaa4+smaa = 4x multisampling plus SMAA: the cleanest picture (edges, and the leaf cut-outs that multisampling alone leaves jagged); msaa2 / msaa4 / msaa8 = multisampling only (sharp textures, the same kind of anti-aliasing as dgVoodoo's);
+; smaa = SMAA only (cheapest, slightly softer textures);
+; off = none.
+; "msaa4+smaa" and the like need no other tool: you do not need dgVoodoo for anti-aliasing.
+; (A file from 1.2.x that still had the old default, smaa, gets msaa4+smaa once at the first start of 1.3; if you prefer smaa, set it again, it stays.) A sample count your graphics card does not support is lowered to the best it has, and if none works the plugin falls back to SMAA (the log says which).
+; RevalidateHooks=0 disables MSAA (SMAA is used instead).
+
+; The 3D scenes of the menus (hero selection and creation) are anti-aliased with SMAA before the interface is drawn, so their text stays crisp.
+; auto = SMAA unless AntiAliasing=off;
+; smaa = always;
+; off = never.
+
+; Contrast-adaptive sharpening of the 3D world after anti-aliasing.
+; 0 = off, up to 1 = strongest.
+
+; Ambient occlusion (SSAO): soft shading where surfaces meet - corners, the foot of walls, under overhangs. on, off, or debug-depth / debug-ao (show the depth or the occlusion alone, for testing).
+; On NVIDIA cards together with MSAA it costs about half a millisecond of processor time per frame (measured at 1080p), well within the frame limit; off saves it.
+
+; SSAO radius in metres and strength.
+; A small radius keeps the shading in corners and where things touch the ground; a large one also darkens walls and floor around characters standing near them (1.5.3 to 1.5.6: 2.5 and 4.5, a dark smudge; 1.5.2 and older: 1.5 and 3.0, hardly visible).
+
+; Anisotropic texture filtering (sharper ground textures at a slant).
+; 16 = default, capped at what your graphics card supports; 0 or 1 = the game's own filtering; 2, 4, 8 = weaker.
+
+; Shifts the texture detail level the graphics card picks.
+; 0 = the game's own;
+; negative = sharper (and shimmerier).
+
+; The game forgets its "Shaders" video option at every start, so glow, water and shine stay off.
+; fix = read it correctly;
+; game = leave the game's behaviour.
+
+; Size of the shadow pictures in pixels (Steam v2.3 only; the game uses 256).
+; game = leave it; 512, 1024, 2048 or 4096 = sharper.
+
+; The glow around crystals, lanterns and magic is drawn at 256x256 and looks blocky and shimmery at today's resolutions.
+; A number = the same glow drawn at that size (done in memory, no files written): 512 (default), 1024, or 2048;
+; 0 = the game's own glow.
+; Replaces the old ModsFinerGlow folder (you can delete it).
+; Only your own screen changes.
+
+; Hero portraits at the top left are wrong above 1280 pixels wide: black in Dungeon Siege II multiplayer, dark and garbled in Broken World (single player too).
+; 1 = fixed.
+
+; NVIDIA RTX Remix support.
+; auto = the Remix profile when ".trex\NvRemixBridge.exe" is next to the game, else normal;
+; remix = force the profile;
+; d3d9 = never.
+; The profile turns off MenuScale filtering, HudScale, AntiAliasing, Sharpen, SSAO, Anisotropy, TextureLodBias and Shaders.
+; The next four apply to the Remix profile only.
+
+; An empty setting is off (the game's own value).
+; Field of view.
+; auto = a wide screen sees more to the sides instead of less above and below;
+; game = the original view; or a vertical angle in degrees from 20 to 100, e.g. 55.
+
+; Zoom out further: 1.5 or 2 times the game's limit (at most 4).
+; Fog and view distance move out with the camera.
+
+; Push the fog (and how far you can see) this many metres further out, at most 40, e.g. 10.
+; The game only loads the ground near the party, so too far shows the edge of the world.
+; Empty = the game's fog.
+
+; Load the world further out than the game does: the ground and the objects up to this many metres from the party (the game loads 45).
+; What is loaded beyond the game's own 45 m is only shown: it does not start to act until you come as close as the game would let it act.
+; Use it with FogDistance.
+; 50 to 90, e.g. 75; more uses more memory and time when a region loads.
+; Dungeon Siege II, single player only (it switches itself off in a multiplayer game and in Broken World).
+; Empty = the game's 45 m.
+
+; After a save is loaded or you teleport the game puts the camera back at the map's start view (as far out and as flat as the map allows).
+; 1 = keep the distance and the angle you last chose: once you zoom or tilt the camera, the next load or teleport sets it back to that (within the new map's own limits; the position and the turn of the camera stay the game's, cutscenes are not touched).
+; Until you change the view yourself the game's own start view is used.
+; 0 = the game's behaviour.
+
+; The camera distance in metres (usually 3 to 18) that a load or a teleport starts with when there is no view of yours to keep, e.g. 12.
+; Empty = the game's (the maximum).
+; The maps' limits apply.
+
+; The camera angle in degrees above the ground (usually 32 to 85; 90 is straight down) of the same start view, e.g. 45.
+; Empty = the game's.
+
+; Photo mode: pauses a single-player game (never multiplayer), hides the interface and names, frees the camera limits.
+; A key is a name (Insert, Return, Delete, PageUp, PageDown, Home, End, Pause, F1-F12, a letter or digit, ...) or a virtual-key number;
+; none = off.
+; Toggle photo mode (the same key leaves it; Escape also does). none turns the whole photo mode off.
+
+; In photo mode: detach the camera from the party (W A S D fly, R / F up / down, arrows or the middle button look, wheel = forward / back, Shift = fast); the same key brings the party camera back.
+
+; How far the free camera may leave the loaded part of the world (0-500).
+; 0 = from the map.
+
+; Starting the game starts Broken World when it is installed in the "Broken World" folder (hold Shift for the original game).
+; auto = do that;
+; off = never start Broken World.
+
+; Before starting Broken World, rename the 2018 repack's Resources\Widescreen Fix.ds2res to .off: DS2Widescreen does its job, and it changes the game data checksum, so players with and without it could not join each other.
+; 0 = keep it.
+
+; Broken World can read heroes made in the Steam game (it refused their file format).
+; 1 = allow.
+
+; Heroes are listed (single player, multiplayer, the vault) when they were made with a known edition of the game, by content id:
+;   D4EE6791 Steam Dungeon Siege 2 v2.3          D4EE4A9F the GOG exe (fixed files v3)
+;   790BFE9F Broken World                         75112728 Broken World with the 2018 repack's Widescreen Fix.ds2res
+;   CA03370A DE60C4EB 1A300219 older Dungeon Siege 2 versions (built into the games)    AB123ABC the disc's premade heroes
+; The log names the edition ("party made with the GOG exe").
+; 0 = only what the game itself knows.
+
+; Single player only: also list heroes saved with other game data (a mod, a retail install).
+; The log says "unknown game data, accepted in single player".
+; Multiplayer and the vault stay strict for ids not in the table above.
+; 0 = off.
+
+; Broken World: Kerth of the F & K Society (Dryad Outpost) sells the items of the "crossover codes" (from Throne of Agony on the PSP) without a code.
+; 0 = off (the game's own rule: a code is needed), 1 = Gladiator's Cuffs and Mantle of the Frost Maiden, 2 = all ten items.
+; They appear in his shop the first time you trade with him, once per game (the game's own unlock flags), at his ticket-store price.
+; Multiplayer: the host decides.
+
+; The frame-rate fix, part 1 (the common Broken World exe): its copy protection's call table is filled in at start-up and its one busy protected function is restored from your Steam DungeonSiege2.exe, so the protection code no longer runs while you play.
+; Another exe, or no Steam v2.3 exe found: FastCpuid below does the job.
+; 1 = on.
+
+; The frame-rate fix, part 2, for PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker...): the protection's CPU checks are answered from a cache.
+; Not needed when BindSlots worked (the log says so).
+; 1 = on.
+
+; Undo a repacker's edits of Broken World's mouse handling (cursor recentring).
+; 1 = on.
+
+; Let Broken World find binkw32.dll and mss32.dll in the main game's system folder when its own is missing.
+; 1 = on.
+
+; The Dungeon Siege 2 folder, if Broken World is not in a "Broken World" folder inside it.
+; Empty = the folder above.
+
+; The mods folder, relative to the game's folder (or a full path).
+; Each mod is a folder in it.
+
+; Broken World: also load the main game's Mods folder (before Broken World's own).
+; Which of those mods Broken World takes is up to each mod (optional file <mod folder>\modinfo.ini: [Mod] Games=ds2 / bw / both).
+; Without Games=, a main-folder mod loads in both games, but in Broken World its loose files whose path Broken World's own archives also hold are skipped.
+
+; glTF models (.glb/.gltf) in mods are used directly (converted at start-up into Mods\.cache when they changed).
+; 0 = ignore.
+
+; The plugins write ONE log file per game start, "scripts\logs\DS2Revival.log" (Broken World started from the Steam game: "DS2Revival.bw.log"), every line tagged with the plugin's name; the last three runs are kept as DS2Revival.1.log ... .3.log.
+; By default it holds what helps to find a problem: versions, settings, what went wrong, one line per feature.
+; 1 = also every patch address and the fine detail of what the features do while you play (long; only for bug reports when asked).
+
+; SessionLog: once a minute the log gets one plain line about how the game is doing: frames, mean and 1% low frame rate, the worst frame, free address space and its largest free block, private memory, GDI objects, threads and the text cache.
+; A report of "it gets slower after hours" then arrives with the numbers.
+; It costs one counter per frame and nothing else; the line is the only thing written, in this log.
+; 1 = on, 0 = off. SessionLogSeconds = how often (10-3600).
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number, in 17 categories (Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings per page (Page < >), switches and choice buttons change when you press them, numbers have a slider.
+; The explanation of the setting you point at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part.
+; A setting that does nothing with your other choices is greyed out and says why.
+; A change is written to this file when you press OK; Cancel drops it.
+; The camera's fog distance and Keep view apply at once, all others at the next start of the game.
+; Three buttons under the settings: "Open log" (the log file in your text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its default; it asks first and is written at once).
+; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
+; 0 = no tab (the Options menu stays the game's own).
+; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; A "Revival" button in the main menu (between Options and About) that opens a menu for player tools.
+; This is a preview: so far it only shows the DS2 Revival version and where the log is; the tools themselves (save browser, save fixer, map viewer) come later.
+; 1 = the button is there (from the next start of the game);
+; 0 = the main menu stays the game's own.
+
+; Written by the plugins - do not edit.
+; Which defaults this file has been brought up to.
+; When a version changes the default of a setting, a value that is still the old default is changed once, then this number is raised so it is never done again (a file without this line is from 1.2.x).
+; Values you set yourself are never touched.
+; (3: the explanatory comments of older files were refreshed once; the plugins keep them current at later starts.)
+
+; Broken World only, in a Dungeon Siege II campaign played on the Broken World game: the "Undead Azunite Archer Hero" (a mini-boss of the Act 1 riddle dungeon and the Act 2 tombs) is level 45 on the first difficulty, while the soldier and mage heroes next to it are level 30, because of a typing slip in Broken World's data (its Veteran and Elite levels are 72 and 98 against their 61 and 87).
+; Reported by Klim (Steam).
+; 1 = the game corrects those three numbers in memory when it loads the data (30, 61 and 87 like the other undead heroes; no game file is changed);
+; 0 = the data as Broken World shipped it.
+; The Steam game's own data is not affected.
+
+; A mod's datapatch.txt (words to change in the game's own files, e.g. the included Mods\BestiaryFix) is applied at every start.
+; The changed copies are made from your own game files and kept in Mods\.cache\datapatch.
+; 0 = ignore every datapatch.txt.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value.
+; Change a value and restart the game; a line you remove means the default.
+; One [section] per feature group.
+; Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader] [Bestiary]                DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi).
+;    A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's DungeonSiege2.exe: one file for both games, no second copy needed.
+;    (A Broken World folder on its own, with no Dungeon Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder.
+;    The first start of a newer version moves it here (your values stay).
+;    The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist.
+;    If both exist this file wins and the plugin says in its log which one it used.
+;    When the plugins create this file (the first start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory comments above the settings up to its text (a comment you wrote or changed yourself is kept).
+;    It changes no value - with one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file).
+;    A value you set yourself is never changed.
+;    Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless.
+;    HudScale accepts decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate, 0 = no limit).
+;    It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing).
+;    Sharpen is gentle by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game.
+;    Its own old plugin copies in "Broken World\scripts" are retired (renamed to .asi.old; Broken World loads the main folder's plugins).
+;    Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot connect directly.
+;    Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the full list is THIRD-PARTY-NOTICES.txt.
+;    Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number, in 18 categories (Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings per page (Page < >), switches and choice buttons change when you press them, numbers have a slider.
+; The explanation of the setting you point at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part.
+; A setting that does nothing with your other choices is greyed out and says why.
+; A change is written to this file when you press OK; Cancel drops it.
+; The camera's fog distance and Keep view apply at once, all others at the next start of the game.
+; Three buttons under the settings: "Open log" (the log file in your text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its default; it asks first and is written at once).
+; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
+; 0 = no tab (the Options menu stays the game's own).
+; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; ======================================================================================================================
+; The Bestiary fix - corrections to the game's monster book (the included mod Mods\BestiaryFix, applied by DS2ModLoader.asi)
+; ======================================================================================================================
+
+; The Bestiary fix: corrections to the Bestiary (the game's monster book), made from your own game files at every start of the game.
+; A change here applies at the next start of the game, when the corrected copies are made again.
+; In Options > Revival the Bestiary category shows the corrections only while this is 1.
+; 1 = the corrections that follow are applied, each one if it is on.
+; 0 = none of them is applied (the same as deleting the folder Mods\BestiaryFix).
+
+; The Colossal Sangor (Bestiary entry 204) could never appear: the boss spots of the Vai'kesh Forest listed the wrong bosses, one place off.
+; 1 = the forest's boss spots can give the Colossal Sangor.
+; 0 = the game's own list.
+
+; The Vai'kesh Warlock Leader (entry 217) could never be counted as killed: the game sets it dead without counting the kill.
+; 1 = killing the Prophet who rides it (the one who gets up afterwards) counts for the Warlock Leader as well.
+; 0 = the game's own count.
+
+; The wounded Talon (entry 289) was recorded under a name that has no Bestiary entry, so the second Talon entry could never fill.
+; 1 = his kill counts for that entry.
+; 0 = the game's own count.
+; For now this works in the Steam game only, not yet in Broken World.
+
+; The Frail Shard Wraith (entry 94) is in the Bestiary but nothing in the game ever spawned it.
+; 1 = one of the two soul generators on the jungle shore spawns a single Frail Shard Wraith.
+; 0 = the game's own generators.
+
+; The Morden-Viir Crossbowman Captain (entry 276) is in the Bestiary but no boss spot ever gave him.
+; 1 = he stands with the archers of the Snowbrook Haven dungeon.
+; 0 = he stays out of the game.
+
+; Seven Bestiary entries (the Hak'u Drummer, the Thrusk giant boss, four Sharded Castle soldiers and Rustguard) ask for 5 kills, although fewer than 5 of them exist.
+; 1 = one kill is enough for those entries.
+; 0 = the game's own number.
+
+; The Festering Sand Reaper and the Sand Reapers of the desert road ambush did not count for the Sand Reaper entry (99).
+; 1 = their kills count for it.
+; 0 = the game's own count.
+
+; A boss spot that would give a boss you already have a kill of gives one of its other bosses instead.
+; It gives the next boss on that region's list that you have not killed (nothing is random), and it still does so after you save and load the game.
+; Each spot still gives one boss, at full strength.
+; Once all the bosses of the region are killed, the game's own pick comes back.
+; 1 = boss spots offer the bosses you have not killed yet.
+; 0 = the game's own pick.
+
+; Fix all turns on every correction of the Bestiary fix at once.
+; The opt-in BossSpotsOfferNewBosses is not one of the corrections, it keeps its own switch.
+; 1 = every correction is on, and their single switches are not used.
+; 0 = Options > Revival shows one switch per correction, and each one decides for its own correction.
+; Turning it off is for a player who wants to turn just one correction off.
+
+; Fix all turns on every correction of the Bestiary fix at once.
+; Boss spots offer new bosses is an opt-in change, not one of the corrections, and keeps its own switch.
+; 1 = every correction is on, and their single switches are not used.
+; 0 = Options > Revival shows one switch per correction, and each one decides for its own correction.
+; Turning it off is for a player who wants to turn just one correction off.
+
+; The wounded Talon (entry 289) was recorded under a name that has no Bestiary entry, so the second Talon entry could never fill.
+; 1 = his kill counts for that entry.
+; 0 = the game's own count.
+
+; Veteran and Elite parties start after the opening of the game, so five Bestiary entries whose monsters stand only in the opening could never be filled there.
+; They are the Bracken Defender, the Forest Golem, the Mystic Protector, the Ketril and the Infused Ketril, which the same party may have killed on Mercenary.
+; 1 = on Veteran and Elite those entries take over the party's Mercenary kills (a count is only ever raised, other entries and Mercenary stay as they are).
+; 0 = the game's own count: those entries stay empty on Veteran and Elite.
+; Reported by Finoderi.
+
+; The radar's coloured dots (green, blue and red: party members, friends and enemies) are drawn without a texture, but the game still takes their transparency from one.
+; On some graphics drivers (current AMD, DXVK / Proton) a missing texture reads as fully transparent, so the dots are invisible - in the stock game too.
+; 1 = the dots are drawn with a one-pixel opaque texture, which is what Direct3D 9 specifies for a missing texture (nothing else in the picture changes);
+; 0 = the game's own drawing.
+
+; The radar's coloured dots (green, blue and red: party members, friends and enemies) are drawn without a texture, but the game still takes their transparency from one.
+; On some graphics drivers (current AMD, DXVK / Proton) a missing texture reads as fully transparent, so the dots are invisible - in the stock game too.
+; 1 = the dots are drawn with a one-pixel opaque texture, which is what Direct3D 9 specifies for a missing texture (nothing else in the picture changes);
+; 0 = the game's own drawing.
+; Reported by Artyom.

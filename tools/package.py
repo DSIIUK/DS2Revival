@@ -40,6 +40,7 @@ def release_plugins():
 PLUGINS = release_plugins()
 BW_FOLDER = 'Broken World'
 BW_INI = os.path.join(ROOT, 'mods', 'common', 'bw_version.ini')   # ships as "Broken World\version.ini" (the loader's settings)
+MOD_PACKS = ['BestiaryFix']   # mods/modloader/packs/<name>/* ships as Mods\<name>\* (loaded by DS2ModLoader like a player's own mod)
 README_NAME = 'DS2Revival README.txt'   # not README.txt: extracted into the game folder it must not replace a file of the game
 
 README = """Dungeon Siege II revival (Steam v2.3, and Broken World)
@@ -170,6 +171,8 @@ delete a plugin's .asi file (or set it to 0 under [Plugins] in DS2Revival.ini) t
                                  function from your Steam DungeonSiege2.exe (v2.3; nothing is shipped), about
                                  1.5 times faster than FastCpuid alone, which stays as the fallback
   scripts\\DS2ModLoader.asi       mods without touching the game's files (see "Mods" below)
+  scripts\\DS2RevivalUI.asi      the "Revival" tab in the game's Options menu: every switch, choice and number
+                                 of DS2Revival.ini, with its explanation (some apply at once, most at the next start)
 
 Mods: make a "Mods" folder next to DungeonSiege2.exe and give every mod its own folder in it:
   Mods\\<mod name>\\*.ds2res, *.ds2map    archives (tanks), loaded on top of the game's own
@@ -195,6 +198,11 @@ Maps in Mods appear in the map list like the game's own. scripts\\logs\\DS2Reviv
 mod overrides which, and what the game mounted (with [Logging] Detail=1 in DS2Revival.ini: every file too); broken archives are skipped (and logged), never fatal.
 Note: a plain copy of one of the game's own archives in Mods is ignored by the game (it is already loaded);
 put only the changed files in a mod, as loose files or in a new archive.
+Included mod: Mods\\BestiaryFix (works in both games) fixes data mistakes that keep Bestiary entries from filling: the Colossal Sangor, the wounded
+Talon, the Vai'kesh Warlock Leader, the Frail Shard Wraith (now spawned at the Act 1 shore),
+the Morden-Viir Crossbowman Captain (now placed in the Snowbrook Haven dungeon), the entries that needed a kill that could not happen, the Sand Reaper variants. It holds no game data, only
+datapatch.txt (the words to change in the game's own files; DS2ModLoader makes the changed copies in Mods\\.cache at every start) and modinfo.ini.
+A line "section|NAME|1" in datapatch.txt turns that group of changes on, "0" off; delete the folder to turn the whole fix off.
 
 Which game a mod is for: Broken World loads the main Mods folder first, then its own "Broken World\\Mods".
   - A mod in the main Mods folder is for both games, unless its folder holds a modinfo.ini:
@@ -327,6 +335,11 @@ def build(with_controller=False):
     with open(os.path.join(DIST, README_NAME), 'w', newline='\r\n') as f:
         f.write(README)
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
+    # Mods\BestiaryFix: datapatch.txt + modinfo.ini only (no game data; DS2ModLoader builds the edited copies at start-up)
+    for pack in MOD_PACKS:
+        os.makedirs(os.path.join(DIST, 'Mods', pack))
+        for n in sorted(os.listdir(os.path.join(ROOT, 'mods', 'modloader', 'packs', pack))):
+            copy_crlf(os.path.join(ROOT, 'mods', 'modloader', 'packs', pack, n), os.path.join(DIST, 'Mods', pack))
     # The fonts of [Display] HudText (scripts\\fonts): Ringbearer with the complete contents of its original archive (its
     # licence allows free distribution only that way), Village (freeware, Mark F. Heiman) with its author's read-me.
     # Cinzel (mods/widescreen/fonts/Cinzel) is kept private by the owner's decision of 2026-11-03: not in the zip, not in the public export.

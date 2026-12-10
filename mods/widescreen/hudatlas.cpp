@@ -743,7 +743,7 @@ bool SmallCapsAtlas(const Source& s) {
 }
 
 bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, float gain, float blurAmt, const std::vector<uint32_t>* base,
-              std::vector<int>* fallback, const TtfStyle* style) {
+              std::vector<int>* fallback, const TtfStyle* style, std::vector<ClipStat>* clip) {
     if (!s.px || s.w <= 0 || s.h <= 0 || K < 1) return false;
     const size_t total = static_cast<size_t>(s.w) * K * s.h * K;
     if (base && base->size() == total) out = *base;   // cells the face has no glyph for keep the base atlas's version
@@ -756,6 +756,7 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
     const bool dark = HasDarkOutline(s) && !darkInk;
     const bool shadow = (!style || style->shadow) && !darkInk;
     const bool smallCaps = style && style->smallCaps;
+    const bool capOutline = style && style->capOutline;
     const int pad = 3;
     int cells = 0;
     for (int c = 32; c < 256; ++c) {
@@ -790,6 +791,22 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
             if (by0 > 0) fy0 -= fringe(false, by0 - 1, bx0, bx1);
             if (by1 < im.h) fy1 += fringe(false, by1, bx0, bx1);
         }
+        if (style && style->edgeCoverage && !darkInk && bx1 - bx0 > 3) {
+            // The game's glyph ends in a dim anti-aliased column as often as in a solid one: the share of the column's brightest lit pixel against the next columns' brightest
+            // is how much of that column the stroke covers. A glyph fitted to the whole box draws that column solid and runs into its neighbour.
+            auto colLum = [&](int x) {
+                float m = 0;
+                for (int y = by0; y < by1; ++y) {
+                    const Px& p = im.at(x, y);
+                    if (p.a >= 0.4f) m = std::max(m, Lum(p));
+                }
+                return m;
+            };
+            const float l0 = colLum(bx0), r0 = std::max(colLum(bx0 + 1), colLum(bx0 + 2));
+            const float l1 = colLum(bx1 - 1), r1 = std::max(colLum(bx1 - 2), colLum(bx1 - 3));
+            if (r0 > 0) fx0 += 1.0f - std::min(1.0f, std::max(0.25f, l0 / r0));
+            if (r1 > 0) fx1 -= 1.0f - std::min(1.0f, std::max(0.25f, l1 / r1));
+        }
         const int ox = static_cast<int>(std::lround(fx0 * K)), oy = static_cast<int>(std::lround(fy0 * K));
         const int tw = std::max(1, static_cast<int>(std::lround(fx1 * K)) - ox), th = std::max(1, static_cast<int>(std::lround(fy1 * K)) - oy);
         Img src(g->w, g->h);
@@ -810,6 +827,16 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
         Gauss(a, pw, ph, blurK * K);
         for (float& v : a) v = std::min(1.0f, v * gainK);
         Img pm(pw, ph);
+        // capOutline: the strongest alpha of each pixel column of the game's own cell (its outline's soft edge included): a K texel wide step per column, as the
+        // game's pixel is
+        std::vector<float> colMax(static_cast<size_t>(im.w), 0.0f);
+        if (capOutline)
+            for (int y = 0; y < im.h; ++y)
+                for (int x = 0; x < im.w; ++x) colMax[x] = std::max(colMax[x], im.at(x, y).a);
+        auto envAt = [&](int x) {   // x: texel column of the padded patch
+            const int col = (x - pad * K) / K;
+            return x < pad * K || col >= im.w ? 0.0f : colMax[col];
+        };
         if (dark) {
             const int r = std::max(1, static_cast<int>(std::lround(K * 0.9f)));
             std::vector<float> tmp(a.size()), dil(a.size());
@@ -829,8 +856,18 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
                 for (int x = 0; x < pw; ++x) {
                     const size_t i = static_cast<size_t>(y) * pw + x;
                     const Px& rc = rows[std::min(s.cellH - 1, std::max(0, (y - pad * K) / K))];
-                    const float outline = dil[i] * 0.9f * (1 - a[i]);
-                    pm.at(x, y) = {rc.r * a[i] + 0.04f * outline, rc.g * a[i] + 0.04f * outline, rc.b * a[i] + 0.04f * outline, std::min(1.0f, a[i] + outline)};
+                    float outline = dil[i] * 0.9f * (1 - a[i]);
+                    if (capOutline) outline = std::min(outline, envAt(x));
+                    Px p = {rc.r * a[i] + 0.04f * outline, rc.g * a[i] + 0.04f * outline, rc.b * a[i] + 0.04f * outline, std::min(1.0f, a[i] + outline)};
+                    if (capOutline) {   // beside the game's ink box the glyph's own blur must not be stronger than the game's cell is there either
+                        const int col = (x - pad * K) / K;
+                        const float cap = envAt(x);
+                        if ((x < pad * K + bx0 * K || col >= bx1) && p.a > cap) {
+                            const float k = cap / p.a;
+                            p = {p.r * k, p.g * k, p.b * k, cap};
+                        }
+                    }
+                    pm.at(x, y) = p;
                 }
         } else {
             const int sh = std::max(1, static_cast<int>(std::lround(K * 0.8f)));
@@ -841,6 +878,33 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
                     const float sa = (x >= sh && y >= sh) ? a[static_cast<size_t>(y - sh) * pw + x - sh] : 0.0f;
                     pm.at(x, y) = {rc.r * a[i], rc.g * a[i], rc.b * a[i], std::min(1.0f, a[i] + (shadow ? sa * 0.55f * (1 - a[i]) : 0.0f))};
                 }
+        }
+        if (clip) {   // ink outside the cell rectangle (inside the padded patch) is never shown: the quad is one cell
+            double inG = 0, allG = 0, inA = 0, allA = 0;
+            for (int y = 0; y < ph; ++y)
+                for (int x = 0; x < pw; ++x) {
+                    const bool in = x >= pad * K && x < pad * K + cw && y >= pad * K && y < pad * K + H;
+                    const size_t i = static_cast<size_t>(y) * pw + x;
+                    allG += a[i], allA += pm.at(x, y).a;
+                    if (in) inG += a[i], inA += pm.at(x, y).a;
+                }
+            ClipStat st;
+            st.c = c;
+            st.lostGlyph = allG > 0 ? static_cast<float>((allG - inG) / allG) : 0.0f;
+            st.lostAll = allA > 0 ? static_cast<float>((allA - inA) / allA) : 0.0f;
+            // the game's own footprint of this cell (columns with any alpha, its outline included) against the columns our alpha >= 0.1 reaches
+            int f0 = im.w, f1 = -1, d0 = pw, d1 = -1;
+            for (int y = 0; y < im.h; ++y)
+                for (int x = 0; x < im.w; ++x)
+                    if (im.at(x, y).a > 0.02f) f0 = std::min(f0, x), f1 = std::max(f1, x + 1);
+            for (int y = 0; y < ph; ++y)
+                for (int x = 0; x < pw; ++x)
+                    if (pm.at(x, y).a >= 0.1f) d0 = std::min(d0, x - pad * K), d1 = std::max(d1, x - pad * K + 1);
+            if (f1 > f0 && d1 > d0) {
+                st.overL = std::max(0.0f, static_cast<float>(f0 * K - d0) / K);
+                st.overR = std::max(0.0f, static_cast<float>(d1 - f1 * K) / K);
+            }
+            clip->push_back(st);
         }
         PutPremul(out, W + 0, s, c, K, pm, pad);
     }

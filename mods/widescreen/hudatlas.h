@@ -51,17 +51,29 @@ struct TtfStyle {
     bool fringeBox = false;   // the glyph is fitted to the game's ink box including the soft fringe just outside its solid part (Slyph; Ringbearer and Village keep the plain box)
     bool lightDots = false;  // glyphs whose ink box is at most 3x3 atlas pixels (full stop, middle dot, apostrophe) get less of the extra weight, so they do not turn into blobs
     bool shadow = true;      // a light atlas without a dark outline gets a soft dark shadow under the glyph (Village); off for a face that has none
+    bool edgeCoverage = false; // the glyph is fitted to the game's ink box minus the part of its outermost columns the game's anti-aliasing leaves dim (Ringbearer: a dim last column drawn
+                               // as a solid one makes the T's crossbar touch the next letter)
+    bool capOutline = false; // the dark outline of a cell is never stronger, in any pixel column, than the game's own cell is there (Ringbearer): neighbouring cells overlap by
+                             // the text's kerning (3 pixels at 16 px), and the next cell's outline is drawn over the right end of this one's ink (the T's crossbar before an I)
 };
 // True when the atlas's lowercase letters are small capitals: the ascender letters (b d h k l) are as tall as the x-height letters (x z v w) in the
 // game's own cells (the 16 px Slyph atlases: 9 and 9 pixels; the 12 px ones, real lowercase: 8 and 5). Decided from the atlas, not from its name.
 bool SmallCapsAtlas(const Source& s);
+// What BuildTtf measured for one drawn cell (offline check, tools/hudatlas_clipcheck): the share of the glyph's own coverage (before the shadow / outline) and of
+// all drawn alpha that falls outside the cell rectangle, where the game's quad (one cell of the atlas) cannot show it.
+struct ClipStat {
+    int c = 0;               // Windows-1252 byte
+    float lostGlyph = 0;     // coverage mass outside the cell / total coverage mass
+    float lostAll = 0;       // the same for the final alpha (glyph + shadow or outline)
+    float overL = 0, overR = 0;   // atlas pixels the drawn alpha (>= 0.1) reaches past the left / right edge of the game's own glyph footprint (its alpha > 0 columns)
+};
 // True when the atlas's glyphs are dark ink with no lit strokes at all (the Slyph -black atlases: pure alpha, colour 0): the ink is then found by
 // its alpha, the glyph keeps the atlas's own dark colour and no outline or shadow is made.
 bool DarkInkAtlas(const Source& s);
 // gain, blur: 0 = the tunables. base: an atlas of the same size (such as BuildB1's) to start from: a cell with ink in the game's atlas but no glyph
 // in the face keeps the base's pixels, and its byte is appended to `fallback` (without a base such a cell stays empty).
 bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, float gain = 0, float blur = 0, const std::vector<uint32_t>* base = nullptr,
-              std::vector<int>* fallback = nullptr, const TtfStyle* style = nullptr);
+              std::vector<int>* fallback = nullptr, const TtfStyle* style = nullptr, std::vector<ClipStat>* clip = nullptr);
 // Draw the glyph of Unicode character `unicode` for the Windows-1252 byte `c` (-1: the face has no glyph for c; the fallback stays). Per-face
 // corrections for a font whose character map differs from the original's.
 void TtfSubstitute(TtfFace& f, int c, int unicode);

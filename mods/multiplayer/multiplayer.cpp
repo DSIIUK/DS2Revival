@@ -117,6 +117,7 @@ constexpr char kDirectConnectTimeoutPattern[] =
     "00 00 ?? ?? ?? ?? ?? ?? 8B F0 E8 ?? ?? ?? ?? DC A6 50 01 00 00 D9 C0 DC 1D ?? ?? ?? ?? DF E0 DD D8 F6 C4 41 75 6D 68";
 constexpr DWORD kDirectConnectTimeoutOffset = 23;
 double g_directConnectTimeout = 60.0;
+bool g_timeoutPatched = false;   // the game compares against g_directConnectTimeout (ApplyLive may change it)
 
 void PatchDirectConnectTimeout(const ds2::Ini& ini) {
     g_directConnectTimeout = ini.Int("Multiplayer", "DirectConnectTimeout", 60);
@@ -136,8 +137,10 @@ void PatchDirectConnectTimeout(const ds2::Ini& ini) {
     BYTE patch[6] = {0xDC, 0x1D};
     DWORD addr = reinterpret_cast<DWORD>(&g_directConnectTimeout);
     std::memcpy(patch + 2, &addr, 4);
-    if (ds2::PatchBytes(site, orig, patch, sizeof(patch), "staging: direct-connection timeout"))
+    if (ds2::PatchBytes(site, orig, patch, sizeof(patch), "staging: direct-connection timeout")) {
+        g_timeoutPatched = true;
         ds2::log().Detail("     direct-connection timeout = %.0f s", g_directConnectTimeout);
+    }
 }
 
 // --- Eight players --------------------------------------------------------------------------
@@ -200,7 +203,7 @@ constexpr int kWsMainMenu = 5, kWsMpProviderSelect = 33, kWsMpInternetGame = 34,
 // lobby (found by its export name), then close the party selection (sub_4d58eb: if the lobby object's +0x8c flag (+0xbc in Broken World)
 // is set, close the panel and clear it; found by signature, Broken World 0x4e25a7) on the object the export's
 // stub loads ("mov ecx,[0xbcb3d0]; jmp ...").
-bool g_closeLobby = false, g_lobbyServer = false;
+bool g_closeLobby = false, g_lobbyServer = false, g_lobbyHooked = false;
 using HideLobby_t = void(__fastcall*)(void*, DWORD);
 HideLobby_t g_hideLobby, g_closePartySelect;
 void** g_lobbyObject;
@@ -289,7 +292,7 @@ void InstallLobbyServer(const ds2::Ini& ini, ds2::Exe exe) {
     }
     if (!g_lobbyServer && !g_closeLobby && !g_checkDirectPlay) return;
     g_lobby = exe == ds2::Exe::BrokenWorld ? kLobbyBrokenWorld : kLobbySteam;
-    ds2::PatchPointer(g_lobby.vtblSlot, g_lobby.handler, reinterpret_cast<void*>(HookWorldStateChanged),
+    g_lobbyHooked = ds2::PatchPointer(g_lobby.vtblSlot, g_lobby.handler, reinterpret_cast<void*>(HookWorldStateChanged),
                       "world state handler: lobby server and lobby exit");
 }
 
@@ -493,6 +496,39 @@ void ApplyPortable(const ds2::Ini& ini, ds2::Exe exe) {
 namespace mp {
 const char* ServerName() { return g_server; }
 }  // namespace mp
+
+// A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi; docs/handoff/live-settings-audit.md).
+// 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the hook it drives was not installed at start-up).
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value) return 0;
+    const bool on = std::atoi(value) != 0;
+    if (!_stricmp(section, "Multiplayer")) {
+        if (!_stricmp(key, "DirectConnectTimeout")) {   // the game's comparison reads our double at each connection attempt
+            if (!g_timeoutPatched) return -1;
+            g_directConnectTimeout = std::atoi(value);
+            ds2::log().Write("multiplayer: DirectConnectTimeout changed live to %.0f s", g_directConnectTimeout);
+            return 1;
+        }
+        if (!_stricmp(key, "LobbyServer") || !_stricmp(key, "CloseLobbyOnExit") || !_stricmp(key, "CheckDirectPlay")) {   // read at each world state change
+            if (!g_lobbyHooked) return -1;
+            if (!_stricmp(key, "CloseLobbyOnExit") && on && (!g_hideLobby || !g_closePartySelect || !g_lobbyObject)) return -1;   // looked up only when it was on at start-up
+            if (!_stricmp(key, "LobbyServer")) g_lobbyServer = on;
+            else if (!_stricmp(key, "CloseLobbyOnExit")) g_closeLobby = on;
+            else g_checkDirectPlay = on;
+            ds2::log().Write("multiplayer: %s changed live to %d", key, on ? 1 : 0);
+            return 1;
+        }
+    } else if (!_stricmp(section, "Network") && !_stricmp(key, "NewsScreen")) {
+        return mp::ApplyLiveNewsScreen(on);
+    } else if (!_stricmp(section, "Network") && !_stricmp(key, "SingleLanAddress")) {   // read in the gethostbyname hook at each lookup
+        if (!g_gethostbyname) return -1;
+        g_singleLanAddress = on;
+        ds2::log().Write("multiplayer: SingleLanAddress changed live to %d", on ? 1 : 0);
+        return 1;
+    }
+    return 0;
+}
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
