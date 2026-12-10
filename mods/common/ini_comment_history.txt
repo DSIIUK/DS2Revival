@@ -2179,3 +2179,119 @@
 ; 1 = the game corrects those three numbers in memory when it loads the data (30, 61 and 87 like the other undead heroes; no game file is changed);
 ; 0 = the data as Broken World shipped it.
 ; The Steam game's own data is not affected.
+
+; A mod's datapatch.txt (words to change in the game's own files, e.g. the included Mods\BestiaryFix) is applied at every start.
+; The changed copies are made from your own game files and kept in Mods\.cache\datapatch.
+; 0 = ignore every datapatch.txt.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value.
+; Change a value and restart the game; a line you remove means the default.
+; One [section] per feature group.
+; Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader] [Bestiary]                DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi).
+;    A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's DungeonSiege2.exe: one file for both games, no second copy needed.
+;    (A Broken World folder on its own, with no Dungeon Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder.
+;    The first start of a newer version moves it here (your values stay).
+;    The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist.
+;    If both exist this file wins and the plugin says in its log which one it used.
+;    When the plugins create this file (the first start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory comments above the settings up to its text (a comment you wrote or changed yourself is kept).
+;    It changes no value - with one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file).
+;    A value you set yourself is never changed.
+;    Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless.
+;    HudScale accepts decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate, 0 = no limit).
+;    It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing).
+;    Sharpen is gentle by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game.
+;    Its own old plugin copies in "Broken World\scripts" are retired (renamed to .asi.old; Broken World loads the main folder's plugins).
+;    Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot connect directly.
+;    Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the full list is THIRD-PARTY-NOTICES.txt.
+;    Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number, in 18 categories (Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings per page (Page < >), switches and choice buttons change when you press them, numbers have a slider.
+; The explanation of the setting you point at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part.
+; A setting that does nothing with your other choices is greyed out and says why.
+; A change is written to this file when you press OK; Cancel drops it.
+; The camera's fog distance and Keep view apply at once, all others at the next start of the game.
+; Three buttons under the settings: "Open log" (the log file in your text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its default; it asks first and is written at once).
+; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
+; 0 = no tab (the Options menu stays the game's own).
+; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; ======================================================================================================================
+; The Bestiary fix - corrections to the game's monster book (the included mod Mods\BestiaryFix, applied by DS2ModLoader.asi)
+; ======================================================================================================================
+
+; The Bestiary fix: corrections to the Bestiary (the game's monster book), made from your own game files at every start of the game.
+; A change here applies at the next start of the game, when the corrected copies are made again.
+; In Options > Revival the Bestiary category shows the corrections only while this is 1.
+; 1 = the corrections that follow are applied, each one if it is on.
+; 0 = none of them is applied (the same as deleting the folder Mods\BestiaryFix).
+
+; The Colossal Sangor (Bestiary entry 204) could never appear: the boss spots of the Vai'kesh Forest listed the wrong bosses, one place off.
+; 1 = the forest's boss spots can give the Colossal Sangor.
+; 0 = the game's own list.
+
+; The Vai'kesh Warlock Leader (entry 217) could never be counted as killed: the game sets it dead without counting the kill.
+; 1 = killing the Prophet who rides it (the one who gets up afterwards) counts for the Warlock Leader as well.
+; 0 = the game's own count.
+
+; The wounded Talon (entry 289) was recorded under a name that has no Bestiary entry, so the second Talon entry could never fill.
+; 1 = his kill counts for that entry.
+; 0 = the game's own count.
+; For now this works in the Steam game only, not yet in Broken World.
+
+; The Frail Shard Wraith (entry 94) is in the Bestiary but nothing in the game ever spawned it.
+; 1 = one of the two soul generators on the jungle shore spawns a single Frail Shard Wraith.
+; 0 = the game's own generators.
+
+; The Morden-Viir Crossbowman Captain (entry 276) is in the Bestiary but no boss spot ever gave him.
+; 1 = he stands with the archers of the Snowbrook Haven dungeon.
+; 0 = he stays out of the game.
+
+; Seven Bestiary entries (the Hak'u Drummer, the Thrusk giant boss, four Sharded Castle soldiers and Rustguard) ask for 5 kills, although fewer than 5 of them exist.
+; 1 = one kill is enough for those entries.
+; 0 = the game's own number.
+
+; The Festering Sand Reaper and the Sand Reapers of the desert road ambush did not count for the Sand Reaper entry (99).
+; 1 = their kills count for it.
+; 0 = the game's own count.
+
+; A boss spot that would give a boss you already have a kill of gives one of its other bosses instead.
+; It gives the next boss on that region's list that you have not killed (nothing is random), and it still does so after you save and load the game.
+; Each spot still gives one boss, at full strength.
+; Once all the bosses of the region are killed, the game's own pick comes back.
+; 1 = boss spots offer the bosses you have not killed yet.
+; 0 = the game's own pick.

@@ -64,9 +64,9 @@ def main():
     # Ensure full history and tags are available in the CI checkout
     is_shallow = subprocess.run(['git', 'rev-parse', '--is-shallow-repository'], capture_output=True, text=True).stdout.strip()
     if is_shallow == 'true':
-        subprocess.run(['git', 'fetch', '--unshallow', '--tags'], check=True)
+        subprocess.run(['git', 'fetch', '--unshallow', '--tags', '--force'], check=True)
     else:
-        subprocess.run(['git', 'fetch', '--tags'], check=True)
+        subprocess.run(['git', 'fetch', '--tags', '--force'], check=True)
 
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, 'mirror-sha256.git')

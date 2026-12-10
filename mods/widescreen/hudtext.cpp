@@ -427,8 +427,9 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
         } else if (face == Face::Slyph) {
             t = TtfFor(3);
         }
-        if (t && (face == Face::Village || face == Face::Slyph)) {
+        if (t) {
             // the b1 atlas first; the face's glyphs replace its cells, a cell the file has no glyph for stays as b1 made it
+            // (Ringbearer too: its TrueType has no punctuation at all, so - : / ' [ ] ( ) , . % + = ? ! would otherwise vanish)
             std::vector<uint32_t> base;
             std::vector<int> fb;
             hudatlas::TtfStyle style;
@@ -439,10 +440,16 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
                 style.shadow = false;                              // the Slyph atlases have no shadow of their own
                 how = style.smallCaps ? "sylfaen TrueType (small capitals) + b1 fallback" : "sylfaen TrueType + b1 fallback";
                 if (hudatlas::DarkInkAtlas(sb.s)) fbInfo = " [dark ink]";
-            } else {
+            } else if (face == Face::Village) {
                 how = "village TrueType + b1 fallback";
+            } else if (useOfl) {
+                how = "ofl TrueType + b1 fallback";
+            } else {
+                how = mode == kOfl ? "ttf (HudTextFontFile2 not usable) + b1 fallback" : "ttf + b1 fallback";
             }
-            const float gain = face == Face::Slyph ? g_slyphGain : g_villageGain, blur = face == Face::Slyph ? g_slyphBlur : g_villageBlur;
+            // Ringbearer without ofl: 0, 0 = the BuildTtf tunables, as before the fallback
+            const float gain = face == Face::Slyph ? g_slyphGain : face == Face::Village ? g_villageGain : useOfl ? g_oflGain : 0.0f;
+            const float blur = face == Face::Slyph ? g_slyphBlur : face == Face::Village ? g_villageBlur : useOfl ? g_oflBlur : 0.0f;
             ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, base) && hudatlas::BuildTtf(sb.s, K, *t, dst, gain, blur, &base, &fb, &style);
             char buf[48];
             std::snprintf(buf, sizeof(buf), ", %u cells kept as b1", static_cast<unsigned>(fb.size()));
@@ -455,8 +462,7 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
                 }
                 fbInfo += ")";
             }
-        } else if (t) ok = useOfl ? hudatlas::BuildTtf(sb.s, K, *t, dst, g_oflGain, g_oflBlur) : hudatlas::BuildTtf(sb.s, K, *t, dst);
-        else ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst), how = "b1 (no TrueType for this face)";
+        } else ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst), how = "b1 (no TrueType for this face)";
         break;
     }
     case kB2:

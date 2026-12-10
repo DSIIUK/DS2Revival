@@ -217,6 +217,12 @@ void *g_act[3], *g_actText[3];   // Open log / Open game folder / Restore defaul
 bool g_confirm, g_exclusive, g_settingSlider;
 void* g_tab;
 int g_cat, g_page, g_helpRow = -1;
+int g_pageCount = 1;   // pages of the current category (RefreshPage); the page strip is hidden at 1
+constexpr int kHelpCat = -2;   // g_helpRow while the mouse is over the category selector (it is no setting, so it has its own line)
+const char* const kCatHelp = "Category: choose which group of settings this page shows.";
+constexpr int kHelpPage = -3;   // the same for the page strip (Settings n-m / total, Page n / m and its arrows)
+const char* const kPageHelp = "Pages: this category has more settings than fit on one page; use the arrows to see the rest.";
+constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage; }
 unsigned g_labelColor = 0xFFFFFFFF, g_btnColor = 0xFFFFFFFF;
 bool g_built, g_pageUp, g_loaded;
 // The tooltip (shown after the mouse rests on one row for kTipDelayMs): a backdrop and kTipLines text lines, clones of stock widgets.
@@ -335,10 +341,13 @@ const char* GreyReason(int row) {   // why a row has no effect with the page's c
         if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
     return nullptr;
 }
-std::vector<int> CatRows(int cat) {
+// The rows of a category. A row with a shown_when condition in the overlay (Bestiary: only while its Enabled switch is on) is on the page only
+// while the condition holds on the values the page holds now, so the list - and with it the paging and the "Settings n-m / total" count -
+// follows the player's choice at once. all = every row of the category (Restore defaults writes the hidden ones too).
+std::vector<int> CatRows(int cat, bool all = false) {
     std::vector<int> v;
     for (int i = 0; i < gen::kRowCount; ++i)
-        if (gen::kRows[i].cat == cat) v.push_back(i);
+        if (gen::kRows[i].cat == cat && (all || gen::kRows[i].show == gen::kNoCond || Eval(gen::kRows[i].show))) v.push_back(i);
     return v;
 }
 
@@ -637,9 +646,12 @@ void UpdateHelp() {
     int hr = -1;
     for (const Slot& s : g_slots)
         if (s.row >= 0 && (s.row == g_helpRow)) hr = s.row;
-    if (hr < 0) hr = g_slots[0].row;
+    if (IsStripHelp(g_helpRow)) hr = g_helpRow;
+    else if (hr < 0) hr = g_slots[0].row;
     std::string text, cls;
-    if (hr >= 0) {
+    if (IsStripHelp(hr)) {
+        text = T(hr == kHelpCat ? kCatHelp : kPageHelp);
+    } else if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
         if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
         text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
@@ -805,6 +817,7 @@ void RefreshPage() {
     SetText(g_pageLabel, buf);
     std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
     SetText(g_pageBtnText, buf);
+    g_pageCount = pages;
     for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext}) SetVis(w, pages > 1);
     UpdateHelp();
 }
@@ -1140,7 +1153,7 @@ HANDLE Open(const std::string& what, bool folder) {   // returns the started pro
 }
 void DoRestore() {
     std::vector<std::pair<std::pair<std::string, std::string>, std::string>> ch;
-    std::vector<int> idx = CatRows(g_cat);
+    std::vector<int> idx = CatRows(g_cat, true);
     for (int i : idx) {
         Row& r = g_rows[i];
         r.changed = false; r.pending.clear();
@@ -1233,7 +1246,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     if (window == g_catPrev || window == g_catNext || window == g_catBtn) {
         g_cat = (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
         g_page = 0;
-        g_helpRow = -1;
+        g_helpRow = kHelpCat;   // the mouse is on the selector: its line stays
         ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]);
         RefreshPage();
         return true;
@@ -1241,7 +1254,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     if (window == g_pagePrev || window == g_pageNext || window == g_pageBtn) {
         const int pages = PageCount();
         g_page = (g_page + (window == g_pagePrev ? pages - 1 : 1)) % pages;
-        g_helpRow = -1;
+        g_helpRow = kHelpPage;   // the mouse (or the pad) is on the strip: its line stays
         ds2::log().Write("revivalui: page %d of %d", g_page + 1, pages);
         RefreshPage();
         return true;
@@ -1542,12 +1555,25 @@ int HoveredRow() {
     }
     return -1;
 }
+int HoveredStrip() {   // the category selector or the page strip (label, arrows, button): its help line, else -1
+    for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catBtnText, g_catNext})
+        if (Over(w)) return kHelpCat;
+    if (g_pageCount > 1)   // hidden on a one-page category: a stale rollover there must not show its line
+        for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageBtnText, g_pageNext})
+            if (Over(w)) return kHelpPage;
+    return -1;
+}
 
 void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend mouse position (the edge tests)
-    if (!g_tipBg || !g_tipFill || !g_tip[0] || row < 0) return;
-    const Row& r = g_rows[row];
-    const gen::Row& g = *r.g;
+    if (!g_tipBg || !g_tipFill || !g_tip[0] || (row < 0 && !IsStripHelp(row))) return;
+    const bool cat = IsStripHelp(row);
+    const Row* rp = cat ? nullptr : &g_rows[row];
     std::vector<std::string> L;
+    if (cat) {
+        for (const std::string& l : Wrap(T(row == kHelpCat ? kCatHelp : kPageHelp), 5, false, kTipChars)) L.push_back(l);
+    } else {
+    const Row& r = *rp;
+    const gen::Row& g = *r.g;
     L.push_back(T(g.label));
     L.push_back(std::string("[") + g.section + "] " + g.key);
     L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
@@ -1556,6 +1582,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     if (const char* why = GreyReason(row))
         for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
     for (const std::string& l : Wrap(g.help, 5, false, kTipChars)) L.push_back(l);
+    }
     if (L.size() > static_cast<size_t>(kTipLines)) L.resize(kTipLines);
     size_t longest = 0;
     for (const std::string& l : L) longest = std::max(longest, l.size());
@@ -1593,7 +1620,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     }
     { GStr n(kTipIface); g_showOnTop(shell, n.p()); }
     g_tipUp = true;
-    ds2::log().Write("revivalui: tooltip for %s at (%d,%d) size %dx%d, mouse (%d,%d) screen %dx%d", r.ref.c_str(), x, y, W, H, m_x, m_y, SW, SH);
+    ds2::log().Write("revivalui: tooltip for %s at (%d,%d) size %dx%d, mouse (%d,%d) screen %dx%d", cat ? (row == kHelpCat ? "the category selector" : "the page strip") : rp->ref.c_str(), x, y, W, H, m_x, m_y, SW, SH);
 }
 
 // ---- per frame -----------------------------------------------------------------------------------------------------------------
@@ -1705,6 +1732,8 @@ void Tick() {
             last = f;
             for (const Slot& s : g_slots)
                 if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
+            const int strip = !f ? -1 : (f == g_catPrev || f == g_catBtn || f == g_catNext) ? kHelpCat : (f == g_pagePrev || f == g_pageBtn || f == g_pageNext) ? kHelpPage : -1;
+            if (strip != -1 && g_helpRow != strip) { g_helpRow = strip; UpdateHelp(); }
         }
     }
     if (g_fpsEdit && g_pageUp && g_built) {
@@ -1737,20 +1766,21 @@ void Tick() {
         static DWORD since;
         static bool tipDone;   // the tooltip was shown or dismissed for this stay on the row: it does not come back until the mouse has left
         static bool wasDown;
-        const int hr = HoveredRow();
+        int hr = HoveredRow();
+        if (hr < 0) hr = HoveredStrip();
         if (hr != lastHover) {
             lastHover = hr;
             since = GetTickCount();
             tipDone = false;
             HideTip();
-            if (hr >= 0 && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", g_rows[hr].ref.c_str()); }
+            if ((hr >= 0 || IsStripHelp(hr)) && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", hr == kHelpCat ? "the category selector" : hr == kHelpPage ? "the page strip" : g_rows[hr].ref.c_str()); }
         }
         static auto down = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
         const bool d = down && down(shell);
         if ((d && !wasDown) || g_tipClick) { HideTip(); tipDone = true; }
         g_tipClick = false;
         wasDown = d;
-        if (hr >= 0 && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
+        if ((hr >= 0 || IsStripHelp(hr)) && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
     } else {
         HideTip();
     }

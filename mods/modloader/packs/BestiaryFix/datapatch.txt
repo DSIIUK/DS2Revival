@@ -1,0 +1,70 @@
+# Bestiary fix for Dungeon Siege II and Broken World's Dungeon Siege II campaign.
+# This file holds no game data: it says which words of the game's OWN files to change. DS2ModLoader reads each named file
+# from the player's installed archives at start-up, changes it in memory and writes the result into
+# Mods\.cache\datapatch (mounted above the game's files). Delete this folder to turn the fix off.
+# Lines:  alias|VICTIM|ENTRY            a kill of template VICTIM also counts for the Bestiary entry whose template is ENTRY
+#         file|PATH                     the following edits are for this game file (path inside the archives)
+#         block|ANCHOR|OLD|NEW          in the { } block that holds ANCHOR (once in the file), OLD (once in the block) -> NEW
+#         replace|COUNT|OLD|NEW         OLD occurs exactly COUNT times in the file -> NEW
+# \t and \n in a field are a tab and a line break. If any edit of a file does not match exactly, the whole file is left alone.
+
+
+# ======================= CLEAR MISTAKES IN THE GAME (on by default) =========================================================
+section|mistake-talon-wounded|1
+# The wounded Talon (the placed one and the death scene) is recorded under a template that has no Bestiary entry, so the
+# second Talon entry (#289) can never fill. Count it for #289.
+alias|talon_wounded|talon_wounded_bestiary_stats
+alias|talon_wounded_stats|talon_wounded_bestiary_stats
+
+section|mistake-warlock-leader|1
+# The Vai'kesh Warlock Leader (#217) is put into the dead state by its rider manager, never through the kill handler, so no kill is
+# ever counted for it. The player kills the rider (the Prophet who gets up afterwards): that kill counts for the beast as well.
+also|vaikesh_leader|vaikesh_warlock_leader_boss_stats
+
+section|mistake-sangor-off-by-one|1
+# The Vai'kesh Forest boss spots list the combinations 28, 29, 30 (an ordinary pair of Vai'kesh, Bracken Boss, Fettershin Boss) but
+# the Sangor boss is combination 31: the list is shifted by one. The game reads the binary tuning_data.tnp (proved), so this edit
+# is on bytes: per spot "group 0, weight 1.0, 3 combinations 28 29 30" becomes "29 30 31".
+file|world/maps/ds2_world/regions/a2_04_04_cultforest/tuning/tuning_data.tnp
+hex|15|0000803f031c1d1e|0000803f031d1e1f
+
+section|mistake-wraith-generator|1
+# Frail Shard Wraith (#94) is in the Bestiary but nothing spawns it: its own template carries the note "used in a1_04_07_jngshore" and
+# the shore has no spawner for it. The second of the two soul generators there (7 souls) spawns one Frail Shard Wraith instead.
+file|world/maps/ds2_world/regions/a1_04_07_jngshore/objects/generator.gas
+replace|1|child_template_name = "shard_soul_03";\n\t  x initial_command = 0x003002E7;\n\t  i max_alive_children = 7;\n\t  i num_children_incubating = 7;|child_template_name = "shard_soul_03_boss";\n\t  x initial_command = 0x003002E7;\n\t  i max_alive_children = 1;\n\t  i num_children_incubating = 1;
+
+section|mistake-captain-placed|1
+# Morden-Viir Crossbowman Captain (#276) is in the Bestiary but never spawns: his boss combinations exist, but no spot lists them (weight 0
+# in every Snowbrook Haven region). He is placed with
+# the archers of the Snowbrook Haven dungeon (a2_08_01_castledun), beside the archer and soldier at node 0x2e8e19a2: a new object
+# (scid 0x112007F0) and its line in the node's content index.
+file|world/maps/ds2_world/regions/a2_08_01_castledun/objects/actor.gas
+replace|1|[t:npc_ghost,n:0x11200587]|[t:morden_viir_archer_flag_boss,n:0x112007F0]\n{\n\t[placement]\n\t{\n\t  p position = 0.5,-1.45,0.2,0x2e8e19a2;\n\t}\n}\n[t:npc_ghost,n:0x11200587]
+file|world/maps/ds2_world/regions/a2_08_01_castledun/index/streamer_node_content_index.gas
+replace|1|  x 0x2e8e19a2 = 0x11200341;|  x 0x2e8e19a2 = 0x11200341;\n  x 0x2e8e19a2 = 0x112007F0;
+
+# ======================= APPROVED BY THE OWNER (on) and DESIGN CHOICES still to be asked (off) =======================
+section|approved-one-kill-short-entries|1
+# One kill is enough for the seven entries that ask for 5 monsters when fewer than 5 exist.
+# (To leave Rustguard #287 at 5, delete its line.)
+file|world/maps/ds2_world/info/monsterbook_info.gas
+block|template\t\t= haku_drummer_02_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= thrusk_giant_boss_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= sharded_castle_soldier_male_ranged_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= sharded_castle_soldier_female_ranged_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= sharded_castle_soldier_male_magic_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= sharded_castle_soldier_female_magic_stats;|kill_requirement = 5;|kill_requirement = 1;
+block|template\t\t= rustguard_stats;|kill_requirement = 5;|kill_requirement = 1;
+
+section|approved-sand-reaper-variants|1
+# The Festering Sand Reaper (mound variant) and the Sand Reapers of the desert road ambush count for Sand Reaper (#99).
+alias|clatterast_pig_carcass|clatterast_stats
+alias|clatterast_pig_carcass_stats|clatterast_stats
+alias|clatterast_noloot|clatterast_stats
+alias|clatterast_noloot_stats|clatterast_stats
+
+section|choice-boss-pool-swap|0
+# A boss spot about to spawn a boss the party already has a kill of spawns the next boss of the same region's list with no kill
+# instead (after it, wrapping round). Nothing random; when every boss of the list is done the game's own pick stays.
+bosspools|1
