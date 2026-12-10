@@ -1500,6 +1500,7 @@ int ApplyLiveRescue(const char* value);                        // vault.cpp
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
 void InstallSaveStringGrowth(const ds2::Ini& ini);                       // savestrings.cpp
 void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
+void InstallAzuniteArcherHero(const ds2::Ini& ini);                       // azunitearcher.cpp
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -1538,6 +1539,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallVaultPages(ini, plugin.exe);
     InstallSaveStringGrowth(ini);
     InstallRebellionMorden(ini);   // after LevelUpRevive: both wrap Victory::Update
+    InstallAzuniteArcherHero(ini);
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;

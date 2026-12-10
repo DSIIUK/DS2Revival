@@ -10,8 +10,50 @@ import sys
 import tempfile
 
 
+# Only the public export (tools/export_public.py: its own history, these top-level entries) may ever reach GitHub. The same workflow
+# file also runs in the private repository, whose history holds the decompilation, the server and the agent skills: refuse there.
+PUBLIC_TOP = {'.forgejo', '.gitignore', '.gitattributes', 'README.md', 'mods', 'tools'}
+
+
+def private_paths():
+    """top-level paths in ANY commit of the history fast-export would send that are not part of the public export"""
+    p = subprocess.run(['git', 'log', '--all', '--format=', '--name-only'], capture_output=True, text=True, check=True)
+    return sorted({line.split('/', 1)[0] for line in p.stdout.splitlines() if line.strip()} - PUBLIC_TOP)
+
+
+# The public identity (tools/export_public.py ALIAS): every author, committer and tagger in the mirrored history must use it.
+PUBLIC_EMAILS = {'contact@dsii.uk'}
+PUBLIC_NAMES = {'DS2Revival'}   # exact names only: an allow-list, so this public file names no private identity
+
+
+def private_identities():
+    """names/e-mails in the history that are not the public identity (commit authors and committers, annotated tag taggers)"""
+    out = set()
+    log = subprocess.run(['git', 'log', '--all', '--format=%an%x00%ae%x00%cn%x00%ce'], capture_output=True, text=True, check=True).stdout
+    tags = subprocess.run(['git', 'for-each-ref', 'refs/tags', '--format=%(taggername)%00%(taggeremail)'], capture_output=True, text=True, check=True).stdout
+    for line in log.splitlines() + tags.splitlines():
+        f = line.split('\0')
+        for name, email in zip(f[0::2], f[1::2]):
+            email = email.strip('<>').lower()
+            if not name and not email:   # a lightweight tag has no tagger
+                continue
+            if email not in PUBLIC_EMAILS or name not in PUBLIC_NAMES:
+                out.add(email or name)
+    return sorted(out)
+
+
 def main():
     repo = sys.argv[1] if len(sys.argv) > 1 else 'DSIIUK/DS2Revival'
+    bad = private_paths()
+    if bad:
+        print('refusing to mirror: this history has paths outside the public export (%s); only the public repository '
+              '(tools/export_public.py) is mirrored' % ', '.join(bad[:12]))
+        return
+    who = private_identities()
+    if who:
+        print('refusing to mirror: %d author/committer/tagger identit%s in this history %s not the public one (%s)'
+              % (len(who), 'y' if len(who) == 1 else 'ies', 'is' if len(who) == 1 else 'are', ', '.join(sorted(PUBLIC_EMAILS))))
+        return
     token = os.environ.get('MIRROR_GITHUB_TOKEN', '').strip()
     if not token:
         print('MIRROR_GITHUB_TOKEN is not set; skipping GitHub mirror')

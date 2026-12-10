@@ -47,7 +47,8 @@ jobs:
             dist/DS2Revival.zip.sha256
 
       - name: Mirror code and tags to GitHub
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        # only the public repository (dsii/DS2Revival, the export) is mirrored; never this workflow's copy in the private repository
+        if: github.repository == 'dsii/DS2Revival' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         # a failed mirror must never hold back the Forgejo release below
         continue-on-error: true
         env:
