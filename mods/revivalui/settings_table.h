@@ -35,6 +35,7 @@ constexpr Row kRows[] = {
     {"Display", "WideMenus", "Wide menus", "The menus on a wide screen (Mode=borderless only). 1 = the 3D scene behind the menus is drawn wider, as the screen is (up to WideMenusMaxAspect), and the 4:3 interface stays in the middle of it, instead of a 4:3 picture with side bars (MenuBars). The sky's top corners, which the scene does not reach, are filled with the sky's own dark red. 0 = the 4:3 menus with MenuBars. Not used with the RTX Remix profile.", "", 0, 1, 0, 0, 0, "1", "", 0.0, 0.0, 0.0, 0, kNoCond},
     {"Display", "WideMenusMaxAspect", "Widest menu picture", "The widest the menu picture gets, as width / height: 1.78 = 16:9, about where the menu scene ends. A wider screen gets the picture at this shape in the middle and MenuBars beside it. 0 = no limit (the scene shows black beyond its edge).", "width / height", 2, 1, 0, 0, 0, "1.78", "", 0.0, 4.0, 0.11, 2, kNoCond},
     {"Display", "WideMenusBackdrop", "Broken World menu backdrop", "Broken World only (with WideMenus=1): its menu picture is one flat image, so it is continued beside itself from your own copy of it. bars (default) = the menus stay 4:3 with MenuBars (the whole menu blurred at the sides, as in 1.3); blur = a darkened blurred copy of the picture alone behind the sharp picture; mirror = the picture mirrored outwards; edge = the outer part stretched outwards.", "", 1, 1, 0, 0, 0, "bars", "Side bars\037bars\036Blurred copy\037blur\036Mirrored picture\037mirror\036Stretched edge\037edge\036", 0.0, 0.0, 0.0, 0, kNoCond},
+    {"Display", "NativeMenus", "Native menu resolution", "Draw the menu scene and controls at the monitor resolution with WideMenus=1 in borderless mode. 1 = use the entire monitor width and reconstruct the original ornaments at native size. In Broken World choose mirror, edge or blur for WideMenusBackdrop to continue the hall. 0 = use the original menu height and WideMenusMaxAspect.", "", 0, 1, 0, 0, 0, "0", "", 0.0, 0.0, 0.0, 0, kNoCond},
     {"RevivalUI", "MainMenu", "Revival button", "A \"Revival\" button in the main menu (between Options and About) that opens a menu for player tools. This is a preview: so far it only shows the DS2 Revival version and where the log is; the tools themselves (save browser, save fixer, map viewer) come later. 1 = the button is there (from the next start of the game); 0 = the main menu stays the game's own.", "", 0, 1, 0, 0, 0, "0", "", 0.0, 0.0, 0.0, 0, kNoCond},
     {"Fixes", "RadarDots", "Minimap dots on all drivers", "The radar's coloured dots (green, blue and red: party members, friends and enemies) are drawn without a texture, but the game still takes their transparency from one. On some graphics drivers (current AMD, DXVK / Proton) a missing texture reads as fully transparent, so the dots are invisible - in the stock game too. 1 = the dots are drawn with a one-pixel opaque texture, which is what Direct3D 9 specifies for a missing texture (nothing else in the picture changes); 0 = the game's own drawing. Reported by Artyom.", "", 0, 2, 0, 0, 0, "1", "", 0.0, 0.0, 0.0, 0, kNoCond},
     {"Display", "HudScale", "Interface size", "Size of the in-game interface (Mode=borderless and Mode=fullscreen). auto = screen height / 720 (1080p 1.5, 1440p 2, 2160p 3; snapped to a whole number within 0.05, off below 1.2); 1 = off; or a number from 1 to 4 such as 1.25 or 2. Decimals are fine.", "", 1, 2, 1, 0, 1, "auto", "Automatic\037auto\036" "1\037" "1\036" "1.25\037" "1.25\036" "1.5\037" "1.5\036" "1.75\037" "1.75\036" "2\037" "2\036" "2.5\037" "2.5\036" "3\037" "3\036" "4\037" "4\036", 0.0, 0.0, 0.0, 0, kNoCond},
@@ -160,7 +161,7 @@ constexpr Row kRows[] = {
     {"Plugins", "DS2BrokenWorld", "Broken World support", "Switches the plugin that starts and fixes Broken World.", "", 1, 17, 0, 0, 0, "1", "On in both games\037" "1\036Off\037" "0\036DS2 only\037ds2\036Broken World only\037bw\036", 0.0, 0.0, 0.0, 0, kNoCond},
     {"Plugins", "DS2ModLoader", "Mod loader", "Switches the plugin that loads mods from the Mods folder.", "", 1, 17, 0, 0, 0, "1", "On in both games\037" "1\036Off\037" "0\036DS2 only\037ds2\036Broken World only\037bw\036", 0.0, 0.0, 0.0, 0, kNoCond},
 };
-constexpr int kRowCount = 138;
+constexpr int kRowCount = 139;
 
 struct Cond { unsigned char op; const char* ref; const char* vals; double num; unsigned short first, count; };
 constexpr unsigned short kKids[] = {1, 2, 5, 6, 4, 7, 9, 10, 12, 14, 16, 18, 20, 22, 24, 26, 29, 30, 28, 31};
@@ -201,25 +202,25 @@ constexpr Cond kConds[] = {
 };
 struct Grey { unsigned short row, cond; const char* text; };   // row is greyed while the condition holds; text says why
 constexpr Grey kGrey[] = {
-    {21, 8, "HudText only works with HudRender=native and a HudScale above 1. With these values the game keeps its own text."},
+    {22, 8, "HudText only works with HudRender=native and a HudScale above 1. With these values the game keeps its own text."},
     {8, 11, "FlipModel only works in Mode=borderless or Mode=window. In your Mode it does nothing."},
-    {16, 13, "HudScale and HudFilter only work with Mode=borderless or Mode=fullscreen. In your Mode they do nothing."},
     {17, 13, "HudScale and HudFilter only work with Mode=borderless or Mode=fullscreen. In your Mode they do nothing."},
+    {18, 13, "HudScale and HudFilter only work with Mode=borderless or Mode=fullscreen. In your Mode they do nothing."},
     {9, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
     {10, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
     {11, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
+    {14, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
     {12, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
     {13, 15, "MenuScale, MenuBars and the wide menu settings only work with Mode=borderless. In your Mode they do nothing."},
-    {19, 17, "RadarFilter only matters when RadarNative is on."},
-    {29, 19, "The ambient occlusion radius and strength only matter when SSAO is not off."},
+    {20, 17, "RadarFilter only matters when RadarNative is on."},
     {30, 19, "The ambient occlusion radius and strength only matter when SSAO is not off."},
-    {38, 21, "The four Remix settings only apply to the Remix profile. Renderer=d3d9 never uses it."},
+    {31, 19, "The ambient occlusion radius and strength only matter when SSAO is not off."},
     {39, 21, "The four Remix settings only apply to the Remix profile. Renderer=d3d9 never uses it."},
     {40, 21, "The four Remix settings only apply to the Remix profile. Renderer=d3d9 never uses it."},
-    {65, 23, "The delay only matters when DormantAnimations is on."},
+    {41, 21, "The four Remix settings only apply to the Remix profile. Renderer=d3d9 never uses it."},
+    {66, 23, "The delay only matters when DormantAnimations is on."},
     {5, 25, "SmoothResize only matters when you drag the edge of the game's window (Mode=window, or Mode=off in a window)."},
     {1, 27, "ExclusiveCursor changes nothing in Mode=borderless or Mode=window. It matters in the game's own fullscreen."},
-    {82, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
     {83, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
     {84, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
     {85, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
@@ -230,7 +231,8 @@ constexpr Grey kGrey[] = {
     {90, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
     {91, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
     {92, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
+    {93, 32, "The Bestiary fix is a mod: it needs Load mods and Apply data patches of mods (Mods category) on. With either off, it does nothing."},
 };
-constexpr int kGreyCount = 29;
+constexpr int kGreyCount = 30;
 
 }  // namespace revivalui_gen

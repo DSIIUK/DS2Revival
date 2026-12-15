@@ -489,7 +489,7 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
             } else {
                 how = mode == kOfl ? "ttf (HudTextFontFile2 not usable) + b1 fallback" : "ttf + b1 fallback";
             }
-            if (face == Face::Ringbearer) style.capOutline = style.edgeCoverage = true;   // the outline of a cell is never stronger than the game's own, so a neighbour's overlap does not eat a letter's end
+            if (face == Face::Ringbearer) style.capOutline = style.edgeCoverage = style.capitalsOnly = true;   // the outline of a cell is never stronger than the game's own, so a neighbour's overlap does not eat a letter's end
             // Ringbearer without ofl: 0, 0 = the BuildTtf tunables, as before the fallback
             const float gain = face == Face::Slyph ? g_slyphGain : face == Face::Village ? g_villageGain : useOfl ? g_oflGain : 0.0f;
             const float blur = face == Face::Slyph ? g_slyphBlur : face == Face::Village ? g_villageBlur : useOfl ? g_oflBlur : 0.0f;

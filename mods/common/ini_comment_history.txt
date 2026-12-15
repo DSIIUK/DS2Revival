@@ -2328,3 +2328,8 @@
 ; 1 = the dots are drawn with a one-pixel opaque texture, which is what Direct3D 9 specifies for a missing texture (nothing else in the picture changes);
 ; 0 = the game's own drawing.
 ; Reported by Artyom.
+
+; Draw the menu scene and controls at the monitor resolution with WideMenus=1 in borderless mode.
+; 1 = use the entire monitor width and reconstruct the original ornaments at native size.
+; In Broken World choose mirror, edge or blur for WideMenusBackdrop to continue the hall.
+; 0 = use the original menu height and WideMenusMaxAspect.

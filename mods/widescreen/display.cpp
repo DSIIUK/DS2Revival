@@ -754,9 +754,27 @@ bool OnAdjustParams(D3DPRESENT_PARAMETERS* mine, const D3DPRESENT_PARAMETERS* ga
 // WideMenus: the front end window is wider than its 4:3 layout (800x600 / 1024x768): the layout size and the window's size.
 // False in the world and when the option is off or the game is not in the front end.
 bool g_wideMenus = false;   // [Display] WideMenus (on after the checks in InstallDisplay)
+// Keep the authored shell grid separate from the physical D3D viewport.
+bool g_nativeMenus = false;
+int g_menuLayoutH = 0;
+
+// Continue bypasses 0x49a176. At matching monitor and world dimensions there
+// is no WM_SIZE either. Stop treating the HUD as a menu on the first world pass.
+bool g_nativeWorld = false;
+bool NativeMenuActive() {
+    return g_nativeMenus && g_inFrontEnd && g_menuLayoutH && !g_nativeWorld;
+}
 bool FrontEndWideSizes(int* uiW, int* uiH, int* winW, int* winH) {
     if (!g_wideMenus || !g_inFrontEnd) return false;
     int w = g_vw, h = g_vh;
+    if (g_nativeMenus && g_menuLayoutH && w == MonW() && h == MonH()) {
+        if (!NativeMenuActive()) return false;
+        *uiW = g_menuLayoutH * 4 / 3;
+        *uiH = g_menuLayoutH;
+        *winW = w;
+        *winH = h;
+        return true;
+    }
     if (h != 600 && h != 768) return false;
     int ui = h * 4 / 3;
     if (w <= ui) return false;
@@ -946,6 +964,7 @@ using FrontEnd_t = DWORD(__fastcall*)(void*);
 FrontEnd_t g_enterFrontEnd, g_leaveFrontEnd;
 
 DWORD __fastcall HookEnterFrontEnd(void* self) {
+    g_nativeWorld = false;
     g_inFrontEnd = true;   // (before: the resize it asks for is widened)
     if (g_winMenus && g_mode == Mode::Window && g_wnd && g_GetClientRect) {   // the real window keeps its size: remember it
         RECT rc{};
@@ -1064,6 +1083,14 @@ void WidenFrontEnd(int& w, int& h) {
     if (!g_wideMenus || !g_inFrontEnd || !((w == 800 && h == 600) || (w == 1024 && h == 768))) return;
     if (MonW() <= 0 || MonH() <= 0) return;
     double aspect = static_cast<double>(MonW()) / MonH();
+    if (g_nativeMenus && aspect >= 4.0 / 3.0 && MonH() >= h) {
+        g_nativeWorld = false;
+        g_menuLayoutH = h;
+        ds2::log().Write("display: native front end %dx%d, shell %dx%d", MonW(), MonH(), w, h);
+        w = MonW();
+        h = MonH();
+        return;
+    }
     if (g_wideMaxAspect > 1.0 && aspect > g_wideMaxAspect) aspect = g_wideMaxAspect;   // wider monitors: bars (MenuBars) beyond it
     int nw = static_cast<int>(static_cast<double>(h) * aspect + 0.5);
     if (nw > w) {
@@ -1544,7 +1571,7 @@ extern "C" BOOL __stdcall DS2GameToReal(POINT* p, BOOL screen) {
 #pragma comment(linker, "/EXPORT:DS2FrontEndShift=_DS2FrontEndShift@0")
 extern "C" int __stdcall DS2FrontEndShift() {
     int ui = 0, uh = 0, ww = 0, wh = 0;
-    return FrontEndWideSizes(&ui, &uh, &ww, &wh) ? (ww - ui) / 2 : 0;
+    return FrontEndWideSizes(&ui, &uh, &ww, &wh) ? (ww - wh * 4 / 3) / 2 : 0;
 }
 
 namespace widescreen {
@@ -1569,6 +1596,7 @@ bool Borderless() { return (g_mode == Mode::Borderless && g_wnd) || g_mode == Mo
 // of the world, whichever is larger. 1 = the interface is drawn at the game's own size.
 float CursorInterfaceScale() {
     float menu = 1.0f;
+    if (NativeMenuActive()) return static_cast<float>(g_vh) / g_menuLayoutH;
     if (Virtualized(g_wnd) && g_vh > 0) {
         const RECT d = DestRect();
         menu = static_cast<float>(d.bottom - d.top) / static_cast<float>(g_vh);   // (the fit keeps the aspect: height = width ratio)
@@ -1577,7 +1605,8 @@ float CursorInterfaceScale() {
     return menu > hud ? (menu < 1.0f ? 1.0f : menu) : hud;
 }
 
-bool WideMenusOn() { return g_wideMenus && g_inFrontEnd; }   // the wide front end is what the game is showing
+void NoteNativeWorld() { g_nativeWorld = g_nativeMenus; }
+bool WideMenusOn() { return g_wideMenus && g_inFrontEnd && !g_nativeWorld; }   // the wide front end is what the game is showing
 
 // WideMenus: the front end window is wider than its 4:3 layout (800x600 / 1024x768): the layout size and the window's size.
 // False in the world and when the option is off.
@@ -1791,6 +1820,7 @@ void InstallDisplay(const ds2::Ini& ini) {
              : _stricmp(menuBars, "mirror") == 0    ? MenuBars::Mirror
                                                     : MenuBars::Black;
     g_wideMenus = ini.Bool("Display", "WideMenus", true);
+    g_nativeMenus = ini.Bool("Display", "NativeMenus", false);
     char env[16];
     if (GetEnvironmentVariableA("DS2_WIDEMENUS", env, sizeof(env)) > 0) g_wideMenus = std::atoi(env) != 0;   // (tests)
     char maxAspect[16];
@@ -1847,6 +1877,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     }
     if (g_wideMenus && ds2::ExeKind() == ds2::Exe::Steam23) widescreen::bwbackdrop::SetupSky();   // Dungeon Siege II: the black beside the scene's sky
     if (g_wideMenus && !InstallFrontEndHooks()) g_wideMenus = false;
+    g_nativeMenus = g_nativeMenus && g_wideMenus;
     // Mode=window: the front end as a virtual window fitted into the real, resizable client area (needs the same enter / leave / set-size hooks)
     {
         char wm[16];

@@ -31,6 +31,7 @@
 namespace widescreen {
 void WorldSize(int* w, int* h);
 bool Borderless();
+void NoteNativeWorld();
 bool InWorldNow();   // display.cpp
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);   // display.cpp (WideMenus)
 namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
@@ -168,13 +169,27 @@ using Resize_t = void(__fastcall*)(void* shell, void* edx, int w, int h);
 Resize_t g_resize;
 bool g_wideMenus = false;   // WideMenus (below)
 bool g_testWindowed = false;   // [Display] HudTestWindowed=1 (test only): HudScale also in Mode=window, so a capture is at the game's own size on any desktop
-int WideShift(void* shell, int* uiW, int* winW, int* winH);
+// Steam 0x7481c0 still draws authored rectangles. Use one mapping for drawing and picking.
+bool g_nativeShell = false;
+struct MenuLayout {
+    int ui = 0, uh = 0, w = 0, h = 0;
+    bool Read(void* shell) { return g_wideMenus && shell && widescreen::FrontEndWide(&ui, &uh, &w, &h); }
+    int Width() const { return h * 4 / 3; }
+    int Left() const { return (w - Width()) / 2; }
+    float ScaleX() const { return static_cast<float>(Width()) / ui; }
+    float ScaleY() const { return static_cast<float>(h) / uh; }
+};
 
 void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     int mw = 0, mh = 0;
     widescreen::WorldSize(&mw, &mh);
     float n = ScaleFor(mh);
-    bool world = (widescreen::Borderless() || g_testWindowed) && w == mw && h == mh && n > 1.0f && !g_failed && !g_layerFailed;
+    MenuLayout menu;
+    bool front = menu.Read(shell) && w == menu.w && h == menu.h;
+    if (g_nativeShell && !front && !g_savedTarget) ReleaseLayer();
+    g_nativeShell = front && menu.h != menu.uh;
+    if (front) g_pending = false;
+    bool world = !front && (widescreen::Borderless() || g_testWindowed) && w == mw && h == mh && n > 1.0f && !g_failed && !g_layerFailed;
     // The game lays the interface out for the window size when it enters the world, and then shows its loading screen
     // through drawing code of its own (not the UIShell::Draw hooked below: no layer, no composite). With the divided size
     // that screen would be drawn small in the corner, so the division waits for the first frame of the world (ApplyScale).
@@ -193,8 +208,7 @@ void __fastcall HookResize(void* shell, void* edx, int w, int h) {
     if (!world) g_powerBarSelf = nullptr;   // the front end (or an unscaled world): the object may be gone
     // WideMenus: the shell lays the front end out for its 4:3 size (dialogs centre in it, windows keep their rectangles); the
     // window being wider shows in the 3D scene and in the layer that is composited (see below).
-    int uw = 0, ww = 0, wh = 0;
-    if (g_wideMenus && WideShift(shell, &uw, &ww, &wh) && w == ww && h == wh) w = uw, h = wh;
+    if (front) w = menu.ui, h = menu.uh;
     g_resize(shell, edx, w, h);
 }
 
@@ -248,6 +262,28 @@ void LocationMessagePos(int w, int h, int* x, int* y) {
     *y = static_cast<int>(static_cast<float>(h) * 0.33f - 300.0f);
 }
 
+// main_menu.gas: move the real party_continue windows, including the 3D
+// object view, so keyboard focus, help and hit testing use their new positions.
+void PositionContinue(void* shell, const MenuLayout& m) {
+    if (m.uh != 600 || m.h == m.uh || !g_findWindow || !g_winX || !g_winY || !g_winSetPos) return;
+    const int dx = std::min(246, std::max(0, static_cast<int>(m.Left() / m.ScaleX() * .76f)));
+    void* anchor = g_findWindow(shell, nullptr, "button_continue", "main_menu");
+    if (!anchor || ds2::ExeKind() != ds2::Exe::Steam23) return;
+    if (g_winX(anchor, nullptr) != 550 || !dx) return;   // already positioned or a custom layout
+    // Keep the feet on the pedestal as the card moves away from the centre.
+    const char* names[] = {"object_view_continue", "text_party_name", "window_continue_bg", "text_continue", "button_continue"};
+    void* items[5]{};
+    int xs[5]{};
+    for (int i = 0; i < 5; ++i) {
+        items[i] = g_findWindow(shell, nullptr, names[i], "main_menu");
+        if (!items[i]) return;
+        xs[i] = g_winX(items[i], nullptr);
+    }
+    for (int i = 0; i < 5; ++i)
+        g_winSetPos(items[i], nullptr, xs[i] + dx, i == 0 ? 211 : g_winY(items[i], nullptr));
+    ds2::log().Detail("hud: Continue moved by %d to %d", dx, g_winX(anchor, nullptr));
+}
+
 void FixLocationMessage() {
     if (!g_findWindow || !g_winX || !g_winY || !g_winSetPos || !g_shell || g_fullW <= 0 || g_fullH <= 0) return;
     __try {
@@ -290,23 +326,16 @@ void ApplyScale() {
 // pre-transformed 2D, which a viewport only clips.)
 int g_wideDx = 0, g_wideUiW = 0;
 
-// How far the front end's interface is shifted (0 = not the wide front end); also the layout size and the window's size.
-int WideShift(void* shell, int* uiW = nullptr, int* winW = nullptr, int* winH = nullptr) {
-    int ui = 0, uh = 0, ww = 0, wh = 0;
-    if (!g_wideMenus || !shell || !widescreen::FrontEndWide(&ui, &uh, &ww, &wh)) return 0;
-    if (uiW) *uiW = ui;
-    if (winW) *winW = ww;
-    if (winH) *winH = wh;
-    return (ww - ui) / 2;
-}
-
 // ---- UIShell mouse -------------------------------------------------------------------------------
 using Mouse_t = void(__fastcall*)(void* shell, void* edx, int x, int y);
 Mouse_t g_mouse;
 
 void __fastcall HookMouse(void* shell, void* edx, int x, int y) {
-    x -= WideShift(shell);
-    if (g_active) {   // the layer pixel that contains the centre of the screen pixel
+    MenuLayout menu;
+    if (menu.Read(shell)) {
+        x = static_cast<int>(std::floor((x - menu.Left() + 0.5f) / menu.ScaleX()));
+        y = static_cast<int>(std::floor((y + 0.5f) / menu.ScaleY()));
+    } else if (g_active) {   // the layer pixel that contains the centre of the screen pixel
         x = static_cast<int>(std::floor((x + 0.5f) / g_sx));
         y = static_cast<int>(std::floor((y + 0.5f) / g_sy));
     }
@@ -370,7 +399,7 @@ bool CopyGuarded(void* dst, const void* src, size_t n) {
 HRESULT STDMETHODCALLTYPE HookVbLock(IDirect3DVertexBuffer9* vb, UINT off, UINT size, void** pp, DWORD flags) {
     HRESULT hr = g_vbLockHook.Original<VbLock_t>(vb)(vb, off, size, pp, flags);
     g_lockVb = nullptr;
-    if (SUCCEEDED(hr) && pp && *pp && g_wideOn && g_savedTarget && size == kQuadBytes) {
+    if (SUCCEEDED(hr) && pp && *pp && g_wideOn && (g_savedTarget || g_nativeShell) && size == kQuadBytes) {
         g_lockVb = vb;
         g_lockOff = off;
         g_lockSize = size;
@@ -543,16 +572,33 @@ void UnbindLayer() {
 bool NativeUI();
 
 void __fastcall HookDraw(void* shell, void* edx) {
-    int ui = 0, w = 0, h = 0, dx = WideShift(shell, &ui, &w, &h);
-    if (dx && g_device && !g_failed) {
+    MenuLayout menu;
+    if (menu.Read(shell) && g_device && !g_failed) {
+        const int w = menu.w, h = menu.h;
+        if (h != menu.uh && !g_nativeShell) {
+            // Enter can keep the world-sized client. Restore the menu shell before its first draw.
+            HookResize(shell, nullptr, w, h);
+        }
         if (g_layer && (g_layerW != w || g_layerH != h)) ReleaseLayer();
         g_layerW = w;
         g_layerH = h;
-        g_wideDx = dx;
-        g_wideUiW = ui;
-        g_uiW = ui;
-        g_uiH = h;
+        g_wideDx = menu.Left();
+        g_wideUiW = menu.Width();
+        g_uiW = menu.ui;
+        g_uiH = menu.uh;
         g_wideOn = true;
+        if (h != menu.uh) {
+            PositionContinue(shell, menu);
+            g_fullW = w;
+            g_fullH = h;
+            g_sx = menu.ScaleX();
+            g_sy = g_scale = menu.ScaleY();
+            // The world can leave a multisampled target bound after Continue.
+            // Draw directly into it, keeping its depth buffer for the hero viewport.
+            g_inUI = true;
+            g_draw(shell, edx);
+            return;
+        }
     }
     if (g_ctl.survey && g_active) {
         g_ctl.survey = 0;
@@ -626,6 +672,9 @@ const DWORD* RadarShaderCode(int v) {
 
 IDirect3DPixelShader9* g_uiPS = nullptr;   // HudRender=native, sharp bilinear (ui_ps.hlsl)
 bool g_uiPSFailed = false;
+IDirect3DVertexShader9* g_menuVS = nullptr;
+IDirect3DPixelShader9* g_menuPS = nullptr;
+bool g_menuPSFailed = false;
 // The pixel shift (screen pixels) added to the scaled interface vertices: see the notes at "the interface at native resolution".
 // The game's interface quads sit half a pixel up and left of the pixel grid (x = n - 0.5, the Direct3D 9 texel convention), so a layout
 // pixel n covers the scaled pixel centres s * n .. s * (n + 1) - 1 when the scaled vertices are moved by 0.5 * (s - 1). (Measured at
@@ -635,6 +684,9 @@ float kUiBiasY() { return 0.5f * (g_sy - 1.0f); }
 
 void ReleaseRadarShaders() {
     if (g_uiPS) g_uiPS->Release(), g_uiPS = nullptr;
+    if (g_menuVS) g_menuVS->Release(), g_menuVS = nullptr;
+    if (g_menuPS) g_menuPS->Release(), g_menuPS = nullptr;
+    g_menuPSFailed = false;
     g_uiPSFailed = false;
     for (int i = 0; i < 4; ++i) {
         if (g_radarVS[i]) g_radarVS[i]->Release(), g_radarVS[i] = nullptr;
@@ -698,15 +750,16 @@ bool ScreenTarget(IDirect3DDevice9* dev) {
 }
 
 bool ScaledSubViewport(IDirect3DDevice9* dev, const D3DVIEWPORT9& vp, D3DVIEWPORT9& scaled) {
-    if (!g_inUI || g_nativeRadar || !g_active || g_layerW <= 0 || g_layerH <= 0 || g_fullW <= 0 || g_fullH <= 0) return false;
+    if (!g_inUI || g_nativeRadar || (!g_active && !g_wideOn) || g_layerW <= 0 || g_layerH <= 0 || g_fullW <= 0 || g_fullH <= 0) return false;
     if (!vp.Width || !vp.Height) return false;
     if ((static_cast<int>(vp.Width) == g_fullW && static_cast<int>(vp.Height) == g_fullH) ||
         (static_cast<int>(vp.Width) == g_layerW && static_cast<int>(vp.Height) == g_layerH))
         return false;
     if (vp.X + vp.Width > static_cast<DWORD>(g_layerW) || vp.Y + vp.Height > static_cast<DWORD>(g_layerH)) return false;
     if (!ScreenTarget(dev)) return false;   // an offscreen pass (a map or portrait texture) keeps the game's pixels
-    const long l = std::lround(vp.X * g_sx), t = std::lround(vp.Y * g_sy);
-    const long r = std::min<long>(std::lround((vp.X + vp.Width) * g_sx), g_fullW), b = std::min<long>(std::lround((vp.Y + vp.Height) * g_sy), g_fullH);
+    const long left = g_wideOn ? g_wideDx : 0;
+    const long l = left + std::lround(vp.X * g_sx), t = std::lround(vp.Y * g_sy);
+    const long r = std::min<long>(left + std::lround((vp.X + vp.Width) * g_sx), g_fullW), b = std::min<long>(std::lround((vp.Y + vp.Height) * g_sy), g_fullH);
     if (r <= l || b <= t) return false;
     scaled = {static_cast<DWORD>(l), static_cast<DWORD>(t), static_cast<DWORD>(r - l), static_cast<DWORD>(b - t), vp.MinZ, vp.MaxZ};
     return true;
@@ -728,9 +781,9 @@ struct NativeDraw {
     D3DVIEWPORT9 savedVp{};
     bool ps = false;
     IDirect3DBaseTexture9* swapFrom = nullptr;   // HudText=truetype: the font atlas the large one replaces for this draw
-    explicit NativeDraw(IDirect3DDevice9* d) : dev(d) {
+    explicit NativeDraw(IDirect3DDevice9* d, bool dim = false) : dev(d) {
         const int quadId = g_inUI ? widescreen::hudloc::TakeQuad() : -1;   // a translated game's string: which texture of its list this draw call samples (hudloc.cpp)
-        if ((!g_nativeRadar && !g_inUI) || !g_active) return;
+        if ((!g_nativeRadar && !g_inUI) || (!g_active && !g_wideOn)) return;
         ui = !g_nativeRadar;
         bool sub = false;   // a window's own viewport, scaled for this draw whatever its vertex format (ScaledSubViewport)
         if (ui) {
@@ -785,7 +838,13 @@ struct NativeDraw {
             // Clip space is the viewport's: in a window's scaled viewport the scaled pixel position is taken relative to its corner.
             const float VX = sub ? static_cast<float>(vp.X) : 0.0f, VY = sub ? static_cast<float>(vp.Y) : 0.0f;
             const float VW = sub ? static_cast<float>(vp.Width) : W, VH = sub ? static_cast<float>(vp.Height) : H;
-            float c[4] = {2.0f * g_sx / VW, -2.0f * g_sy / VH, 2.0f * (bx - VX) / VW, -2.0f * (by - VY) / VH};
+            // Full-screen fades must reach the margins in the same draw order as the original UI.
+            float sx = g_sx;
+            if (ui && g_wideOn) {
+                if (dim) sx = W / g_uiW;
+                else bx += g_wideDx;
+            }
+            float c[4] = {2.0f * sx / VW, -2.0f * g_sy / VH, 2.0f * (bx - VX) / VW, -2.0f * (by - VY) / VH};
             dev->SetVertexDeclaration(g_radarDecl[v]);
             dev->SetVertexShader(g_radarVS[v]);
             dev->SetVertexShaderConstantF(0, c, 1);
@@ -859,13 +918,13 @@ struct NativeDraw {
         if (!art && widescreen::hudloc::InTtfDraw() && g_ctl.text < 0) f = widescreen::hudloc::Sampling(g_ctl.loc) == 2 ? NFilter::Game : NFilter::Sharp;
         if (f == NFilter::Point || f == NFilter::Game) return;
         {
-            if (f == NFilter::Sharp && TrySharp()) return;
+            if (f == NFilter::Sharp && TrySharp(art && g_wideOn && !swapFrom)) return;
             dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
             dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
             filtered = true;
         }
     }
-    bool TrySharp() {
+    bool TrySharp(bool menuArt) {
         DWORD cop = 0, ca1 = 0, ca2 = 0, aop = 0, aa1 = 0, aa2 = 0;
         dev->GetTextureStageState(0, D3DTSS_COLOROP, &cop);
         dev->GetTextureStageState(0, D3DTSS_COLORARG1, &ca1);
@@ -897,7 +956,21 @@ struct NativeDraw {
         const float w = static_cast<float>(desc.Width), h = static_cast<float>(desc.Height);
         const float c0[4] = {w, h, 1.0f / w, 1.0f / h};
         const float c1[4] = {g_sx, g_sy, only, 0.0f};
-        dev->SetPixelShader(g_uiPS);
+        // Installed DXT art only. Keep native font atlases and the world HUD on their own filters.
+        // Native D3D9 requires a matched shader model 3 pair for this pass.
+        bool reconstruct = menuArt && (fvf & D3DFVF_DIFFUSE) && desc.Width >= 32 && desc.Height >= 32 && !g_menuPSFailed;
+        if (reconstruct && !g_menuPS) {
+            if (FAILED(dev->CreateVertexShader(g_menuVSCode, &g_menuVS)) ||
+                FAILED(dev->CreatePixelShader(g_menuPSCode, &g_menuPS))) {
+                g_menuPSFailed = true;
+                reconstruct = false;
+                ds2::log().Write("hud: native menu art using sharp bilinear fallback");
+            } else {
+                ds2::log().Write("hud: native menu art reconstruction at %dx%d", g_fullW, g_fullH);
+            }
+        }
+        if (reconstruct && FAILED(dev->SetVertexShader(g_menuVS))) reconstruct = false;
+        dev->SetPixelShader(reconstruct ? g_menuPS : g_uiPS);
         dev->SetPixelShaderConstantF(0, c0, 1);
         dev->SetPixelShaderConstantF(1, c1, 1);
         const float c2[4] = {std::max(0.0f, 0.5f - 0.5f / g_sx), std::max(0.0f, 0.5f - 0.5f / g_sy), 0.0f, 0.0f};
@@ -942,9 +1015,10 @@ ds2::VtableHook g_dpupHook(83, reinterpret_cast<void*>(HookDPUP));
 ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
 
 HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b) {
-    if (g_wideOn && g_savedTarget && g_dimCount < kMaxDims && t == D3DPT_TRIANGLESTRIP && b == 2) NoteQuad(dev, a);   // wide front end: full-layout dims
+    const int before = g_dimCount;
+    if (g_wideOn && (g_savedTarget || g_nativeShell) && g_dimCount < kMaxDims && t == D3DPT_TRIANGLESTRIP && b == 2) NoteQuad(dev, a);   // wide front end: full-layout dims
     if (g_surveyFrame) SurveyDraw(dev, "DP", t, b, nullptr, 0);
-    NativeDraw nd(dev);
+    NativeDraw nd(dev, g_nativeShell && before != g_dimCount);
     return g_dpHook.Original<DP_t>(dev)(dev, t, a, b);
 }
 HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
@@ -973,7 +1047,7 @@ ds2::VtableHook g_clearHook(43, reinterpret_cast<void*>(HookClear));
 HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
     const Clear_t orig = g_clearHook.Original<Clear_t>(dev);
     D3DVIEWPORT9 vp{}, nv{};
-    if (!g_inUI || g_nativeRadar || !g_active || count > 16 || (count && !rects) || FAILED(dev->GetViewport(&vp)))
+    if (!g_inUI || g_nativeRadar || (!g_active && !g_wideOn) || count > 16 || (count && !rects) || FAILED(dev->GetViewport(&vp)))
         return orig(dev, count, rects, flags, color, z, stencil);
     if (g_surveyFrame)
         ds2::log().Write("survey: Clear %lu rects (%ld,%ld,%ld,%ld) flags %lX z %.3f | vp %lu,%lu %lux%lu", static_cast<unsigned long>(count), count ? rects[0].x1 : 0L,
@@ -984,9 +1058,10 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
         for (DWORD i = 0; i < count; ++i)
             if (rects[i].x1 < 0 || rects[i].y1 < 0 || rects[i].x2 > g_layerW || rects[i].y2 > g_layerH) return orig(dev, count, rects, flags, color, z, stencil);
     }
+    const long left = g_wideOn ? g_wideDx : 0;
     D3DRECT r[16];
     for (DWORD i = 0; i < count; ++i)
-        r[i] = {std::lround(rects[i].x1 * g_sx), std::lround(rects[i].y1 * g_sy), std::min<long>(std::lround(rects[i].x2 * g_sx), g_fullW),
+        r[i] = {left + std::lround(rects[i].x1 * g_sx), std::lround(rects[i].y1 * g_sy), std::min<long>(left + std::lround(rects[i].x2 * g_sx), g_fullW),
                 std::min<long>(std::lround(rects[i].y2 * g_sy), g_fullH)};
     if (sub) dev->SetViewport(&nv);
     const HRESULT hr = orig(dev, count, count ? r : nullptr, flags, color, z, stencil);
@@ -1133,6 +1208,15 @@ void InstallRectTrace() {
 extern "C" int __stdcall DS2HudScale() { return g_active ? static_cast<int>(std::floor(g_scale + 0.5f)) : 1; }
 extern "C" float __stdcall DS2HudScaleF() { return g_active ? g_scale : 1.0f; }
 extern "C" int __stdcall DS2HudInfo(float* sx, float* sy, int* layerW, int* layerH) {
+    MenuLayout menu;
+    if (menu.Read(g_shell) && menu.h != menu.uh) {
+        // Controller ToGame scales the widget first, then MoveCursor adds DS2FrontEndShift.
+        if (sx) *sx = menu.ScaleX();
+        if (sy) *sy = menu.ScaleY();
+        if (layerW) *layerW = menu.w;
+        if (layerH) *layerH = menu.h;
+        return 1;
+    }
     if (sx) *sx = g_active ? g_sx : 1.0f;
     if (sy) *sy = g_active ? g_sy : 1.0f;
     if (layerW) *layerW = g_active ? g_layerW : 0;
@@ -1255,6 +1339,12 @@ bool Install() {
 
 // Hub stage WorldFinished (priority 0, before the anti-aliasing): the first frame of the world divides the interface's size.
 void WorldFinished(IDirect3DDevice9*) {
+    if (g_nativeShell && g_shell && widescreen::InWorldNow()) {
+        widescreen::NoteNativeWorld();
+        int w = 0, h = 0;
+        widescreen::WorldSize(&w, &h);
+        HookResize(g_shell, nullptr, w, h);
+    }
     ApplyScale();
     if (g_ctl.cmd == 2 && g_active && g_shell) {   // test: lay the power bar out for the full size, then shrink the shell again (what the world load does)
         g_ctl.cmd = 0;
@@ -1326,8 +1416,7 @@ void DeviceCreated(IDirect3DDevice9* dev) {
     ReleaseRadarShaders();
     g_device = dev;
     g_rtHook.Install(dev);
-    if (g_radarSetting || g_renderSetting) InstallDrawHooks(dev);
-    else if (g_wideMenus) g_dpHook.Install(dev);   // the wide front end only needs the strip draw (full-layout dims)
+    if (g_radarSetting || g_renderSetting || g_wideMenus) InstallDrawHooks(dev);
     g_layerFailed = false;   // a new device may well manage it; the game lays its interface out again for it
 }
 

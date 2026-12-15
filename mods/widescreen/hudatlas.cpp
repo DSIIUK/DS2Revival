@@ -758,6 +758,33 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
     const bool smallCaps = style && style->smallCaps;
     const bool capOutline = style && style->capOutline;
     const int pad = 3;
+    // capitalsOnly: one band for every a-z glyph, the median top and bottom of the ink boxes of the letters with neither ascender nor descender. The game's own
+    // ink boxes are not one height even where its letters are: in the 12 px gold atlas the top row of f i l t u w x is too dim for InkBox, so fitted one by one
+    // they came out a pixel (a seventh) shorter than e n s ("MENu sIDE PiCTuRE"). In an atlas with real lowercase (the ascender letters start above the band:
+    // 9 px, whose ascenders are one pixel tall, 7 rows against 6; not SmallCapsAtlas, which allows that pixel) the band also cuts the ascenders, dots and
+    // descenders off: fitted to the box of b d f h i k l t the small capital came out a full capital. In a small-capitals atlas a glyph that reaches below the
+    // band (the tails of j and q) keeps its own bottom.
+    bool xBand = false, realLower = false;
+    float xTop = 0, xBot = 0;
+    if (style && style->capitalsOnly) {
+        auto medians = [&](const char* letters, int& top, int& bot) {
+            std::vector<int> tops, bots;
+            for (const char* l = letters; *l; ++l) {
+                int x0, x1, y0, y1;
+                if (s.Has(*l) && InkBox(GetCell(s, *l, 0), x0, x1, y0, y1, darkInk)) tops.push_back(y0), bots.push_back(y1);
+            }
+            if (tops.size() < 3) return false;
+            std::sort(tops.begin(), tops.end());
+            std::sort(bots.begin(), bots.end());
+            top = tops[tops.size() / 2], bot = bots[bots.size() / 2];
+            return true;
+        };
+        int xt, xb, at, ab;
+        if (medians("acemnorsuvwxz", xt, xb) && xb > xt) {
+            xBand = true, xTop = static_cast<float>(xt), xBot = static_cast<float>(xb);
+            realLower = medians("bdhkl", at, ab) && at < xt;
+        }
+    }
     int cells = 0;
     for (int c = 32; c < 256; ++c) {
         if (!s.Has(c) || c == 32) continue;
@@ -806,6 +833,10 @@ bool BuildTtf(const Source& s, int K, TtfFace& f, std::vector<uint32_t>& out, fl
             const float l1 = colLum(bx1 - 1), r1 = std::max(colLum(bx1 - 2), colLum(bx1 - 3));
             if (r0 > 0) fx0 += 1.0f - std::min(1.0f, std::max(0.25f, l0 / r0));
             if (r1 > 0) fx1 -= 1.0f - std::min(1.0f, std::max(0.25f, l1 / r1));
+        }
+        if (xBand && c >= 'a' && c <= 'z') {   // a small capital, as tall as the x-height letters (see xBand)
+            fy0 = xTop;
+            fy1 = realLower ? xBot : std::max(xBot, fy1);
         }
         const int ox = static_cast<int>(std::lround(fx0 * K)), oy = static_cast<int>(std::lround(fy0 * K));
         const int tw = std::max(1, static_cast<int>(std::lround(fx1 * K)) - ox), th = std::max(1, static_cast<int>(std::lround(fy1 * K)) - oy);

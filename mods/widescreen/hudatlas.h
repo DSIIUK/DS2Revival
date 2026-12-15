@@ -55,6 +55,9 @@ struct TtfStyle {
                                // as a solid one makes the T's crossbar touch the next letter)
     bool capOutline = false; // the dark outline of a cell is never stronger, in any pixel column, than the game's own cell is there (Ringbearer): neighbouring cells overlap by
                              // the text's kerning (3 pixels at 16 px), and the next cell's outline is drawn over the right end of this one's ink (the T's crossbar before an I)
+    bool capitalsOnly = false; // the face's lowercase are small capitals (Ringbearer): every a-z glyph is fitted to one band of the atlas (the median x-height letter),
+                               // not to its own ink box, whose height varies with how dim the game's top row is (12 px: f i l t u w x a pixel short) and, in an atlas
+                               // with real lowercase (9 px), with ascenders, dots and descenders ("ThEy LooK LiKe ThIS", Finoderi 2026-12-10, Options > Revival)
 };
 // True when the atlas's lowercase letters are small capitals: the ascender letters (b d h k l) are as tall as the x-height letters (x z v w) in the
 // game's own cells (the 16 px Slyph atlases: 9 and 9 pixels; the 12 px ones, real lowercase: 8 and 5). Decided from the atlas, not from its name.

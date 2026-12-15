@@ -1,33 +1,18 @@
-DS2 Revival {tag} for Dungeon Siege II (Steam v2.3) and Broken World.
+# DS2 Revival {tag} · Native ultrawide menus
 
-**Install or update:** drag the contents of `DS2Revival.zip` into the folder with `DungeonSiege2.exe` and allow it to replace files. No installer, no Python. Your settings are kept: they live in `DS2Revival.ini` next to `DungeonSiege2.exe`, which the plugins create on the first start. The zip does not contain it, so an update never overwrites it. New settings are added to it with their comments, and the explanatory comments of an older file are brought up to date once (your values and your own comments stay).
+**Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
-- Don't own Broken World? Delete the `Broken World` folder from the zip.
-- Broken World owners: put the expansion in the `Broken World` folder as before; `Broken World\version.ini` makes the loader there use the main `scripts` folder's plugins (the old `Broken World\scripts\DS2Revival.asi` is no longer needed and is renamed to `.asi.old` at the first start of the game).
-- Linux / Steam Deck: set the Steam launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
-- Windows 11 with Smart App Control on may refuse the new plugin files at first: see "If Windows blocks the plugins" below.
+On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-**1.6.0: every setting in the game's own Options menu, a Bestiary you can finish, and the fixes from six test builds.**
-- **Options > Revival: every setting in the game.** A fifth tab in the Options menu holds every switch, choice and number of `DS2Revival.ini` (137 settings in 18 categories), in the main menu and in the world, in Dungeon Siege II and Broken World, with mouse and controller. Point at a setting to read what it does and its default, rest on it for a tooltip, double-click a slider to reset it. A setting that does nothing with your other choices is greyed out and says why. Many settings apply when you press OK (camera, frame rate limit, 3D resolution, interface size, sharpening, SSAO and more); the others say "Restart the game to apply it." Don't want it? `[RevivalUI] Enabled=0`. Thanks to Finoderi for testing every build of it.
-- **The Bestiary can be completed.** We checked all 463 entries against the game's data. Five could never be filled because of mistakes in GPG's data: the Colossal Sangor, the Vai'kesh Warlock Leader, the wounded Talon, the Frail Shard Wraith and the Morden-Viir Crossbowman Captain. The last two were never spawned: the Wraith now appears with the Frail Shard Souls on the Act 1 shore, the Captain with the crossbowmen in the Snowbrook Haven dungeon. Seven entries asked for 5 kills of a monster that exists fewer than 5 times; they now need 1. The Festering Sand Reaper and the desert-road ambush now count toward Sand Reaper. Works in Dungeon Siege II and Broken World.
-- **Your existing saves:** an entry that now needs fewer kills fills in as soon as you load, if you already have the kill. The other corrections count from now on: the Sangor, Warlock Leader, wounded Talon, Sand Reaper variants, Wraith and Captain need a new kill, because earlier kills were never recorded for the right entry. Veteran and Elite start after the opening, so the five entries that only exist there (Bracken Defender, Forest Golem, Mystic Protector, Ketril, Infused Ketril) now take the party's Mercenary kills. Thanks to Finoderi.
-- **Options > Revival > Bestiary:** "Fix all" (on) turns on every correction; turn it off to choose them one by one. Opt-in "Boss spots offer new bosses" (off by default): a random boss spot that would give you a boss you have already killed gives you one you have not, also after a save and reload, so the 119 random-boss entries can be finished without rerolling. The fix is its own mod folder, `Mods\BestiaryFix`, made from your own game files at every start, so it needs the mod loader (Options > Revival > Mods > Load mods; the Bestiary switches are greyed out when it is off). Players with and without it can still join each other.
-- **See further without pop-in: `[Camera] ViewDistance`** (off by default; try 75 with `FogDistance` 25). The game loads the land and monsters further out, so they are already there when they come into view; monsters loaded early only wake up at the usual distance. Dungeon Siege II single player. Suggested by Bati.
-- **Broken World: the Undead Azunite Archer Hero is level 30 on Mercenary**, like the Soldier and Mage Heroes beside it. GPG's data had 45 / 72 / 98 instead of 30 / 61 / 87; it showed in the Dungeon Siege II campaign played on Broken World. `[Fixes] FixAzuniteArcherHero=0` turns it off. Thanks to Klim.
-- **The radar's coloured dots are back on AMD graphics and on Linux / Steam Deck (DXVK).** The game draws the dots of the people around you without a texture but takes their transparency from one; current AMD drivers and DXVK read that missing texture as fully transparent, so the dots were invisible, in the unmodded game too. They are now drawn the way Direct3D 9 specifies. `[Fixes] RadarDots=0` turns it off. Thanks to Artyom.
-- **Frame rate limit:** No limit, Monitor rate, Monitor -4 (116 at 120 Hz), the common rates, or Custom for any number. Thanks to Finoderi.
-- **Crisp interface text now really appears on Windows with the default settings.** Since 1.5.0 the smoother borderless window (`[Display] FlipModel=1`, on by default) quietly kept the game's own blurry text, because the crisp text could not read the game's fonts on that kind of device. Linux / Steam Deck players were not affected (the flip model is off there). Our own tests had always run with the flip model off, which is why we missed it.
-- **Punctuation is back in the crisp interface text, and no letter is cut:** the Ringbearer TrueType font has no dashes, colons, slashes, apostrophes or brackets, so they now come from the game's own font. Letters next to each other no longer cut into one another (the T of BESTIARY lost its right arm). Thanks to Finoderi.
-- **Hero inventory pages are off by default again** (the Storage Vault keeps its 9 pages). Items on a hero's pages 2 and up move to new Vault pages at the next single player load. Thanks to InconspicuousBlackVan.
-- **`DS2Revival.ini` is easier to read:** one sentence per line in the comments. Your values and your own comments stay.
-- **Preview: a "Revival" button in the main menu** (off by default; Options > Revival > Menus), the future home of player tools. For now it shows the version and the log.
-- Fixed along the way: the keyboard could stop working in the world after the Revival page had been opened; with a fixed `[Display] Resolution`, OK in the world put the game back to the desktop size; the Revival page's tooltip drew a slab of the dialog frame in Broken World's main menu. Thanks to Finoderi.
+## What changed
 
-Thanks to Finoderi, Klim, Bati, InconspicuousBlackVan and Artyom for the reports, ideas and tests.
+- **The main menu can now use your full screen resolution.** Choose **Options → Revival → Menus → Native menu resolution** and restart. Use borderless mode with Wide menus on. This option starts off.
+- **Dungeon Siege II** renders the beach at your screen resolution. The sky continues beyond the banners and the last hero moves right to give the main buttons room. Continue still loads your most recent save.
+- **Broken World** keeps the painted hall. Set **Broken World menu backdrop** to **Stretched edge** or **Mirrored picture** to fill the sides.
+- **Small capitals line up** in the Ringbearer font. Thanks to Finoderi for spotting the uneven lettering.
 
 ## If Windows blocks the plugins
-The plugins are not code-signed. On Windows 11 with **Smart App Control** on, a newly released unsigned file can be refused until Windows has seen it often enough to trust it. The game then starts without the plugins: no Multiplayer button, no `scripts\logs\DS2Revival.log`. The FAQ explains what to check and what the options are.
 
-Earlier versions: every release has its own notes, {repo_url}/releases.
+If the Revival tab is missing, check that `version.dll` is beside the game executable. Windows may block unsigned plugins. See the [troubleshooting guide](https://dsii.uk/faq#antivirus).
 
-Roadmap: https://dsii.uk/roadmap. Questions or problems: contact@dsii.uk.
+[Previous releases]({repo_url}/releases) · [Help](https://dsii.uk/faq) · contact@dsii.uk

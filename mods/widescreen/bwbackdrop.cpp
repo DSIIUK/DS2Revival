@@ -363,11 +363,105 @@ void SkyFill(IDirect3DDevice9* d) {
     }
 }
 
+// The beach backdrop is a planar 11 by 21 grid. Continue each row with
+// the running game's own vertices, tint, depth, UVs and perspective. The
+// gradient remains underneath for modified scenes that lack this grid.
+struct SkyVertex {
+    float x, y, z, nx, ny, nz;
+    DWORD color;
+    float u, v;
+};
+struct SkyRim {
+    SkyVertex row[2][42];
+    bool valid = false;
+    bool tried = false;
+} g_rim;
+
+bool CacheRim(IDirect3DDevice9* d, INT base, UINT minIdx) {
+    DWORD fvf = 0;
+    d->GetFVF(&fvf);
+    IDirect3DVertexBuffer9* vb = nullptr;
+    UINT off = 0, stride = 0;
+    d->GetStreamSource(0, &vb, &off, &stride);
+    if (!vb) return false;
+    const long long first = static_cast<long long>(base) + minIdx;
+    void* data = nullptr;
+    if (fvf != (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1) || stride != sizeof(SkyVertex) || first < 0 ||
+        off + (first + 231) * stride > 0xffffffffLL ||
+        FAILED(vb->Lock(static_cast<UINT>(off + first * stride), 231 * stride, &data, D3DLOCK_READONLY)) || !data) {
+        vb->Release();
+        return false;
+    }
+    SkyVertex edge[2][21]{};
+    bool seen[2][21]{};
+    const SkyVertex* src = static_cast<const SkyVertex*>(data);
+    for (int i = 0; i < 231; ++i) {
+        const SkyVertex& pt = src[i];
+        if (pt.v < -.002f || pt.v > 1.002f || !std::isfinite(pt.v)) continue;
+        const int side = pt.u > .5f;
+        if (!(std::fabs(pt.u - side) < .002f)) continue;
+        const int y = static_cast<int>(pt.v * 20 + .5f);
+        edge[side][y] = pt;
+        seen[side][y] = true;
+    }
+    vb->Unlock();
+    vb->Release();
+    for (int y = 0; y <= 20; ++y) {
+        if (!seen[0][y] || !seen[1][y]) return false;
+        for (int side = 0; side <= 1; ++side) {
+            const SkyVertex& a = edge[side][y];
+            const SkyVertex& b = edge[1 - side][y];
+            g_rim.row[side][2 * y] = a;
+            SkyVertex& out = g_rim.row[side][2 * y + 1];
+            out = a;
+            out.x += a.x - b.x;
+            out.y += a.y - b.y;
+            out.z += a.z - b.z;
+            out.u += (b.u - a.u) * .66f;
+        }
+    }
+    return true;
+}
+
+void ContinueSky(IDirect3DDevice9* d, INT base, UINT minIdx) {
+    int ui, uh, w, h;
+    if (!widescreen::FrontEndWide(&ui, &uh, &w, &h) || h == uh) return;
+    if (!g_rim.tried) {
+        IDirect3DBaseTexture9* tex = nullptr;
+        if (FAILED(d->GetTexture(0, &tex)) || !tex) return;
+        D3DSURFACE_DESC td{};
+        bool match = tex->GetType() == D3DRTYPE_TEXTURE &&
+                     SUCCEEDED(static_cast<IDirect3DTexture9*>(tex)->GetLevelDesc(0, &td)) &&
+                     td.Width == 2 * td.Height && td.Width >= 256;
+        tex->Release();
+        if (!match) return;
+        g_rim.tried = true;
+        g_rim.valid = CacheRim(d, base, minIdx);
+        ds2::log().Write("sky: %s", g_rim.valid ? "extended beach horizon" : "keeping gradient");
+    }
+    if (!g_rim.valid) return;
+    IDirect3DVertexBuffer9* vb = nullptr;
+    UINT off, stride;
+    if (FAILED(d->GetStreamSource(0, &vb, &off, &stride)) || !vb) return;
+    DWORD cull = 0;
+    d->GetRenderState(D3DRS_CULLMODE, &cull);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    for (const auto& side : g_rim.row) d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 40, side, sizeof(SkyVertex));
+    d->SetRenderState(D3DRS_CULLMODE, cull);
+    d->SetStreamSource(0, vb, off, stride);
+    vb->Release();
+}
+
 HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT start, UINT prims) {
     if (g_skyFill && !g_doneThisFrame && !g_inside && widescreen::WideMenusOn()) {
         g_inside = true;
         g_doneThisFrame = true;
         SkyFill(d);
+        g_inside = false;
+    }
+    if (g_skyFill && !g_inside && numVerts == 231 && prims == 400 && t == D3DPT_TRIANGLELIST && widescreen::WideMenusOn()) {
+        g_inside = true;
+        ContinueSky(d, base, minIdx);
         g_inside = false;
     }
     if (g_look != Look::Off && !g_doneThisFrame && !g_inside && t == D3DPT_TRIANGLELIST && prims == 32 && numVerts == 25 && widescreen::WideMenusOn()) {
@@ -403,6 +497,7 @@ bool SetupSky() {
 }
 
 void ReleaseAll() {
+    g_rim = {};
     ReleaseBlur();
     if (g_state) g_state->Release();
     g_state = nullptr;
