@@ -1,12 +1,11 @@
-"""Build the player package (dist/DS2Revival + dist/DS2Revival.zip). Players never run an installer: they unzip it into
+"""Build DS2Revival.zip and DS2Revival-HD.zip with SHA-256 sidecars. Players unzip core into
 the folder with DungeonSiege2.exe (drag and drop; also to update, replacing files) and delete files to turn things off.
 
 usage:
-  python -I tools/package.py                         build dist/DS2Revival (+ .zip)
+  python -I tools/package.py                         build both packages in dist/
   python -I tools/package.py --with-controller       same plus an opt-in 'Optional - controller' folder (not installed)
   python -I tools/package.py --install "E:\\...\\Dungeon Siege 2"
-                                                     developer tool: copy what the zip holds into a game folder, as
-                                                     extracting the zip there would
+                                                     developer tool: copy only the core files to a game folder
 
 The zip holds version.dll (Ultimate ASI Loader) and the plugins in scripts\\ (each works on its own; deleting one turns it
 off), a "Broken World" folder with version.dll and version.ini (mods/common/bw_version.ini: its LoadExtraPlugins line makes the
@@ -20,7 +19,11 @@ settings a later version brings (mods/common/settings_file.h; tools/test_setting
 The plugins in the zip are those in mods/build.py RELEASE. --install never touches game files; it refuses to overwrite a
 version.dll that is not the ASI loader. (Finer glow is done in memory by DS2Graphics; no data mod is written.)
 """
-import hashlib, importlib.util, os, shutil, sys, zipfile
+import importlib.util, os, shutil, sys, zipfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pack_layout import ARCHIVES, HD_MODS, MOD_PACKS, PACK_FILES, checksum_line, hd_files, sha256
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +43,6 @@ def release_plugins():
 PLUGINS = release_plugins()
 BW_FOLDER = 'Broken World'
 BW_INI = os.path.join(ROOT, 'mods', 'common', 'bw_version.ini')   # ships as "Broken World\version.ini" (the loader's settings)
-MOD_PACKS = ['BestiaryFix']   # mods/modloader/packs/<name>/* ships as Mods\<name>\* (loaded by DS2ModLoader like a player's own mod)
 README_NAME = 'DS2Revival README.txt'   # not README.txt: extracted into the game folder it must not replace a file of the game
 
 README = r"""DS2 Revival for Dungeon Siege II (Steam v2.3)
@@ -66,6 +68,12 @@ Use borderless mode. Open Options > Revival > Menus, enable Wide menus and Nativ
 
 In Broken World, choose Stretched edge or Mirrored picture for Broken World menu backdrop. Side bars preserves the original 4:3 painting.
 
+Party portraits and optional artwork
+------------------------------------
+The scaled native HUD and the HD portraits need no other download. To draw companion and pet portraits from the 3D models in your game files instead, turn on 3D companion and pet portraits under Options > Revival > Interface and restart.
+
+DS2Revival-HD.zip is a separate, optional download. Its README lists the artwork included in that build. If you use it, extract it beside DungeonSiege2.exe after installing the main ZIP. The game loads the replacement artwork through the Mods folder.
+
 Playing together
 ----------------
 Open Multiplayer and choose Internet or LAN. For Internet play, create a Revival account or sign in with an existing one. A relay helps players behind routers. Use the same edition and gameplay mods as your party. See https://dsii.uk/hosting for hosting help.
@@ -79,6 +87,7 @@ Your game
 - Options > Revival shows what each setting does and when it takes effect. To reset settings, close the game and rename DS2Revival.ini as a backup.
 - Press Insert for photo mode. The Camera settings control zoom, pitch and how far you can see.
 - Mods\BestiaryFix corrects missing monster entries. Choose Options > Revival > Bestiary to adjust it.
+- Mods\QuestFixes gives companions who join late the skill points of quests they missed. Choose Options > Revival > Game fixes to adjust it.
 - Put other mods in separate folders under Mods. See https://git.dsii.uk/dsii/DS2Revival for file formats and load order.
 
 Troubleshooting
@@ -125,6 +134,51 @@ def add_loader_and_plugins(folder, plugins):
         shutil.copy(os.path.join(MODS, p + '.asi'), os.path.join(folder, 'scripts'))
 
 
+def write_zip(folder):
+    archive = Path(str(folder) + '.zip')
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(folder.rglob('*')):
+            if path.is_file():
+                zf.write(path, path.relative_to(folder).as_posix())
+    line = checksum_line(archive)
+    Path(str(archive) + '.sha256').write_text(line, encoding='ascii', newline='\n')
+    print('built %s (%d bytes) sha256 %s' % (archive, archive.stat().st_size, line.split()[0]))
+
+
+def build_hd(folder, root):
+    entries = hd_files(root)
+    if folder.is_dir():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    # Leave a valid shared mod descriptor even before the first art release.
+    games = {'both'} | {name.split('/', 1)[0] for name in entries}
+    for game in sorted(games):
+        mod = folder / 'Mods' / HD_MODS[game]
+        mod.mkdir(parents=True)
+        (mod / 'modinfo.ini').write_text('[Mod]\nGames=%s\n' % game, encoding='ascii', newline='\r\n')
+    for name in entries:
+        game, path = name.split('/', 1)
+        dst = folder / 'Mods' / HD_MODS[game] / path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(root) / 'mods' / 'hd' / name, dst)
+    status = ('\n'.join(entries) if entries else
+              'No replacement artwork in this build. You can skip this download.')
+    instructions = """DS2Revival HD | optional artwork
+
+%d replacement files
+%s
+
+Install DS2Revival.zip first. Close the game and extract this ZIP into the same folder as DungeonSiege2.exe.
+For the painted panels set WideMenus=1, NativeMenus=1 and WideMenusBackdrop=painted in [Display] and restart.
+Enable the mod loader and loose files. Broken World also needs BaseGameMods enabled.
+To update or remove the pack, close the game and remove only the following folders from Mods before restarting.
+%s
+Keep your other mods and DS2Revival.ini. The HUD and model portraits work without this pack.
+""" % (len(entries), status, '\n'.join(HD_MODS[g] for g in sorted(games)))
+    (folder / 'DS2Revival-HD README.txt').write_text(instructions, encoding='utf-8', newline='\r\n')
+    print('HD artwork files:', len(entries))
+
+
 def build(with_controller=False):
     if os.path.isdir(DIST):
         shutil.rmtree(DIST)
@@ -137,15 +191,15 @@ def build(with_controller=False):
         f.write(README)
     copy_crlf(os.path.join(ROOT, 'tools', 'third_party', 'THIRD-PARTY-NOTICES.txt'), DIST)
     # Mods\BestiaryFix: datapatch.txt + modinfo.ini only (no game data; DS2ModLoader builds the edited copies at start-up)
-    for pack in MOD_PACKS:
+    for pack, source in MOD_PACKS.items():
         os.makedirs(os.path.join(DIST, 'Mods', pack))
-        for n in sorted(os.listdir(os.path.join(ROOT, 'mods', 'modloader', 'packs', pack))):
-            copy_crlf(os.path.join(ROOT, 'mods', 'modloader', 'packs', pack, n), os.path.join(DIST, 'Mods', pack))
+        for n in PACK_FILES:
+            copy_crlf(os.path.join(ROOT, 'mods', source, n), os.path.join(DIST, 'Mods', pack))
     # The fonts of [Display] HudText (scripts\\fonts): Ringbearer with the complete contents of its original archive (its
     # licence allows free distribution only that way), Village (freeware, Mark F. Heiman) with its author's read-me.
-    # Cinzel (mods/widescreen/fonts/Cinzel) is kept private by the owner's decision of 2026-11-03: not in the zip, not in the public export.
+    # Cinzel (mods/hud/fonts/Cinzel) is kept private by the owner's decision of 2026-11-03: not in the zip, not in the public export.
     for face in ('Ringbearer', 'Village'):
-        shutil.copytree(os.path.join(ROOT, 'mods', 'widescreen', 'fonts', face), os.path.join(DIST, 'scripts', 'fonts', face))
+        shutil.copytree(os.path.join(ROOT, 'mods', 'hud', 'fonts', face), os.path.join(DIST, 'scripts', 'fonts', face))
     if with_controller:   # opt-in preview: a folder beside scripts\, never loaded until the player copies it in
         opt = os.path.join(DIST, 'Optional - controller')
         os.makedirs(opt)
@@ -153,22 +207,15 @@ def build(with_controller=False):
         copy_crlf(os.path.join(ROOT, 'mods', 'controller', 'DS2Controller.ini'), opt)
         with open(os.path.join(opt, 'README.txt'), 'w', newline='\r\n') as f:
             f.write(CONTROLLER_README)
-    z = DIST + '.zip'
-    with zipfile.ZipFile(z, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for base, _, files in sorted(os.walk(DIST)):
-            for n in sorted(files):
-                full = os.path.join(base, n)
-                zf.write(full, os.path.relpath(full, DIST))   # files at the root: extract straight into the game folder
-    print('built', DIST, 'and', z)
-
-
-def sha(p):
-    return hashlib.sha256(open(p, 'rb').read()).hexdigest()
+    hd = Path(DIST).with_name(Path(ARCHIVES[1]).stem)
+    build_hd(hd, ROOT)
+    write_zip(Path(DIST))
+    write_zip(hd)
 
 
 def ours(folder):
     vd = os.path.join(folder, 'version.dll')
-    return not os.path.exists(vd) or sha(vd) == sha(os.path.join(DIST, 'version.dll'))
+    return not os.path.exists(vd) or sha256(vd) == sha256(os.path.join(DIST, 'version.dll'))
 
 
 def install(game):

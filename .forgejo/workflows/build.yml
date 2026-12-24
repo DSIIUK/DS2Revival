@@ -1,6 +1,5 @@
-# Builds the player package (DS2Revival.zip) from source: on every push to main (and to the ci branch, for
-# testing CI changes) as a workflow artifact, and for every v* tag as a release with DS2Revival.zip and
-# DS2Revival.zip.sha256 attached. Cross-compiled on Linux by tools/ci_build.py: clang-cl + lld-link against
+# Build separate core and HD artifacts with checksums. Version tags also publish all four files.
+# Cross-compiled on Linux by tools/ci_build.py with clang-cl and lld-link against
 # the MSVC CRT and Windows SDK fetched by xwin, same flags as mods/build.py with MSVC on Windows.
 # Runner: the project's own self-hosted Forgejo runner on git.dsii.uk (label dsii; Docker-in-Docker).
 name: build
@@ -20,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0, pinned
 
+      - name: Check release or numbered beta tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-beta[1-9][0-9]*)?$'
+
       - name: Install clang 20 and lld 20 (Ubuntu 24.04 packages)
         run: |
           apt-get update -qq
@@ -38,13 +42,29 @@ jobs:
       - name: Build
         run: python3 tools/ci_build.py
 
-      - name: Upload artifact
+      - name: Verify package separation and checksums
+        run: |
+          python3 -I tools/test_packages.py
+          cd dist
+          sha256sum -c DS2Revival.zip.sha256 DS2Revival-HD.zip.sha256
+
+      - name: Upload core
         uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5  # v3.2.1, pinned (v4 does not work on Forgejo)
         with:
           name: DS2Revival
+          if-no-files-found: error
           path: |
             dist/DS2Revival.zip
             dist/DS2Revival.zip.sha256
+
+      - name: Upload optional artwork
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5  # v3.2.1, pinned (v4 does not work on Forgejo)
+        with:
+          name: DS2Revival-HD
+          if-no-files-found: error
+          path: |
+            dist/DS2Revival-HD.zip
+            dist/DS2Revival-HD.zip.sha256
 
       - name: Mirror code and tags to GitHub
         # only the public repository (dsii/DS2Revival, the export) is mirrored; never this workflow's copy in the private repository
@@ -61,4 +81,7 @@ jobs:
           # the job's own short-lived token (this repository only, expires with the job); no stored secret
           RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MIRROR_GITHUB_TOKEN: ${{ secrets.MIRROR_GITHUB_TOKEN }}
-        run: python3 tools/ci_release.py --notes .forgejo/release-notes.md --github-mirror DSIIUK/DS2Revival "${{ github.ref_name }}" dist/DS2Revival.zip dist/DS2Revival.zip.sha256
+        run: >-
+          python3 tools/ci_release.py --notes .forgejo/release-notes.md --github-mirror DSIIUK/DS2Revival
+          "$GITHUB_REF_NAME" dist/DS2Revival.zip dist/DS2Revival.zip.sha256
+          dist/DS2Revival-HD.zip dist/DS2Revival-HD.zip.sha256

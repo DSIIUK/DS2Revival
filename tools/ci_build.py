@@ -1,8 +1,8 @@
-"""Build a release package (dist/<name>.zip + .sha256) from source with clang-cl on Linux (CI).
+"""Build release packages (dist/<name>.zip + .sha256) from source with clang-cl on Linux (CI).
 
 usage: python3 tools/ci_build.py [--project ds2|se2] [--version TAG] [--toolchain DIR] [--winsysroot DIR]
        python3 tools/ci_build.py --cache-key
---project (default ds2): ds2 = DS2Revival.zip (the game plugins, tools/package.py); se2 = SE2-Revival.zip
+--project (default ds2): ds2 = DS2Revival.zip and DS2Revival-HD.zip (tools/package.py); se2 = SE2-Revival.zip
 (DS2Toolkit + BWCompat for Siege Editor 2, tools/package_toolkit.py). --version TAG (se2) names the release in the
 package's README.txt. The same package as mods/build.py + the packaging script on Windows with MSVC, cross-compiled:
  1. xwin (pinned release, SHA-256 checked) downloads the x86 MSVC CRT and Windows SDK at pinned versions
@@ -13,7 +13,7 @@ package's README.txt. The same package as mods/build.py + the packaging script o
  3. mods/build.py --clang: the project's plugins (ds2: the shipped game plugins, not ds2dev; se2: DS2Toolkit and
     BWCompat), same flags as the MSVC build.
  4. Checks every plugin: PE32 x86 DLL, static CRT (no MSVCP/VCRUNTIME/UCRT/api-ms-win-crt imports).
- 5. The packaging script -> dist/<name>/ and dist/<name>.zip; dist/<name>.zip.sha256.
+ 5. Package each download as dist/<name>.zip with a matching dist/<name>.zip.sha256.
 Needs python3, clang and lld 19 or newer (the MSVC STL rejects older Clang): clang-cl or clang, and lld-link,
 on PATH or in /usr/lib/llvm-<n>/bin.
 """
@@ -30,10 +30,10 @@ LOADER_URL = 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/downloa
 LOADER_ZIP_SHA256 = '952cebfc30d525afc2bdbaca954329d405ded3aa688a83027354dae14dfd5c5f'
 LOADER_DLL_SHA256 = 'd5a059aa467a7a7127c8f6169f79fa63ff0f55986ee9eb2fd9a281bebf2aa2e6'   # x86 dinput8.dll
 MIN_CLANG = 19
-# project -> plugins (build/mods/<name>.asi), mods/build.py selection, packaging script (tools/), zip in dist/
+# DS2's packager owns both outputs. The editor still produces a single archive.
 PROJECTS = {
     'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI'],
-                select=['--release'], package='package.py', zip='DS2Revival.zip', versioned=False),
+                select=['--release'], package='package.py', versioned=False),
     'se2': dict(plugins=['DS2Toolkit', 'BWCompat'], select=['--only', 'DS2Toolkit,BWCompat'],
                 package='package_toolkit.py', zip='SE2-Revival.zip', versioned=True),
 }
@@ -173,7 +173,7 @@ def check_plugins(plugins):
         if not 1262304000 <= stamp <= time.time() + 86400:   # 2010 .. tomorrow: a real build date, not a hash
             sys.exit('%s: PE timestamp %#x is not a plausible build date' % (path, stamp))
         ref = os.environ.get('GITHUB_REF_NAME', '')
-        if re.fullmatch(r'v\d+(\.\d+)+', ref) and ref[1:].encode('utf-16-le') not in raw:   # a tag build carries its version
+        if re.fullmatch(r'v\d+(\.\d+)+(-beta\d+)?', ref) and ref[1:].encode('utf-16-le') not in raw:   # a tag build carries its version
             sys.exit('%s: version resource does not carry the tag %s' % (path, ref))
         if machine != 0x14C or not dll:
             sys.exit('%s: not an x86 DLL (machine %#x)' % (path, machine))
@@ -201,6 +201,12 @@ def main():
     check_plugins(project['plugins'])
     version = ['--version', a[a.index('--version') + 1]] if '--version' in a and project['versioned'] else []
     subprocess.run([sys.executable, os.path.join(ROOT, 'tools', project['package'])] + version, check=True)
+    if project is PROJECTS['ds2']:
+        # package.py writes and hashes both archives on Windows and in CI.
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        from pack_layout import verify_checksums
+        verify_checksums(os.path.join(ROOT, 'dist'))
+        return
     z = os.path.join(ROOT, 'dist', project['zip'])
     digest = hashlib.sha256(open(z, 'rb').read()).hexdigest()
     with open(z + '.sha256', 'w', newline='\n') as f:

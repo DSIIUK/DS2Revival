@@ -29,6 +29,9 @@
 //   * removed keys, once (settings version 8): 1.5.3 wrote [Online] HubServer / HubPort and [Multiplayer] Dedicated / DedicatedFps by
 //     mistake (experimental work that is not in the download). A file below version 8 loses them with their comment lines and the
 //     emptied [Online] section, but only while they still hold the values 1.5.3 wrote; a group with a value you set stays as it is.
+//   * removed keys, once (settings version 11): the RTX Remix profile was taken out of the mod ([Graphics] Renderer, RemixSky, RemixSkipOffscreen,
+//     RemixCursor, RemixMenuLight; 1.2.0 / 1.2.1 files kept them in [Display]). A file below version 11 loses them with their comment lines,
+//     but only while every one of them still holds the shipped value; a group with a value you set (Renderer=remix) stays as it is.
 // Not done for a UTF-16 file (it is left exactly as it is) or in a test instance of the ds2dev harness (DS2DEV_DOCS
 // is set: developer tools write per-plugin inis there between runs; DS2_SETTINGS_AUTOCREATE=1 switches it on).
 #pragma once
@@ -157,9 +160,8 @@ inline bool SameValue(const std::string& a, const std::string& b) {
 
 // The GPU options that moved from [Display] to [Graphics] (a graphics plugin is split off from the display one).
 // The plugin reads [Graphics] first and falls back to [Display].
-constexpr const char* kGpuKeys[] = {"antialiasing", "menuantialiasing", "sharpen", "ssao", "ssaoradius", "ssaointensity", "anisotropy",
-                                    "texturelodbias", "shaders", "shadowsize", "portraitfix", "finerglow", "renderer", "remixsky",
-                                    "remixskipoffscreen", "remixcursor", "remixmenulight"};
+constexpr const char* kGpuKeys[] = {"antialiasing", "hdlighting", "menuantialiasing", "sharpen", "ssao", "ssaoradius", "ssaointensity", "anisotropy",
+                                    "texturelodbias", "shaders", "shadowsize", "portraitfix", "finerglow"};
 inline bool IsGpuKey(const std::string& lowerKey) {
     for (const char* k : kGpuKeys) if (lowerKey == k) return true;
     return false;
@@ -172,7 +174,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 10;   // 10: hero inventory pages off by default (InventoryPages 9 -> 1; items on extra pages move to the Storage Vault); 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 11;   // 11: the RTX Remix profile is taken out; its [Graphics] keys are removed once (RemoveRemixProfile); 10: hero inventory pages off by default (InventoryPages 9 -> 1; items on extra pages move to the Storage Vault); 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -603,6 +605,38 @@ inline std::vector<std::string> RemoveStock153(Doc& d) {
     return done;
 }
 
+// ---- the RTX Remix profile, taken out again (settings version 11) ----------------------------------------------------------
+// The profile was never configured or tested properly in game and is not in the mod any more. Every file written by a release with it
+// holds [Graphics] Renderer=auto, RemixSky=1, RemixSkipOffscreen=1, RemixCursor=1 and RemixMenuLight=0.10,0.022,0.013 (the same values in
+// every release; the 1.2.0 / 1.2.1 files had them in [Display]). RemoveRemixProfile takes each group out the way RemoveStock153 does:
+// only while every key of it that is present still holds the shipped value, with the shipped comment lines above each key. A group with a
+// value the player set (Renderer=remix, Renderer=d3d9) stays exactly as it is and is logged. Run it for a file below settings version 11.
+constexpr StockKey kStockRemixGraphics[] = {{"Graphics", "Renderer", "auto"},
+                                            {"Graphics", "RemixSky", "1"},
+                                            {"Graphics", "RemixSkipOffscreen", "1"},
+                                            {"Graphics", "RemixCursor", "1"},
+                                            {"Graphics", "RemixMenuLight", "0.10,0.022,0.013"}};
+constexpr StockKey kStockRemixDisplay[] = {{"Display", "Renderer", "auto"},
+                                           {"Display", "RemixSky", "1"},
+                                           {"Display", "RemixSkipOffscreen", "1"},
+                                           {"Display", "RemixCursor", "1"},
+                                           {"Display", "RemixMenuLight", "0.10,0.022,0.013"}};
+
+inline std::vector<std::string> RemoveRemixProfile(Doc& d) {
+    std::vector<std::string> done;
+    std::string kept;
+    for (int legacy = 0; legacy < 2; ++legacy) {
+        kept.clear();
+        const bool removed = legacy ? EraseStockGroup(d, kStockRemixDisplay, kept) : EraseStockGroup(d, kStockRemixGraphics, kept);
+        const char* where = legacy ? "[Display]" : "[Graphics]";
+        if (removed)
+            done.push_back(std::string(where) + " Renderer / RemixSky / RemixSkipOffscreen / RemixCursor / RemixMenuLight removed (the RTX Remix profile is not in the mod any more; they held the default values)");
+        else if (!kept.empty())
+            done.push_back(kept + " is your own value - the RTX Remix settings stay as they are (the plugins no longer read them)");
+    }
+    return done;
+}
+
 // ---- files ----------------------------------------------------------------------------------------------------------
 inline bool ReadAll(const std::string& path, std::string& out) {
     HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -892,6 +926,8 @@ inline void Ensure(const std::string& gameDir, const std::string& scriptsDir, co
     std::vector<std::string> upgraded = UpgradeDefaults(doc);   // before MergeMissing (see there)
     if (version < 8)   // 1.5.3's keys, once; told with the upgrade messages
         for (const std::string& r : RemoveStock153(doc)) upgraded.push_back(r);
+    if (version < 11)   // the RTX Remix profile's keys, once; told with the upgrade messages
+        for (const std::string& r : RemoveRemixProfile(doc)) upgraded.push_back(r);
     CommentRefresh comments = RefreshComments(doc, tmpl);       // (before MergeMissing too: what that adds already has the new text)
     std::vector<std::string> moved;
     std::vector<std::string> added = MergeMissing(doc, tmpl, moved);

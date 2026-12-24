@@ -14,7 +14,7 @@ import glob, os, shutil, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'build', 'mods')
 # source folder -> plugin name (build/mods/<name>.asi)
-PLUGINS = {'multiplayer': 'DS2Multiplayer', 'widescreen': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
+PLUGINS = {'multiplayer': 'DS2Multiplayer', 'fixes/display': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
            'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly', 'reconfs': 'DS2ReconFS', 'reconnema': 'DS2ReconNema', 'reconnamingkey': 'DS2ReconNamingKey', 'reconfilesys2': 'DS2ReconFilesys2', 'reconfueltext': 'DS2ReconFuelText', 'reconfuellqd': 'DS2ReconFuelLqd', 'reconsno': 'DS2ReconSno', 'reconnemakeys': 'DS2ReconNemaKeys', 'reconimages': 'DS2ReconImages', 'online': 'DS2Online', 'revivalui': 'DS2RevivalUI', 'reconcamera': 'DS2ReconCamera', 'reconworldmap': 'DS2ReconWorldMap'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
 RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI']   # the plugins of scripts\ in the zip (tools/package.py)
@@ -32,6 +32,39 @@ VSWHERE_DIR = r'C:\Program Files (x86)\Microsoft Visual Studio\Installer'
 # without it the plugin is built XInput-only (-DPAD_SDL is what switches the SDL backend on).
 SDL_DIR = os.path.join(ROOT, 'build', 'sdl3')
 SDL_LIBS = 'winmm.lib imm32.lib ole32.lib oleaut32.lib setupapi.lib version.lib cfgmgr32.lib shell32.lib'.split()
+
+
+# Additional source folders relative to mods/. Each compiles into the named
+# entry point's ASI. Keep globs shallow so tests and vendored sources stay out.
+FEATURE_DIRS = {
+    'brokenworld': ('bwlaunch', 'bwperformance', 'bwinput', 'kerth', 'savecompat'),
+    'revivalui': ('options', 'revivalmenu'),
+    'multiplayer': ('directplay', 'identity', 'lobby', 'network', 'news', 'relay'),
+    'graphics': ('filtering', 'glow', 'portraits/capture', 'postfx', 'shaders', 'shadows'),
+    # Display fixes retain their own ASI for independent loading and existing installations.
+    'fixes/display': ('camera', 'hud', 'menus', 'portraits'),
+    'fixes': ('diagnostics', 'gameplay', 'input', 'performance', 'radar', 'saves', 'startup', 'text', 'vault'),
+    'modloader': ('bestiary', 'datapatch', 'gltf', 'portraits/models'),
+}
+
+
+def source_files(folder, suffixes=('cpp',)):
+    """Resolve a plugin's sources for both compilers, the export and source audits."""
+    files = []
+    objects = {}
+    for part in (folder,) + FEATURE_DIRS.get(folder, ()):
+        directory = os.path.join(ROOT, 'mods', part)
+        if not os.path.isdir(directory):
+            raise FileNotFoundError('Missing source folder for %s: %s' % (folder, directory))
+        for ext in suffixes:
+            for path in glob.glob(os.path.join(directory, '*.' + ext)):
+                if ext in ('cpp', 'c'):
+                    obj = os.path.splitext(os.path.basename(path))[0].casefold()
+                    if obj in objects:
+                        raise ValueError('Object name collision: %s and %s' % (objects[obj], path))
+                    objects[obj] = path
+                files.append(path)
+    return sorted(files, key=os.path.basename)
 
 
 def extras(folder):
@@ -64,7 +97,7 @@ def version_res(name, objdir):
 
 def build(folder, name):
     srcdir = os.path.join(ROOT, 'mods', folder)
-    srcs = ' '.join('"%s"' % s for s in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))) + sorted(glob.glob(os.path.join(srcdir, '*.c'))))   # .c: reconfs compiles zlib as C
+    srcs = ' '.join('"%s"' % s for s in source_files(folder, ('cpp', 'c')))   # .c: reconfs compiles zlib as C
     obj = os.path.join(OUT, 'obj', name) + '/'  # not os.sep: a trailing \" escapes the quote for cl
     os.makedirs(obj, exist_ok=True)
     out = os.path.join(OUT, name + '.asi')
@@ -149,9 +182,12 @@ def build_clang(folder, name, sysroot):
     objdir = os.path.join(OUT, 'obj-clang', name)
     os.makedirs(objdir, exist_ok=True)
     objs = []
-    for src in sorted(glob.glob(os.path.join(srcdir, '*.cpp'))):
+    for src in source_files(folder):
         obj = os.path.join(objdir, os.path.splitext(os.path.basename(src))[0] + '.obj')
-        if run(cc + ['--target=i686-pc-windows-msvc', '/winsysroot', sysroot] + CFLAGS + xflags + CLANG_QUIET +
+        # i686 clang-cl omits SSE by default. Only the fixed portrait filter
+        # needs its four-wide float intrinsics.
+        simd = ['-msse'] if os.path.basename(src) == 'portrait_fixed.cpp' else []
+        if run(cc + ['--target=i686-pc-windows-msvc', '/winsysroot', sysroot] + CFLAGS + xflags + simd + CLANG_QUIET +
                ['/c', '/Fo' + obj, '--', src]):
             sys.exit('compile of %s failed' % src)
         objs.append(obj)

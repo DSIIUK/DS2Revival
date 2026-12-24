@@ -8,7 +8,6 @@
 // and the other only registers callbacks. Anti-aliasing runs at the world-finished point, priority 100: after the HUD
 // scale's setup (0) and before photo mode's picture (200), which therefore shows the anti-aliased world.
 #include "../common/d3dhub.h"
-#include "../common/gfxcfg.h"
 #include "../common/plugin.h"
 
 namespace gfx {
@@ -66,13 +65,6 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (!ds2::StartPlugin(self, "DS2Graphics", plugin)) return TRUE;
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);   // [Graphics]; older files keep the keys in [Display] (read as the fallback)
-    char renderer[16];
-    ini.String("Graphics", "Renderer", "auto", renderer, sizeof(renderer), "Display");
-    if (ds2::RemixProfile(renderer)) {
-        ds2::log().Write("graphics: RTX Remix profile (Renderer): AntiAliasing=off, Sharpen=0, SSAO=off, Anisotropy=0, TextureLodBias=0, "
-                         "Shaders=game, ShadowSize=game, PortraitFix=0 - DS2Graphics leaves the game alone");
-        return TRUE;
-    }
     gfx::glow::Install(ini);   // code patch too (FinerGlow)
     g_samplers = gfx::tweaks::Wanted(ini);   // also installs the code patches (Shaders, PortraitFix, ShadowSize)
     g_post = gfx::post::Wanted(ini);
@@ -104,8 +96,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
     if (!section || !key || !value || _stricmp(section, "Graphics") != 0) return 0;
-    if (!_strnicmp(key, "Remix", 5)) return 0;   // the Remix profiles keys belong to DS2Widescreen
-    if (!g_samplers && !g_post) return -1;   // nothing of this plugin runs (Remix profile, or everything off at start-up)
+    if (!g_samplers && !g_post) return -1;   // nothing of this plugin runs (everything off at start-up)
     int r = gfx::post::ApplyLive(key, value);
     if (r == 0) r = gfx::tweaks::ApplyLive(key, value);
     return r;

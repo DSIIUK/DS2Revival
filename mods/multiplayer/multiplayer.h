@@ -5,6 +5,17 @@
 
 namespace mp {
 
+void InstallLoopback();
+void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe);
+void InstallStaging(const ds2::Ini& ini);
+void InstallNetwork(const ds2::Ini& ini);
+void InstallLobbyServer(const ds2::Ini& ini, ds2::Exe exe);
+void InstallSteamMenuFixes(const ds2::Ini& ini);
+
+int ApplySingleLanAddress(bool on);
+int ApplyDirectConnectTimeout(const char* value);
+int ApplyLobbySetting(const char* key, bool on);
+
 // Private harness only: DS2DEV_DOCS plus DS2DEV_LOOPBACK=1. Never changes player networking.
 bool TestLoopback();
 unsigned long TestLoopbackNet();   // network-order address of this instance's loopback (DS2DEV_LOOPBACK=1 or 127.x.y.z)
@@ -25,7 +36,10 @@ struct NewsTarget {                       // where NewsUrl points
     bool secure;
 };
 void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target);   // news_ui.cpp: banner text, button, dialog
+bool NewsBannerPatched();               // news_ui.cpp: the banner text, button and dialog are ours (only then is the check marked as the plugin's)
 void ReadSeen(char* out, size_t cap);     // the news item the player last opened ("" = none)
+bool RevivalVersion(char* out, size_t cap);   // news_ui.cpp: installed DS2 Revival version ("1.6.0" or "1.6.0-beta2"), false for 0.0.0 dev builds
+bool ReadRevivalVersionNums(int* major, int* minor, int* patch, int* beta);   // beta: 0 = a release, N = betaN of it
 
 // A joiner whose game differs from the host's (exe file, version) gets a message and is returned to the game list instead of
 // hanging in the staging area (version_check.cpp, roadmap R8): [Multiplayer] JoinVersionMessage.

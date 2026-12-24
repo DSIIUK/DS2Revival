@@ -80,6 +80,10 @@ struct Callbacks {
     // begin = true just before the call (`radar` = the UIRadar), false right after it (after the interface layer was unbound). A plugin that
     // only wants to know "the radar is being drawn" (to look at its draw calls) uses this. A hub of an older build ignores this member.
     void (*RadarCall)(IDirect3DDevice9* dev, void* radar, bool begin) = nullptr;
+    // Around the frame's Present, for every registrant that sets it: begin = true after the Frame callbacks, just before the Present (with what the
+    // plugin that replaces the call draws for it), false when it has returned. No plugin of ours hooks the device's Present slot for this: a slot
+    // hook is put back every frame, over an overlay's own hook. A hub of an older build ignores this member.
+    void (*PresentCall)(IDirect3DDevice9* dev, bool begin) = nullptr;
 };
 
 struct Api {
@@ -93,24 +97,28 @@ struct Api {
     // Flip-model presentation: a Direct3D 9Ex device with D3DSWAPEFFECT_FLIPEX (d3dflip.h). Must be set before the game creates its
     // Direct3D object. Check `size` before calling.
     void (*SetFlipModel)(bool on);
+    // The game's device without D3DCREATE_MULTITHREADED ([Fixes] SkipDeviceLock). Only for the plugin that keeps the game's texture loader thread off the
+    // device (mods/performance/texfill.cpp), after its own hooks are registered. Check `size` before calling.
+    void (*SetSingleThread)(bool on);
 };
 inline bool HasReuse(const Api* api) { return api && api->size >= offsetof(Api, SetReuseDevice) + sizeof(void*) && api->SetReuseDevice; }
 inline bool HasFlip(const Api* api) { return api && api->size >= offsetof(Api, SetFlipModel) + sizeof(void*) && api->SetFlipModel; }
+inline bool HasSingleThread(const Api* api) { return api && api->size >= offsetof(Api, SetSingleThread) + sizeof(void*) && api->SetSingleThread; }
 
 namespace impl {
 
-constexpr int kMax = 16;   // (was 8: the default plugin set registers ten callbacks, so the last ones - photo mode's world-finished point - were dropped)
+constexpr int kMax = 32;   // (the core plugins register up to 15; was 8: the default plugin set registers ten callbacks, so the last ones - photo mode's world-finished point - were dropped)
 inline Callbacks g_cb[kMax];
 inline int g_n = 0;
 inline bool g_revalidate = true;
 inline IDirect3DDevice9* g_device = nullptr;   // the device the game created last
 // ReuseDevice: the device we keep alive with a reference of our own, and what it was created with.
 inline bool g_reuse = false;
-// TEST ONLY (DS2_SINGLE_THREAD_DEVICE=1, no setting): the game asks for D3DCREATE_MULTITHREADED (behavior flags 0x46); with the flag Direct3D 9 / DXVK take a
+// [Fixes] SkipDeviceLock: the game asks for D3DCREATE_MULTITHREADED (behavior flags 0x46); with the flag Direct3D 9 / DXVK take a
 // lock around every device call, 10-20% of the main thread (docs/analysis/main-thread-profile.md). The flag is only safe to drop with the texture-fill
-// marshalling of DS2Fixes (texfill.cpp), which the same variable turns on: one game thread locks textures while the main thread draws
-// (docs/analysis/single-thread-device.md).
-inline const bool g_singleThread = GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0) != 0;
+// marshalling of DS2Fixes (texfill.cpp): one game thread locks textures while the main thread draws (docs/analysis/single-thread-device.md). So nothing
+// but that module sets this, once its hooks are registered, and it needs the per-frame hook check (RevalidateHooks): a lost hook would be a race.
+inline bool g_singleThread = false;
 struct Kept {
     IDirect3DDevice9* dev = nullptr;
     IDirect3D9* d3d = nullptr;
@@ -554,7 +562,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
     HRESULT hr = WithAdjustedParams(
         pp,
         [&](D3DPRESENT_PARAMETERS* p) {
-            const DWORD behavior = g_singleThread ? flags & ~static_cast<DWORD>(D3DCREATE_MULTITHREADED) : flags;
+            const DWORD behavior = g_singleThread && g_revalidate ? flags & ~static_cast<DWORD>(D3DCREATE_MULTITHREADED) : flags;
             HRESULT made = D3D_OK;
             if (flip::CreateDevice(d3d, adapter, type, focus, behavior, p, out, &made)) return made;   // FlipModel: an Ex device
             flip::NormalDevice();
@@ -622,8 +630,13 @@ inline HRESULT __stdcall HubPresent(void* device) {
     // drawn wrong); only the device's own Present is replaced by a call that does nothing and succeeds, as a working one does.
     if (skip) present = SkippedPresent;
     for (int i = 0; i < g_n; ++i)
-        if (g_cb[i].Present) return g_cb[i].Present(dev, present);
-    return present(device, nullptr, nullptr, nullptr, nullptr);
+        if (g_cb[i].PresentCall) g_cb[i].PresentCall(dev, true);
+    int by = 0;
+    while (by < g_n && !g_cb[by].Present) ++by;
+    const HRESULT hr = by < g_n ? g_cb[by].Present(dev, present) : present(device, nullptr, nullptr, nullptr, nullptr);
+    for (int i = 0; i < g_n; ++i)
+        if (g_cb[i].PresentCall) g_cb[i].PresentCall(dev, false);
+    return hr;
 }
 
 inline void __fastcall HookRadar(void* self, void* edx) {
@@ -705,7 +718,7 @@ inline DWORD Register(const Callbacks* cb) {
     g_cb[at] = c;
     bool needWorld = c.WorldFinished || c.BindInterface || c.RadarCall;
     bool needDevice = c.BeforeCreate || c.AdjustParams || c.Created || c.BeforeReset || c.AfterReset || c.ResetFailed || needWorld;
-    bool needPresent = c.Frame || c.Present || c.SkipPresent;
+    bool needPresent = c.Frame || c.Present || c.SkipPresent || c.PresentCall;
     DWORD have = 0;
     if (needDevice && InstallDevice()) have |= kHaveDevice;
     if (needPresent && InstallPresent()) have |= kHavePresent;
@@ -723,7 +736,9 @@ inline void SetFlipModel(bool on) {
     if (on) InstallDevice();   // (the Direct3DCreate9 import must be ours even when no plugin has a device callback)
 }
 
-inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel};
+inline void SetSingleThread(bool on) { g_singleThread = on; }
+
+inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel, SetSingleThread};
 
 }  // namespace impl
 
