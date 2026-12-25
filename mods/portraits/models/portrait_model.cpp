@@ -10,43 +10,46 @@
 namespace portrait {
 namespace {
 struct Camera {
-    float y, z, span, yaw, pitch;
+    float y, z, span, yaw, pitch;   // the point in the middle, the width shown, degrees
+    float x = 0, roll = 0;          // picture offset to the right (same units as y), clockwise tilt in degrees
 };
 struct Subject {
     const char *icon, *mesh, *skin, *suit, *cloth;
-    Camera camera;
+    Camera camera, cameraBW;   // Broken World has its own pictures of seven companions and shows another part of every icon
     bool expansion;
 };
 // Paths relative to art/{meshes,bitmaps}/characters. The keys come from
 // the party templates' portrait_icon, custom_head and aspect texture slots.
 // Use the expansion's separate pack mule even though its icon is shared.
+// The cameras are fitted to the game's own 64x64 icons (angle, size and place):
+// see "Cameras" in the portrait skill's references/models.md.
 // clang-format off
 constexpr Subject subjects[] = {
-    {"i_ic_c_amren", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_amren", "good_a_heroes/elf_male/b_c_gah_em_skin_amren", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_12", {1.666f, 0.030f, 0.328f, -5.000f, 1.000f}, false},
-    {"i_ic_c_deru", "good_a_heroes/armor_2/helmets/dryad/m_c_gah_amr_hlmt_dd_deru", "good_a_heroes/dryad/b_c_gah_dd_head_deru_01_31", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_31", {1.587f, 0.020f, 0.313f, 5.000f, 2.000f}, false},
-    {"m_i_p-e-drevin", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_head-03", "good_a_heroes/elf_male/b_c_gah_em_skin_03_12_npc", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_12", {1.690f, -0.040f, 0.338f, 2.000f, 3.000f}, false},
-    {"m_i_p-e-finala02", "good_a_heroes/armor_2/helmets/elf_female/m_c_gah_amr_hlmt_ef_finala", "good_a_heroes/elf_female/b_c_gah_ef_skin_finala", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_12", {1.585f, 0.040f, 0.344f, -8.000f, 2.000f}, false},
-    {"i_ic_c_lothar", "good_a_heroes/armor_2/helmets/half_giant/m_c_gah_amr_hlmt_hg_lothar", "good_a_heroes/half_giant/b_c_gah_hg_skin_lothar", "half-giant/m_c_gah_amr_suit_hg_a1", "half-giant/type1/b_c_gah_amr_suit_hg_a1_012_23", {1.633f, 0.030f, 0.422f, 15.000f, 2.000f}, false},
-    {"i_ic_c_eva", "good_a_heroes/armor_2/helmets/human_female/m_c_gah_amr_hlmt_hf_evangeline", "good_a_heroes/human_female/b_c_gah_hf_skin_evangeline", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_01", {1.567f, 0.020f, 0.360f, 6.000f, 3.000f}, false},
-    {"i_ic_c_sartan", "good_a_heroes/armor_2/helmets/half_giant/m_c_gah_amr_hlmt_hg_sartan", "good_a_heroes/half_giant/b_c_gah_hg_skin_sartan", "half-giant/m_c_gah_amr_suit_hg_a1", "half-giant/type1/b_c_gah_amr_suit_hg_a1_012_23", {1.655f, 0.020f, 0.329f, 8.000f, 2.000f}, false},
-    {"i_ic_c_taar", "good_a_heroes/armor_2/helmets/dryad/m_c_gah_amr_hlmt_dd_taar", "good_a_heroes/dryad/b_c_gah_dd_head_taar", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_33", {1.575f, 0.020f, 0.328f, 4.000f, 2.000f}, false},
-    {"i_ic_c_vix", "good_a_heroes/armor_2/helmets/human_male/m_c_gah_amr_hlmt_hm_head_vix", "good_a_heroes/human_male/b_c_gah_hm_skin_vix", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_01", {1.668f, 0.010f, 0.340f, 6.000f, 3.000f}, false},
-    {"m_i_edm-054", "evil_d_monsters/054/m_c_edm_054_pos_1", "evil_d_monsters/b_c_edm_054_02", nullptr, nullptr, {0.825f, 0.060f, 0.273f, 4.000f, 1.000f}, false},
-    {"m_i_edm-p-014", "evil_d_monsters/014/m_c_edm_014_pos_1", "evil_d_monsters/b_c_edm_014-02", nullptr, nullptr, {1.012f, 0.716f, 0.521f, 48.000f, 3.000f}, false},
-    {"m_i_edm-p-060", "evil_d_monsters/060/m_c_edm_060_pos_1", "evil_d_monsters/b_c_edm_060", nullptr, nullptr, {1.116f, 0.071f, 0.414f, 46.000f, 3.000f}, false},
-    {"m_i_edm-p-062", "evil_d_monsters/062/m_c_edm_062_pos_1", "evil_d_monsters/b_c_edm_62", nullptr, nullptr, {2.495f, 0.090f, 1.210f, 38.000f, 6.000f}, false},
-    {"m_i_edm-p-054", "evil_d_monsters/054/m_c_edm_054_pos_1", "evil_d_monsters/b_c_edm_054", nullptr, nullptr, {0.827f, 0.074f, 0.276f, 30.000f, 5.000f}, false},
-    {"m_i_edm-p-004", "evil_d_monsters/004/m_c_edm_004_pos_1", "evil_d_monsters/b_c_edm_004-02", nullptr, nullptr, {0.863f, 0.570f, 0.805f, 20.000f, 8.000f}, false},
-    {"m_i_edm-p-038", "evil_d_monsters/038/m_c_edm_038_pos_1", "evil_d_monsters/b_c_edm_038-02", nullptr, nullptr, {1.046f, 0.322f, 0.487f, 51.000f, 9.000f}, false},
-    {"m_i_edm-p-na-pm", "neutral_ambients/pack_mule/m_c_na_pm_pos_1", "neutral_ambients/b_c_na_pm_skin_02", nullptr, nullptr, {1.250f, 1.170f, 0.920f, 36.000f, 3.000f}, false},
-    {"m_i_edm-p-064", "evil_d_monsters/064/m_c_edm_064_pos_1", "evil_d_monsters/b_c_edm_64", nullptr, nullptr, {2.270f, 1.265f, 1.227f, 49.000f, 1.000f}, false},
-    {"m_i_edm-p-012", "evil_d_monsters/012/m_c_edm_012_pos_1", "evil_d_monsters/b_c_edm_012-02", nullptr, nullptr, {0.514f, 0.366f, 0.600f, 61.000f, 14.000f}, false},
-    {"i_ic_c_yoren", "good_a_heroes/armor_2/helmets/dwarf_male/m_c_gah_amr_hlmt_dm_yoren", "good_a_heroes/dwarf_male/b_c_gah_dm_skin_yoren", "dwarf_male/m_c_gah_amr_suit_dm_a4", "dwarf_male/type4/b_c_gah_amr_suit_dm_a4_016_41", {1.648f, 0.030f, 0.486f, 37.000f, 4.000f}, true},
-    {"i_ic_c_ressa", "good_a_heroes/armor_2/helmets/elf_female/m_c_gah_amr_hlmt_ef_ressa", "good_a_heroes/elf_female/b_c_gah_ef_skin_ressa", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_13", {1.575f, 0.010f, 0.380f, 16.000f, 3.000f}, true},
-    {"i_ic_c_celebhel", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_head-01", "good_a_heroes/elf_male/b_c_gah_em_npc-003", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_11", {1.655f, 0.000f, 0.360f, 6.000f, 3.000f}, true},
-    {"m_i_na_kohl", "evil_a_monsters/007/m_c_eam_007_pos_1", "neutral_ambients/b_c_na_kohl_pet", nullptr, nullptr, {1.770f, 1.386f, 1.333f, 39.000f, 5.000f}, true},
-    {"m_i_edm-p-na-pm", "neutral_ambients/packmule2/m_c_na_pm2_pos_1", "neutral_ambients/b_c_na_pm02_skin_01", nullptr, nullptr, {1.212f, 1.070f, 1.170f, 22.000f, 5.000f}, true},
-    {"m_i_na_pr", "neutral_ambients/packram/m_c_na_pr_pos_1", "neutral_ambients/b_c_na_pkrm01", nullptr, nullptr, {1.220f, 1.085f, 1.210f, 28.000f, 6.000f}, true},
+    {"i_ic_c_amren", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_amren", "good_a_heroes/elf_male/b_c_gah_em_skin_amren", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_12", {1.688f, 0.030f, 0.253f, 5.0f, -8.0f, -0.001f, 0.0f}, {1.675f, 0.030f, 0.268f, 5.0f, -8.0f, -0.002f, 0.0f}, false},
+    {"i_ic_c_deru", "good_a_heroes/armor_2/helmets/dryad/m_c_gah_amr_hlmt_dd_deru", "good_a_heroes/dryad/b_c_gah_dd_head_deru_01_31", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_31", {1.597f, 0.020f, 0.277f, 10.0f, 4.0f, 0.004f, 0.0f}, {1.580f, 0.020f, 0.298f, 10.0f, 4.0f, 0.004f, 0.0f}, false},
+    {"m_i_p-e-drevin", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_head-03", "good_a_heroes/elf_male/b_c_gah_em_skin_03_12_npc", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_12", {1.717f, -0.040f, 0.293f, 18.0f, 9.0f, 0.000f, 3.0f}, {1.700f, -0.040f, 0.318f, 18.0f, 9.0f, 0.000f, 3.0f}, false},
+    {"m_i_p-e-finala02", "good_a_heroes/armor_2/helmets/elf_female/m_c_gah_amr_hlmt_ef_finala", "good_a_heroes/elf_female/b_c_gah_ef_skin_finala", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_12", {1.617f, 0.040f, 0.223f, 2.0f, 9.0f, -0.021f, 1.0f}, {1.612f, 0.040f, 0.226f, 2.0f, 9.0f, -0.014f, 1.0f}, false},
+    {"i_ic_c_lothar", "good_a_heroes/armor_2/helmets/half_giant/m_c_gah_amr_hlmt_hg_lothar", "good_a_heroes/half_giant/b_c_gah_hg_skin_lothar", "half-giant/m_c_gah_amr_suit_hg_a1", "half-giant/type1/b_c_gah_amr_suit_hg_a1_012_23", {1.681f, 0.030f, 0.255f, 11.5f, -1.0f, -0.002f, 0.0f}, {1.667f, 0.030f, 0.274f, 11.5f, -1.0f, -0.001f, 0.0f}, false},
+    {"i_ic_c_eva", "good_a_heroes/armor_2/helmets/human_female/m_c_gah_amr_hlmt_hf_evangeline", "good_a_heroes/human_female/b_c_gah_hf_skin_evangeline", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_01", {1.580f, 0.020f, 0.232f, 10.0f, -1.0f, -0.024f, 4.0f}, {1.565f, 0.020f, 0.249f, 10.0f, -1.0f, -0.024f, 4.0f}, false},
+    {"i_ic_c_sartan", "good_a_heroes/armor_2/helmets/half_giant/m_c_gah_amr_hlmt_hg_sartan", "good_a_heroes/half_giant/b_c_gah_hg_skin_sartan", "half-giant/m_c_gah_amr_suit_hg_a1", "half-giant/type1/b_c_gah_amr_suit_hg_a1_012_23", {1.692f, 0.020f, 0.236f, 11.0f, -4.0f, 0.007f, 0.0f}, {1.676f, 0.020f, 0.256f, 11.0f, -4.0f, 0.011f, 0.0f}, false},
+    {"i_ic_c_taar", "good_a_heroes/armor_2/helmets/dryad/m_c_gah_amr_hlmt_dd_taar", "good_a_heroes/dryad/b_c_gah_dd_head_taar", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_33", {1.603f, 0.020f, 0.222f, -12.0f, 1.0f, -0.006f, -5.0f}, {1.598f, 0.020f, 0.225f, -12.0f, 1.0f, 0.002f, -5.0f}, false},
+    {"i_ic_c_vix", "good_a_heroes/armor_2/helmets/human_male/m_c_gah_amr_hlmt_hm_head_vix", "good_a_heroes/human_male/b_c_gah_hm_skin_vix", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_01", {1.690f, 0.010f, 0.243f, 3.0f, -10.0f, -0.001f, 0.0f}, {1.673f, 0.010f, 0.260f, 3.0f, -10.0f, -0.001f, 0.0f}, false},
+    {"m_i_edm-054", "evil_d_monsters/054/m_c_edm_054_pos_1", "evil_d_monsters/b_c_edm_054_02", nullptr, nullptr, {0.822f, 0.060f, 0.122f, -2.0f, 21.0f, -0.006f, 0.0f}, {0.819f, 0.060f, 0.124f, -2.0f, 21.0f, -0.002f, 0.0f}, false},
+    {"m_i_edm-p-014", "evil_d_monsters/014/m_c_edm_014_pos_1", "evil_d_monsters/b_c_edm_014-02", nullptr, nullptr, {0.991f, 0.716f, 0.353f, 43.0f, 4.0f, -0.036f, 1.0f}, {0.983f, 0.716f, 0.357f, 43.0f, 4.0f, -0.024f, 1.0f}, false},
+    {"m_i_edm-p-060", "evil_d_monsters/060/m_c_edm_060_pos_1", "evil_d_monsters/b_c_edm_060", nullptr, nullptr, {1.188f, 0.071f, 0.182f, 54.0f, -16.0f, -0.029f, -1.0f}, {1.184f, 0.071f, 0.184f, 54.0f, -16.0f, -0.023f, -1.0f}, false},
+    {"m_i_edm-p-062", "evil_d_monsters/062/m_c_edm_062_pos_1", "evil_d_monsters/b_c_edm_62", nullptr, nullptr, {2.521f, 0.090f, 0.479f, 48.0f, -7.0f, 0.029f, 0.0f}, {2.510f, 0.090f, 0.484f, 48.0f, -7.0f, 0.046f, 0.0f}, false},
+    {"m_i_edm-p-054", "evil_d_monsters/054/m_c_edm_054_pos_1", "evil_d_monsters/b_c_edm_054", nullptr, nullptr, {0.840f, 0.074f, 0.140f, 31.0f, 7.0f, 0.005f, 1.0f}, {0.837f, 0.074f, 0.142f, 31.0f, 7.0f, 0.010f, 1.0f}, false},
+    {"m_i_edm-p-004", "evil_d_monsters/004/m_c_edm_004_pos_1", "evil_d_monsters/b_c_edm_004-02", nullptr, nullptr, {0.922f, 0.570f, 0.581f, 52.0f, 12.0f, 0.070f, 0.0f}, {0.909f, 0.570f, 0.587f, 52.0f, 12.0f, 0.090f, 0.0f}, false},
+    {"m_i_edm-p-038", "evil_d_monsters/038/m_c_edm_038_pos_1", "evil_d_monsters/b_c_edm_038-02", nullptr, nullptr, {1.047f, 0.322f, 0.312f, 37.0f, -13.0f, -0.038f, 1.0f}, {1.040f, 0.322f, 0.315f, 37.0f, -13.0f, -0.027f, 1.0f}, false},
+    {"m_i_edm-p-na-pm", "neutral_ambients/pack_mule/m_c_na_pm_pos_1", "neutral_ambients/b_c_na_pm_skin_02", nullptr, nullptr, {1.138f, 1.170f, 0.520f, 31.0f, -8.0f, -0.015f, -2.0f}, {1.126f, 1.170f, 0.526f, 31.0f, -8.0f, 0.002f, -2.0f}, false},
+    {"m_i_edm-p-064", "evil_d_monsters/064/m_c_edm_064_pos_1", "evil_d_monsters/b_c_edm_64", nullptr, nullptr, {2.227f, 1.265f, 1.170f, 48.0f, -1.0f, 0.020f, -1.0f}, {2.201f, 1.265f, 1.183f, 48.0f, -1.0f, 0.060f, -1.0f}, false},
+    {"m_i_edm-p-012", "evil_d_monsters/012/m_c_edm_012_pos_1", "evil_d_monsters/b_c_edm_012-02", nullptr, nullptr, {0.507f, 0.366f, 0.342f, 38.0f, 10.0f, -0.110f, 1.0f}, {0.500f, 0.366f, 0.346f, 38.0f, 10.0f, -0.099f, 1.0f}, false},
+    {"i_ic_c_yoren", "good_a_heroes/armor_2/helmets/dwarf_male/m_c_gah_amr_hlmt_dm_yoren", "good_a_heroes/dwarf_male/b_c_gah_dm_skin_yoren", "dwarf_male/m_c_gah_amr_suit_dm_a4", "dwarf_male/type4/b_c_gah_amr_suit_dm_a4_016_41", {}, {1.663f, 0.030f, 0.450f, 42.0f, -3.0f, -0.010f, 1.0f}, true},
+    {"i_ic_c_ressa", "good_a_heroes/armor_2/helmets/elf_female/m_c_gah_amr_hlmt_ef_ressa", "good_a_heroes/elf_female/b_c_gah_ef_skin_ressa", "female/m_c_gah_amr_suit_fa_a1", "female/type1/b_c_gah_amr_suit_fa_a1_012_13", {}, {1.564f, 0.010f, 0.306f, -5.0f, -6.0f, -0.012f, 3.0f}, true},
+    {"i_ic_c_celebhel", "good_a_heroes/armor_2/helmets/elf_male/m_c_gah_amr_hlmt_em_head-01", "good_a_heroes/elf_male/b_c_gah_em_npc-003", "male/m_c_gah_amr_suit_ma_a1", "male/type1/b_c_gah_amr_suit_ma_a1_012_11", {}, {1.659f, 0.000f, 0.356f, -4.0f, -1.0f, 0.010f, -2.0f}, true},
+    {"m_i_na_kohl", "evil_a_monsters/007/m_c_eam_007_pos_1", "neutral_ambients/b_c_na_kohl_pet", nullptr, nullptr, {}, {2.020f, 1.386f, 1.341f, 34.0f, 2.0f, 0.105f, 3.0f}, true},
+    {"m_i_edm-p-na-pm", "neutral_ambients/packmule2/m_c_na_pm2_pos_1", "neutral_ambients/b_c_na_pm02_skin_01", nullptr, nullptr, {}, {1.137f, 1.070f, 0.635f, 31.0f, -8.0f, 0.071f, -2.0f}, true},
+    {"m_i_na_pr", "neutral_ambients/packram/m_c_na_pr_pos_1", "neutral_ambients/b_c_na_pkrm01", nullptr, nullptr, {}, {1.477f, 1.085f, 1.288f, 32.0f, 9.0f, 0.308f, -3.0f}, true},
 };
 // clang-format on
 
@@ -165,16 +168,21 @@ struct Target {
     Camera cam;
     V right, up, eye;
     int budget = 32000000;
+    bool shoulders = false;   // the suit is being drawn
     explicit Target(Camera c) : cam(c) {
         const float theta = c.yaw * .017453293f, phi = c.pitch * .017453293f;
         float s = std::sin(theta), t = std::cos(theta), a = std::sin(phi), b = std::cos(phi);
         right = {t, 0, s};
         up = {a * s, b, -a * t};
         eye = {-s * b, a, t * b};
+        const float g = c.roll * .017453293f, cg = std::cos(g), sg = std::sin(g);
+        const V r0 = right, u0 = up;
+        right = {r0.x * cg + u0.x * sg, r0.y * cg + u0.y * sg, r0.z * cg + u0.z * sg};
+        up = {u0.x * cg - r0.x * sg, u0.y * cg - r0.y * sg, u0.z * cg - r0.z * sg};
     }
     void Project(Vertex& v) const {
         V p = {v.p.x, v.p.y - cam.y, v.p.z - cam.z};
-        v.p = {side * (.5f + right.Dot(p) / cam.span) - .5f, side * (.5f - up.Dot(p) / cam.span) - .5f, eye.Dot(p)};
+        v.p = {side * (.5f + (right.Dot(p) + cam.x) / cam.span) - .5f, side * (.5f - up.Dot(p) / cam.span) - .5f, eye.Dot(p)};
         float nx = right.Dot(v.n), ny = up.Dot(v.n), nz = eye.Dot(v.n);
         float key = std::max(0.f, -.36f * nx + .54f * ny + .76f * nz);
         float rim = std::max(0.f, .75f * nx + .47f * ny - .46f * nz);
@@ -201,8 +209,8 @@ struct Target {
                 if (z <= dst.depth) continue;
                 RGB t = tex.Sample(a.u * w + b.u * u + c.u * v, a.v * w + b.v * u + c.v * v);
                 if (t.a < 96) continue;
-                // Gentle falloff across the shoulders keeps the face prominent.
-                float tY = std::max(0.f, (y - 332.f) / 180.f);
+                // Gentle falloff across the shoulders keeps the face prominent. Never on a face or a pet.
+                float tY = shoulders ? std::max(0.f, (y - 332.f) / 180.f) : 0.f;
                 float light = (a.light * w + b.light * u + c.light * v) * (1.f - .42f * tY * tY);
                 auto channel = [light](float f) { return unsigned(std::min(255.f, f * light + .5f)); };
                 dst = {z, 0xff000000u | channel(t.r) << 16 | channel(t.g) << 8 | channel(t.b)};
@@ -335,6 +343,7 @@ void Mesh(const Read& read, const std::string& name, Target& frame, const Textur
                 positions[ids[i]] = frame.neck[i];
         }
         Require(!torso || joined);
+        frame.shoulders = torso;
         for (V p : positions)
             for (unsigned j = vertexMap.Count(nc); j; --j) {
                 unsigned i = vertexMap.Word();
@@ -375,7 +384,7 @@ bool Render(const char* icon, bool expansion, const Read& read, uint32_t* out) {
             if ((expansion || !s.expansion) && !std::strcmp(icon, s.icon)) match = &s;
         if (!match) return false;
         const Subject& s = *match;
-        Target target(s.camera);
+        Target target(expansion ? s.cameraBW : s.camera);
         Texture skin, hair;
         const bool dwarf = !std::strcmp(icon, "i_ic_c_yoren");
         if (dwarf) hair.Load(read, "good_a_heroes/dwarf_male/b_c_gah_dm_hair_yoren");

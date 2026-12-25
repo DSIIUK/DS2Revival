@@ -28,6 +28,8 @@ namespace {
 // MP branch of Victory::Update has no defeat), and the hook also stays out of it by asking IsMultiPlayer.
 // [Fixes] LevelUpRevive=0 turns this off.
 constexpr char kVictoryUpdate[] = "55 8B EC 83 EC 4C 57 8B F9 80 7F 04 00 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 0F 85 ?? ?? ?? ?? 8A 4F 06 84 C9";
+// The same, when FixRebellionMorden (switched on before this one) already replaced the first nine bytes by a jump and four nops.
+constexpr char kVictoryUpdateDetoured[] = "E9 ?? ?? ?? ?? 90 90 90 90 80 7F 04 00 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 0F 85 ?? ?? ?? ?? 8A 4F 06 84 C9";
 constexpr BYTE kVictoryUpdatePrologue[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x4C, 0x57, 0x8B, 0xF9};
 constexpr int kStateIngame = 0x1d, kStateDefeat = 0x1e;   // eWorldState ws_sp_ingame, ws_sp_defeat
 constexpr int kLifeConscious = 1;
@@ -116,6 +118,7 @@ T ExeExport(const char* name) { return reinterpret_cast<T>(GetProcAddress(GetMod
 
 void InstallLevelUpRevive() {
     DWORD update = ds2::FindUnique(kVictoryUpdate);
+    if (!update) update = ds2::FindUnique(kVictoryUpdateDetoured);
     if (!update) {
         ds2::log().Write("SKIP LevelUpRevive: Victory::Update not found (different exe build?)");
         return;
@@ -154,7 +157,7 @@ void InstallLevelUpRevive() {
         return;
     }
     g_setPause = reinterpret_cast<Pause_t>(site - 0x1D);
-    g_victoryUpdate = static_cast<VictoryUpdate_t>(ds2::Detour(update, kVictoryUpdatePrologue, sizeof(kVictoryUpdatePrologue),
+    g_victoryUpdate = static_cast<VictoryUpdate_t>(ds2::DetourOrChain(update, kVictoryUpdatePrologue, sizeof(kVictoryUpdatePrologue),
                                                                reinterpret_cast<void*>(HookVictoryUpdate), "LevelUpRevive (Victory::Update)"));
     if (g_victoryUpdate) ds2::log().Detail("LevelUpRevive: Victory::Update %08lX, pause wrapper %08lX", update, site - 0x1D);
 }

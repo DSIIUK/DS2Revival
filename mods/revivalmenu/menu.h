@@ -3,6 +3,7 @@
 #include "../common/plugin.h"
 
 namespace revmenu {
-bool Init(ds2::Plugin* plugin);   // false: switched off ([RevivalUI] MainMenu=0) or an engine export is missing; nothing else is called then
+bool Init(ds2::Plugin* plugin);   // false: an engine export is missing; nothing else is called then
+int Apply(bool on);               // [RevivalUI] MainMenu while the game runs: 1 = applied, -1 = at the next start
 void OnFrame();                   // from the game's main thread (the window procedure message revivalui.cpp posts per frame)
 }  // namespace revmenu

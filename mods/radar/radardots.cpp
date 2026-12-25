@@ -24,11 +24,12 @@ HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT
 ds2::VtableHook g_dp(81, reinterpret_cast<void*>(HookDP));   // IDirect3DDevice9::DrawPrimitive
 
 bool g_inRadar = false;                    // the radar call of the interface pass is running (main thread only)
-volatile LONG g_enabled = 1;               // TEST ONLY: 0 = hook does nothing (ds2dev `poke` at the address the Detail log names): one process, same frame, fix on and off
+volatile LONG g_enabled = 1;               // [Fixes] RadarDots (also the test harness' switch): 0 = hook does nothing (ds2dev `poke` at the address the Detail log names): one process, same frame, fix on and off
 IDirect3DTexture9* g_white = nullptr;      // 1x1 opaque white, D3DPOOL_DEFAULT (a managed pool does not exist on a Direct3D 9Ex device)
 IDirect3DDevice9* g_whiteDev = nullptr;
 bool g_whiteFailed = false;
 long g_fixed = 0, g_skippedColour = 0;
+bool g_registered = false;                 // the hub callbacks are in (they cannot be taken out)
 
 // Does a stage argument read the stage's texture?
 bool IsTexture(DWORD arg) { return (arg & D3DTA_SELECTMASK) == D3DTA_TEXTURE; }
@@ -164,8 +165,16 @@ void InstallRadarDots() {
     cb.RadarCall = RadarCall;
     const DWORD need = ds2::d3dhub::kHaveDevice | ds2::d3dhub::kHavePresent | ds2::d3dhub::kHaveWorld;
     const DWORD have = hub->Register(&cb);
+    g_registered = (have & need) == need;
     if ((have & need) != need)
         ds2::log().Write("SKIP RadarDots: the Direct3D hooks it needs are not all available (0x%lX of 0x%lX)", static_cast<unsigned long>(have), static_cast<unsigned long>(need));
     else
         ds2::log().Detail("RadarDots: on (an untextured radar draw whose alpha reads the texture gets a 1x1 opaque one); test switch @%p", const_cast<LONG*>(&g_enabled));
+}
+
+int ApplyRadarDots(bool on) {
+    g_enabled = on ? 1 : 0;
+    static bool tried = false;                     // (callbacks cannot be taken out: never register twice)
+    if (on && !g_registered && !tried) tried = true, InstallRadarDots();   // (the next frame hooks the device there is)
+    return !on || g_registered ? 1 : -1;
 }

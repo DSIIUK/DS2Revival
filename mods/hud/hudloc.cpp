@@ -545,17 +545,19 @@ void Sweep(DWORD now) {
 
 }  // namespace
 
+static void Parse(const char* v) { g_setting = !_stricmp(v, "sharp") ? kSharp : !_stricmp(v, "game") ? kGame : kHd; }
+
 bool Wanted(const ds2::Ini& ini) {
     char v[32];
     ini.String("Display", "HudTextLocalized", "hd", v, sizeof(v));
-    g_setting = !_stricmp(v, "sharp") ? kSharp : !_stricmp(v, "game") ? kGame : kHd;
+    Parse(v);
     return g_setting != kGame;
 }
 
 // Hook the 2D string draw (Steam v2.3 0x529a10, Broken World 0x5412c0; the same prologue: push ebp; mov ebp,esp; sub esp,1Ch) and, for the HD text,
 // the line renderer, the quad append and the body draw (see the notes above).
 bool Install() {
-    if (g_draw2d) return true;
+    if (g_draw2d && (g_setting != kHd || g_glyphs)) return true;   // (again while the game runs: the HD hooks added to the first one)
     GetEnvironmentVariableA("DS2_HUDLOC_DUMP", g_dumpDir, sizeof(g_dumpDir));
     g_trace = GetEnvironmentVariableA("DS2_HUDLOC_TRACE", nullptr, 0) != 0;
     char tune[96] = {};
@@ -569,7 +571,7 @@ bool Install() {
     if (exe == ds2::Exe::Unknown) return false;
     const bool steam = exe == ds2::Exe::Steam23;
     static const BYTE expect[14] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x0E, 0x6A, 0x01};   // ...; mov ecx,[esi]; push 1 (then a call)
-    g_draw2d = static_cast<Draw2D_t>(ds2::DetourOrChain(steam ? 0x529a10 : 0x5412c0, expect, sizeof(expect), reinterpret_cast<void*>(HookDraw2D),
+    if (!g_draw2d) g_draw2d = static_cast<Draw2D_t>(ds2::DetourOrChain(steam ? 0x529a10 : 0x5412c0, expect, sizeof(expect), reinterpret_cast<void*>(HookDraw2D),
                                                         "hudloc: TrueType string draw"));
     if (!g_draw2d || g_setting != kHd) return g_draw2d != nullptr;
     static const BYTE gl[12] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C, 0x53, 0x56, 0x8B, 0x75, 0x08, 0x57};   // push ebp; mov ebp,esp; sub esp,5Ch; push ebx; push esi; mov esi,[ebp+8]; push edi
@@ -588,6 +590,16 @@ bool Install() {
         g_body = nullptr;   // Swap() does nothing without the whole set
     }
     return true;
+}
+
+// The setting while the game runs: how a line is sampled is read at every draw. hd needs more hooks than the others (`hooks` = the native
+// interface is in place); lines the game drew before them stay sharp until it makes them again. False = they did not install.
+bool SetSampling(const char* value, bool hooks) {
+    Parse(value);
+    if (g_setting != kHd) Release();
+    if (!hooks) return true;
+    ds2::live::Running() = true;
+    return Install() && (g_setting != kHd || g_body);
 }
 
 // A TrueType string (translated game) is being drawn by the game right now.

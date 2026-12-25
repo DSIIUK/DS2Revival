@@ -12,7 +12,7 @@
 // Multiplayer: RSAddShopper and the helper both run on the host (the unlock is skipped unless IsServerLocal()), so the journal flags
 // that matter are the host's and the item is created once.
 #include "kerth_shop.h"
-#include "../common/patch.h"
+#include "../common/livefeature.h"
 
 namespace kerth {
 namespace {
@@ -91,12 +91,11 @@ void __fastcall HookAddShopper(void* store, void* edx, const void* goid) {
     g_addShopper(store, edx, goid);
 }
 
-// level 0 = off, 1 = the two armors, 2 = all ten entries
+void SetMask(int level) {   // level 0 = off, 1 = the two armors, 2 = all ten entries
+    g_mask = level >= 2 ? 0x3FFu : level == 1 ? (1u << 3) | (1u << 7) : 0;
+}
 
-}  // namespace
-
-void Install(int level) {
-    if (level <= 0) return;
+void Hook() {
     HMODULE exe = GetModuleHandleA(nullptr);
     g_isServerLocal = reinterpret_cast<IsServerLocal_t>(GetProcAddress(exe, "?IsServerLocal@@YA_NXZ"));
     g_getTemplateName = reinterpret_cast<GetTemplateName_t>(GetProcAddress(exe, "?GetTemplateName@Go@@QBEPBDXZ"));
@@ -114,7 +113,6 @@ void Install(int level) {
     g_unlockOne = reinterpret_cast<UnlockOne_t>(kUnlockOne);
     g_strCtor = reinterpret_cast<StrCtor_t>(kStrCtor);
     g_strDtor = reinterpret_cast<StrDtor_t>(kStrDtor);
-    g_mask = level >= 2 ? 0x3FFu : (1u << 3) | (1u << 7);
     g_addShopper = reinterpret_cast<AddShopper_t>(ds2::Detour(reinterpret_cast<DWORD>(shopper), kAddShopperBytes,
                                                               sizeof(kAddShopperBytes), reinterpret_cast<void*>(HookAddShopper),
                                                               "Kerth crossover shop: GoStore::RSAddShopper"));
@@ -123,6 +121,21 @@ void Install(int level) {
         g_talk = reinterpret_cast<Talk_t>(ds2::Detour(reinterpret_cast<DWORD>(talk), kTalkBytes, sizeof(kTalkBytes),
                                                       reinterpret_cast<void*>(HookTalk), "Kerth crossover shop: GoConversation::RSCreateAndLaunchTalkFlick"));
     if (!g_addShopper && !g_talk) g_mask = 0;
+}
+
+ds2::LiveFeature g_shop("BrokenWorld", "CrossoverShop", Hook);
+
+}  // namespace
+
+void Install(int level) {
+    SetMask(level);
+    g_shop.Start(level > 0);
+}
+
+// The items are made when the player talks to Kerth; the ones already in the shop or bought stay.
+int ApplyLive(const char* value) {
+    SetMask(std::atoi(value));
+    return ds2::LiveFeature::Apply("BrokenWorld", "CrossoverShop", value);
 }
 
 }  // namespace kerth

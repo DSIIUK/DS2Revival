@@ -35,6 +35,8 @@ bool g_armed = false;
 int g_skipped = 0;
 ULONGLONG g_armedAt = 0;
 long g_hidden = 0;
+bool g_hideOn = false;               // [Fixes] HideFirstWorldFrame
+bool g_registered = false;           // the hub callback is in (it cannot be taken out: off = it returns at once)
 
 bool IsWorld(int s) { return s == kWsSpIngame || s == kWsMpIngame || s == kWsMpIngameJip; }
 // States that are the world already (their frames are animated): a way into the world from them is not a load.
@@ -50,6 +52,7 @@ int CurrentState() {
 }
 
 bool SkipPresent(IDirect3DDevice9*) {
+    if (!g_hideOn) return false;
     const int cur = CurrentState();
     const ULONGLONG now = GetTickCount64();
     if (cur >= 0 && cur != g_prev) {
@@ -130,9 +133,20 @@ void InstallHideFirstWorldFrame() {
     cb.name = "DS2Fixes";
     cb.priority = 50;
     cb.SkipPresent = SkipPresent;
+    g_hideOn = true;
     DWORD have = hub->Register(&cb);
-    if (!(have & ds2::d3dhub::kHavePresent))
+    g_registered = (have & ds2::d3dhub::kHavePresent) != 0;
+    if (!g_registered)
         ds2::log().Write("SKIP HideFirstWorldFrame: the Present hook is not available");
     else
         ds2::log().Detail("HideFirstWorldFrame: on (the first world frame after a load is dropped)");
+}
+
+int ApplyHideFirstWorldFrame(bool on) {
+    static bool tried = false;   // (callbacks cannot be taken out: never register twice)
+    if (on && !g_registered && !tried) tried = true, InstallHideFirstWorldFrame();
+    g_hideOn = on;
+    g_prev = -1;   // the state at the last Present is unknown after a pause: nothing is hidden before the next change
+    g_armed = false;
+    return !on || g_registered ? 1 : -1;
 }

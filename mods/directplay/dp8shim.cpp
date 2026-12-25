@@ -2942,7 +2942,29 @@ CoCreateInstance_t g_CoCreateInstance;
 bool g_wineBuiltin = false;
 bool g_dpnetStub = false;
 
+// A mode changed on the settings page waits for the next DirectPlay client (the game makes one for each multiplayer session): the
+// client, server and address objects of one session must all be dpnet's or all the shim's.
+char g_nextMode[16];
+bool g_madeClient = false;
+
+void SetMode(const char* mode) {
+    g_mode = _stricmp(mode, "shim") == 0 ? kShim : _stricmp(mode, "auto") == 0 ? kAuto : kNative;
+    if (mp::TestLoopback()) g_mode = kShim; // Native DirectPlay opens wildcard sockets outside our control.
+    g_wineBuiltin = g_mode == kAuto && WineBuiltinDpnet();
+    g_dpnetStub = g_mode == kAuto && !g_wineBuiltin && WindowsDpnetIsStub();
+    ds2::log().Write("dp8 shim: mode %s%s", mode,
+                     g_wineBuiltin ? " (Wine's built-in dpnet found: using the shim)"
+                     : g_dpnetStub ? " (the Windows DirectPlay feature is off, dpnet.dll is Windows' stub: using the shim without calling it)"
+                                   : "");
+}
+
 HRESULT __stdcall ShimCoCreateInstance(const GUID& clsid, void* outer, DWORD ctx, const GUID& iid, void** out) {
+    if (clsid == CLSID_Client) {
+        if (g_nextMode[0]) SetMode(g_nextMode);
+        g_nextMode[0] = 0;
+        g_madeClient = true;
+    }
+    if (g_mode == kNative) return g_CoCreateInstance(clsid, outer, ctx, iid, out);
     bool dp8 = clsid == CLSID_Client || clsid == CLSID_Server || clsid == CLSID_Address || clsid == CLSID_ThreadPool;
     if (!dp8) {
         if (g_dpnetStub && ClsidServedByDpnet(clsid)) {
@@ -2972,20 +2994,21 @@ namespace mp {
 
 HRESULT CreateDirectPlayShim(const GUID& clsid, const GUID& iid, void** out) { return CreateShimObject(clsid, iid, out); }
 
+// The hook goes in also with DirectPlay=native (it then passes everything through), so that the shim can be chosen later.
 void InstallDirectPlayShim(const ds2::Ini& ini) {
     char mode[16];
     ini.String("Network", "DirectPlay", "auto", mode, sizeof(mode));
-    g_mode = _stricmp(mode, "shim") == 0 ? kShim : _stricmp(mode, "auto") == 0 ? kAuto : kNative;
-    if (mp::TestLoopback()) g_mode = kShim; // Native DirectPlay opens wildcard sockets outside our control.
-    if (g_mode == kNative) return;
-    g_wineBuiltin = g_mode == kAuto && WineBuiltinDpnet();
-    g_dpnetStub = g_mode == kAuto && !g_wineBuiltin && WindowsDpnetIsStub();
+    SetMode(mode);
     g_CoCreateInstance = static_cast<CoCreateInstance_t>(ds2::HookImport(
         "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(ShimCoCreateInstance), "CoCreateInstance (DirectPlay shim)"));
-    ds2::log().Write("dp8 shim: mode %s%s", mode,
-                     g_wineBuiltin ? " (Wine's built-in dpnet found: using the shim)"
-                     : g_dpnetStub ? " (the Windows DirectPlay feature is off, dpnet.dll is Windows' stub: using the shim without calling it)"
-                                   : "");
+}
+
+int ApplyLiveDirectPlay(const char* mode) {
+    if (!g_CoCreateInstance) return -1;
+    if (!g_madeClient) SetMode(mode);   // no session yet: at once (the DirectPlay-missing check then sees the new choice)
+    else strcpy_s(g_nextMode, std::strlen(mode) < sizeof(g_nextMode) ? mode : "native");
+    ds2::log().Write("dp8 shim: DirectPlay changed live to %s", mode);
+    return 1;
 }
 
 }  // namespace mp

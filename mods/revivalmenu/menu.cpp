@@ -211,6 +211,7 @@ Stock g_exit;
 // frame: the span from just above the first bar to just below the last one is shared by one bar more. A bar's text window keeps its
 // stock offsets inside the bar, scaled with it.
 struct Rc { Stock s; int top, bottom, l, r, tt, tb; };
+std::vector<Rc> g_stockRects;   // the column as the game laid it out, for MainMenu switched off while the game runs
 void Layout(void* shell, void* iface) {
     static const char* const names[] = {"button_single_player", "button_multiplayer", "button_options", "button_news", "button_about_bg"};
     std::vector<Rc> stock;
@@ -225,6 +226,7 @@ void Layout(void* shell, void* iface) {
         stock.push_back(c);
     }
     std::sort(stock.begin(), stock.end(), [](const Rc& a, const Rc& b) { return a.top < b.top; });
+    g_stockRects = stock;
     const Rc* opt = nullptr;
     for (const Rc& c : stock) if (!std::strcmp(c.s.name, "button_options")) opt = &c;
     if (stock.size() < 3 || !opt) { Log("FAIL: the stock column has %d bars (Options %s)", static_cast<int>(stock.size()), opt ? "found" : "missing"); g_failed = true; return; }
@@ -442,6 +444,20 @@ void Test(void* shell) {
     }
 }
 
+// MainMenu switched off while the game runs: the stock column goes back where it was and our button is hidden (the windows stay, for on again).
+bool g_on = false;       // [RevivalUI] MainMenu
+bool g_hidden = false;   // switched off: our button exists and is hidden
+void Hide(void* shell) {
+    SetPage(shell, false);
+    for (const Rc& c : g_stockRects) {
+        Rect(c.s.w, c.l, c.r, c.top, c.bottom);
+        if (c.s.t) Rect(c.s.t, c.l, c.r, c.tt, c.tb);
+    }
+    SetVis(g_rev.w, false); SetVis(g_rev.t, false);
+    g_hidden = true;
+    Log("Revival button hidden (MainMenu=0)");
+}
+
 void Tick(void* shell) {
     void* iface = g_findIface(shell, "main_menu");
     if (!iface) { g_pageUp = false; return; }
@@ -451,7 +467,17 @@ void Tick(void* shell) {
         g_back = Win{};
         for (Win& e : g_entry) e = Win{};
         g_title = g_info[0] = g_info[1] = nullptr;
-        g_built = g_pageUp = false;
+        g_built = g_pageUp = g_hidden = false;
+    }
+    if (!g_on) {
+        if (g_rev.w && !g_hidden) Hide(shell);
+        return;
+    }
+    if (g_hidden) {
+        g_hidden = false;
+        SetVis(g_rev.w, true); SetVis(g_rev.t, true);
+        Layout(shell, iface);
+        if (g_failed) return;
     }
     if (!g_rev.w) {
         if (g_find(shell, "button_revival", "main_menu")) { g_failed = true; Log("FAIL: a Revival button exists that this plugin did not make"); return; }
@@ -518,13 +544,9 @@ void __fastcall HookedNotify(void* self, void*, const char** notify, void* windo
 
 }  // namespace
 
-bool Init(ds2::Plugin* plugin) {
-    g_plugin = plugin;
-    ds2::Ini ini(plugin->ini);
-    if (!ini.Bool("RevivalUI", "MainMenu", false)) {
-        ds2::log().Write("revmenu: off ([RevivalUI] MainMenu=0): the main menu stays the game's own");
-        return false;
-    }
+namespace {
+bool Resolve() {
+    if (g_ready) return true;
     g_testHook = GetEnvironmentVariableA("DS2_REVIVALUI_TEST", nullptr, 0) > 0;
     g_shellSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
     g_find = Export<Find_t>("?FindUIWindow@UIShell@@QAEPAVUIWindow@@PBD0@Z");
@@ -560,9 +582,28 @@ bool Init(ds2::Plugin* plugin) {
     ds2::log().Write("revmenu: on ([RevivalUI] MainMenu=1)");
     return true;
 }
+}  // namespace
+
+bool Init(ds2::Plugin* plugin) {
+    g_plugin = plugin;
+    ds2::Ini ini(plugin->ini);
+    g_on = ini.Bool("RevivalUI", "MainMenu", false);
+    if (!g_on) {
+        ds2::log().Write("revmenu: off ([RevivalUI] MainMenu=0): the main menu stays the game's own");
+        return true;   // (OnFrame does nothing until the settings page switches it on)
+    }
+    return Resolve();
+}
+
+// The settings page, on the game's main thread: the next frame's Tick makes, shows or hides the button.
+int Apply(bool on) {
+    if (!g_plugin || g_failed || (on && !Resolve())) return -1;
+    g_on = on;
+    return 1;
+}
 
 void OnFrame() {
-    if (!g_ready || g_failed) return;
+    if (!g_ready || g_failed || (!g_on && (!g_rev.w || g_hidden))) return;
     void* shell = Shell();
     if (!shell) return;
     static bool hooked;
@@ -581,3 +622,12 @@ void OnFrame() {
 }
 
 }  // namespace revmenu
+
+// DS2RevivalUI's answer to the settings page (mods/options asks every plugin): the one row of it that another part applies.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value || _stricmp(section, "RevivalUI") != 0 || _stricmp(key, "MainMenu") != 0) return 0;
+    const int r = revmenu::Apply(std::atoi(value) != 0);
+    ds2::log().Write("revmenu: MainMenu=%s -> %s", value, r == 1 ? "applied" : "at the next start");
+    return r;
+}

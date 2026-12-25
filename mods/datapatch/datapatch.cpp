@@ -322,6 +322,24 @@ std::wstring CacheRoot(const std::wstring& modsRoot) {
 
 }  // namespace
 
+// the tanks, in the engine's order of precedence (Broken World's own first)
+std::vector<std::wstring> GameTanks(const std::wstring& exeDir, const std::wstring& baseDir, bool brokenWorld) {
+    std::vector<std::wstring> paths;
+    std::vector<std::wstring> dirs = {exeDir};
+    if (brokenWorld && !baseDir.empty()) dirs.push_back(baseDir);
+    for (const std::wstring& d : dirs)
+        for (const wchar_t* sub : {L"Maps", L"maps", L"Resources"}) {
+            const wchar_t* ext = sub[0] == L'R' ? L".ds2res" : L".ds2map";
+            for (const std::wstring& n : ListNames(d + L"\\" + sub, ext)) {
+                std::wstring p = d + L"\\" + sub + L"\\" + n;
+                bool seen = false;
+                for (const auto& q : paths) seen = seen || !_wcsicmp(q.c_str(), p.c_str());
+                if (!seen) paths.push_back(p);
+            }
+        }
+    return paths;
+}
+
 std::string Prepare(const std::wstring& modName, const std::wstring& modDir, const std::wstring& modsRoot, const std::wstring& exeDir,
                     const std::wstring& baseDir, bool brokenWorld, const std::vector<SectionSwitch>& switches) {
     const std::string who = "datapatch " + U8(modName);
@@ -343,20 +361,7 @@ std::string Prepare(const std::wstring& modName, const std::wstring& modDir, con
         ds2::log().Write("%s: %u kill alias(es), no file edits", who.c_str(), static_cast<unsigned>(recipe.aliases.size()));
         return std::string();
     }
-    // the tanks, in the engine's order of precedence (Broken World's own first)
-    std::vector<std::wstring> paths;
-    std::vector<std::wstring> dirs = {exeDir};
-    if (brokenWorld && !baseDir.empty()) dirs.push_back(baseDir);
-    for (const std::wstring& d : dirs)
-        for (const wchar_t* sub : {L"Maps", L"maps", L"Resources"}) {
-            const wchar_t* ext = sub[0] == L'R' ? L".ds2res" : L".ds2map";
-            for (const std::wstring& n : ListNames(d + L"\\" + sub, ext)) {
-                std::wstring p = d + L"\\" + sub + L"\\" + n;
-                bool seen = false;
-                for (const auto& q : paths) seen = seen || !_wcsicmp(q.c_str(), p.c_str());
-                if (!seen) paths.push_back(p);
-            }
-        }
+    const std::vector<std::wstring> paths = GameTanks(exeDir, baseDir, brokenWorld);
     bestiary::LoadPools(paths, who);
     std::vector<Tank> tanks;   // opened lazily, only until every file is found
     size_t opened = 0;

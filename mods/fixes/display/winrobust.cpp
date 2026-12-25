@@ -62,6 +62,7 @@ using CreateWindowExA_t = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, 
 CreateWindowExA_t g_CreateWindowExA = nullptr;
 WNDPROC g_orig = nullptr;
 HWND g_wnd = nullptr;
+bool g_merge = false;    // [Display] SmoothResize: a drag's size messages are merged
 bool g_held = false;     // a WM_SIZE is being held back
 bool g_passNext = false; // the WM_SIZE we posted ourselves is on its way: it goes straight to the game
 DWORD g_postedAt = 0;
@@ -191,7 +192,7 @@ LRESULT CALLBACK SizeProcInner(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_merged = 0;
         return r;
     }
-    if (msg == WM_SIZE && wp != SIZE_MINIMIZED && (Forced() || InMoveSize())) {
+    if (g_merge && msg == WM_SIZE && wp != SIZE_MINIMIZED && (Forced() || InMoveSize())) {
         g_held = true;
         g_heldType = wp;
         ++g_merged;
@@ -253,15 +254,27 @@ LRESULT CALLBACK SizeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return r;
 }
 
+void Subclass(HWND wnd) {
+    g_wnd = wnd;
+    g_createdAt = GetTickCount();
+    g_orig = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SizeProc)));
+    ds2::log().Write("window: size changes of the dragged window are merged (window %p)", static_cast<void*>(wnd));
+}
+
+bool IsGameClass(const char* cls) { return _strnicmp(cls, "gpgwndclass", 11) == 0; }
+
+// The game's window when it already exists (SmoothResize switched on while the game runs).
+BOOL CALLBACK FindGameWindow(HWND h, LPARAM) {
+    char cls[32] = {};
+    if (GetParent(h) || !GetClassNameA(h, cls, sizeof(cls)) || !IsGameClass(cls)) return TRUE;
+    Subclass(h);
+    return FALSE;
+}
+
 HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst,
                                 LPVOID param) {
     HWND wnd = g_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
-    if (wnd && !parent && !g_wnd && reinterpret_cast<ULONG_PTR>(cls) > 0xFFFF && _strnicmp(cls, "gpgwndclass", 11) == 0) {
-        g_wnd = wnd;
-        g_createdAt = GetTickCount();
-        g_orig = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SizeProc)));
-        ds2::log().Write("window: size changes of the dragged window are merged (window %p)", static_cast<void*>(wnd));
-    }
+    if (wnd && !parent && !g_wnd && reinterpret_cast<ULONG_PTR>(cls) > 0xFFFF && IsGameClass(cls)) Subclass(wnd);
     return wnd;
 }
 
@@ -269,36 +282,44 @@ HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, 
 
 void NoteDevice(IDirect3DDevice9*, const D3DPRESENT_PARAMETERS*, bool) { InterlockedIncrement(&g_devCount); }
 
-// Hooks by signature. `coalesce` = also merge the size changes (not in the borderless mode, where the plugin's own window handling
-// answers the game's size requests). True if at least one hook is in place.
-bool Install(bool wait, bool coalesce, bool deferNested) {
-    bool any = false;
-    g_deferNested = deferNested && coalesce && (ds2::excursor::UnderWine());
-    if (g_deferNested) {
-        g_SetWindowPos = static_cast<SetWindowPos_t>(ds2::HookImport("USER32.dll", "SetWindowPos", reinterpret_cast<void*>(HookSetWindowPosGame), "window: SetWindowPos (the game's own size changes)"));
-        g_MoveWindow = static_cast<MoveWindow_t>(ds2::HookImport("USER32.dll", "MoveWindow", reinterpret_cast<void*>(HookMoveWindowGame), "window: MoveWindow (the game's own size changes)"));
-        if (!g_SetWindowPos || !g_MoveWindow) g_deferNested = false;
+// The limit of the device-lost wait (hook by signature). True when it is in place.
+bool InstallWaitLimit() {
+    if (g_poll) return true;
+    // Steam v2.3 (0x509550); Broken World has the same function, with its first "mov eax,[esi+6C0h]" replaced by a jump thunk of the
+    // copy protection (0x517820): same body after that.
+    DWORD site = ds2::FindUnique("55 8B EC 51 56 8B F1 8B 86 C0 06 00 00 8B 08 50 FF 51 0C 85 C0 0F 84 ?? ?? ?? ?? 8B 86 C0 06 00 00 8B 10 50 C7 45 FC 14 00 00 00 FF 52 0C 3D 68 08 76 88");
+    if (!site) site = ds2::FindUnique("55 8B EC 51 56 8B F1 FF 25 ?? ?? ?? ?? 8B 08 50 FF 51 0C 85 C0 0F 84 ?? ?? ?? ?? 8B 86 C0 06 00 00 8B 10 50 C7 45 FC 14 00 00 00 FF 52 0C 3D 68 08 76 88");
+    if (!site) {
+        ds2::log().Write("SKIP window: device-lost wait limit (signature not found)");
+    } else {
+        BYTE expect[7];
+        std::memcpy(expect, reinterpret_cast<const void*>(site), sizeof(expect));
+        g_poll = static_cast<Poll_t>(ds2::Detour(site, expect, sizeof(expect), reinterpret_cast<void*>(HookPoll), "window: device-lost wait limit"));
     }
-    if (wait) {
-        // Steam v2.3 (0x509550); Broken World has the same function, with its first "mov eax,[esi+6C0h]" replaced by a jump thunk of the
-        // copy protection (0x517820): same body after that.
-        DWORD site = ds2::FindUnique("55 8B EC 51 56 8B F1 8B 86 C0 06 00 00 8B 08 50 FF 51 0C 85 C0 0F 84 ?? ?? ?? ?? 8B 86 C0 06 00 00 8B 10 50 C7 45 FC 14 00 00 00 FF 52 0C 3D 68 08 76 88");
-        if (!site) site = ds2::FindUnique("55 8B EC 51 56 8B F1 FF 25 ?? ?? ?? ?? 8B 08 50 FF 51 0C 85 C0 0F 84 ?? ?? ?? ?? 8B 86 C0 06 00 00 8B 10 50 C7 45 FC 14 00 00 00 FF 52 0C 3D 68 08 76 88");
-        if (!site) {
-            ds2::log().Write("SKIP window: device-lost wait limit (signature not found)");
-        } else {
-            BYTE expect[7];
-            std::memcpy(expect, reinterpret_cast<const void*>(site), sizeof(expect));
-            g_poll = static_cast<Poll_t>(ds2::Detour(site, expect, sizeof(expect), reinterpret_cast<void*>(HookPoll), "window: device-lost wait limit"));
-            any = g_poll != nullptr;
-        }
+    return g_poll != nullptr;
+}
+
+// SmoothResize and WineResizeDefer (the latter works inside the former's window procedure), at start and while the game runs. Off keeps what
+// is hooked and passes every message through.
+void SetResize(bool merge, bool deferNested) {
+    g_merge = merge;
+    if (merge && !g_orig && ds2::live::Running()) EnumThreadWindows(GetCurrentThreadId(), FindGameWindow, 0);
+    if (!merge && g_held) Flush(g_wnd);
+    const bool defer = merge && deferNested && ds2::excursor::UnderWine();
+    if (defer) {
+        if (!g_SetWindowPos) g_SetWindowPos = static_cast<SetWindowPos_t>(ds2::HookImport("USER32.dll", "SetWindowPos", reinterpret_cast<void*>(HookSetWindowPosGame), "window: SetWindowPos (the game's own size changes)"));
+        if (!g_MoveWindow) g_MoveWindow = static_cast<MoveWindow_t>(ds2::HookImport("USER32.dll", "MoveWindow", reinterpret_cast<void*>(HookMoveWindowGame), "window: MoveWindow (the game's own size changes)"));
     }
-    if (coalesce) {
-        g_CreateWindowExA = static_cast<CreateWindowExA_t>(ds2::HookImport("USER32.dll", "CreateWindowExA", reinterpret_cast<void*>(HookCreateWindowExA),
-                                                                           "window: CreateWindowExA (merge size changes)"));
-        any |= g_CreateWindowExA != nullptr;
-    }
-    return any;
+    g_deferNested = defer && g_SetWindowPos && g_MoveWindow;
+}
+
+// At start-up. `coalesce` = merge the size changes (not in the borderless mode, where the plugin's own window handling answers the
+// game's size requests).
+void Install(bool coalesce, bool deferNested) {
+    if (!coalesce) return;
+    SetResize(true, deferNested);
+    g_CreateWindowExA = static_cast<CreateWindowExA_t>(ds2::HookImport("USER32.dll", "CreateWindowExA", reinterpret_cast<void*>(HookCreateWindowExA),
+                                                                       "window: CreateWindowExA (merge size changes)"));
 }
 
 // ---- 4. "You cannot run Dungeon Siege II in a resolution higher than your desktop when in windowed mode" ------------------------------------

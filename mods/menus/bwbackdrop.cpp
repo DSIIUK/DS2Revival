@@ -507,6 +507,11 @@ bool SetupSky() {
 }
 
 void MenuArt(bool enabled,bool painted) { g_panorama=enabled;g_painted=painted; }
+// The HD pack's painted panels for the running game are installed.
+bool HavePaintings() {
+    wchar_t path[MAX_PATH];
+    return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : kBookArt, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
 bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return MakeLoading(d,sw,sh,cornerPanel); }
 void EndLoading() { if (g_frameTex && !g_restoreFrame) ReleaseFrame(); }
 void Restore(IDirect3DDevice9* d) {

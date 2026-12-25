@@ -158,9 +158,8 @@ void Step() {
 namespace widescreen::viewdist {
 
 // [Camera] ViewDistance=M : metres of the world frustum around the party (the game's own is 45); empty = off.
-void Configure(const ds2::Ini& ini) {
-    char v[32];
-    ini.String("Camera", "ViewDistance", "", v, sizeof(v));
+static void Parse(const char* v) {
+    g_wanted = 0;
     float m = static_cast<float>(std::atof(v));
     if (!(m > 0)) return;
     if (m <= 46.0f) {
@@ -168,6 +167,12 @@ void Configure(const ds2::Ini& ini) {
         return;
     }
     g_wanted = m > 90.0f ? 90.0f : m;
+}
+
+void Configure(const ds2::Ini& ini) {
+    char v[32];
+    ini.String("Camera", "ViewDistance", "", v, sizeof(v));
+    Parse(v);
 }
 
 bool Wanted() { return g_wanted > 0; }
@@ -216,9 +221,18 @@ int Filter(EXCEPTION_POINTERS* e) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// The setting while the game runs. `hooked` = the camera update hook (which calls OnFrame) is in place. 1 = applied, -1 = next start.
+int ApplyLive(const char* value, bool hooked) {
+    Parse(value);
+    if (g_wanted && !hooked) return -1;
+    if (g_wanted && !g_ok) Resolve();
+    ds2::log().Write("ViewDistance changed live to %.0f m (0 = the game's)", g_wanted);
+    return 1;   // (in Broken World Resolve leaves it off, as at every start)
+}
+
 // Once per frame, from the main camera's update (main thread).
 void OnFrame() {
-    if (!g_ok || !g_wanted) return;
+    if (!g_ok || (!g_wanted && !g_id)) return;   // switched off with our frustum still there: one more step releases it
     __try {
         Step();
     } __except (Filter(GetExceptionInformation())) {

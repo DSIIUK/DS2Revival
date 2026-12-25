@@ -43,7 +43,7 @@
 // sits where the game puts it for its own max distance, extended beyond it. Without fog the far clip (the map's
 // farclip, set once at load) is moved out by how far the camera is beyond the game's own max distance. Within
 // the game's own zoom range nothing changes.
-#include "../common/patch.h"
+#include "../common/livefeature.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -59,6 +59,7 @@ void Configure(const ds2::Ini& ini);
 bool Wanted();
 void Resolve();
 void OnFrame();
+int ApplyLive(const char* value, bool hooked);
 }  // namespace widescreen::viewdist
 
 namespace widescreen::photo {   // photo.cpp: wider limits and its own field of view while photo mode is on
@@ -588,6 +589,7 @@ void InstallCamera(const ds2::Ini& ini) {
 // the hook puts the game's own value back when a value goes off), [Camera] FogDistance by HookFogNearFar at every fog update.
 namespace widescreen {
 int ApplyLiveMaxFps(const char* value);   // display.cpp
+namespace wideinv { bool Complete(); }   // wideinv.cpp
 int ApplyLiveDisplay(const char* key, const char* value);   // display.cpp (Resolution, Mode)
 namespace photo { int ApplyLive(const char* key, const char* value); }   // photo.cpp
 namespace hud { int ApplyLive(const char* key, const char* value); }     // hud.cpp
@@ -603,6 +605,7 @@ int ApplyLiveCamera(const char* key, const char* value) {
         ds2::log().Write("camera: KeepView changed live to %d", g_keepView ? 1 : 0);
         return 1;
     }
+    if (_stricmp(key, "ViewDistance") == 0) return widescreen::viewdist::ApplyLive(value, g_update != nullptr);
     if (_stricmp(key, "FogDistance") == 0) {
         if (!g_fogNearFar) return -1;
         g_fogExtra = num > 40.0f ? 40.0f : num > 0 ? num : 0;
@@ -657,11 +660,17 @@ int ApplyLiveCamera(const char* key, const char* value) {
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
     if (!section || !key || !value) return 0;
+    ds2::live::Running() = true;   // what is patched from here on: the other threads may be in the bytes
     if (_stricmp(section, "Camera") == 0) return ApplyLiveCamera(key, value);
     if (_stricmp(section, "Photo") == 0) return widescreen::photo::ApplyLive(key, value);
     if (_stricmp(section, "Display") == 0) {
+        if (_stricmp(key, "WideInventories") == 0) {   // a switchable patch of its own (wideinv.cpp)
+            const int r = ds2::LiveFeature::Apply(section, key, value);
+            return r == 1 && std::atoi(value) && !widescreen::wideinv::Complete() ? -1 : r;
+        }
         if (_stricmp(key, "MaxFps") == 0) return widescreen::ApplyLiveMaxFps(value);
         if (_stricmp(key, "CursorScale") == 0) return widescreen::cursor::ApplyLive(value);
+        if (_stricmp(key, "HdFeatures") == 0) widescreen::hud::ApplyLive(key, value);   // the portraits here, the menus below
         if (int r = widescreen::ApplyLiveDisplay(key, value)) return r;
         return widescreen::hud::ApplyLive(key, value);
     }

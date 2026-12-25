@@ -57,3 +57,5 @@ void InstallConfigCache() {
     g_configBool = static_cast<ConfigBool_t>(ds2::Detour(site, kConfigBoolPrologue, sizeof(kConfigBoolPrologue),
                                                           reinterpret_cast<void*>(CachedConfigBool), "config read cache (recon_controls)"));
 }
+
+bool ConfigCacheWhole() { return g_configBool != nullptr; }

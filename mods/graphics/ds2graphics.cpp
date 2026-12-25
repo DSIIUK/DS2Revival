@@ -13,46 +13,42 @@
 namespace gfx {
 namespace tweaks {
 int ApplyLive(const char* key, const char* value);
-bool Wanted(const ds2::Ini& ini);
+int ApplyPatchLive(const char* key, const char* value);
+void Configure(const ds2::Ini& ini);
 void DeviceCreated(IDirect3DDevice9* dev);
 void Revalidate(IDirect3DDevice9* dev);
 }  // namespace tweaks
 namespace glow {
 void Install(const ds2::Ini& ini);
+int ApplyLive(const char* key, const char* value);
 }
 namespace post {
 int ApplyLive(const char* key, const char* value);
-bool Wanted(const ds2::Ini& ini);
+void Read(const ds2::Ini& ini);
 void BeforeCreate();
 void DeviceCreated(IDirect3DDevice9* dev);
 void BeforeReset();
 void AfterReset(IDirect3DDevice9* dev);
 void WorldDone(IDirect3DDevice9* dev);
 void Frame(IDirect3DDevice9* dev);
-bool MsaaWanted();
 }  // namespace post
 }  // namespace gfx
 
 namespace {
 
-bool g_samplers = false, g_post = false;
+bool g_hooked = false;   // the hub calls us (device and world-finished point)
 
-void BeforeCreate() {
-    if (g_post) gfx::post::BeforeCreate();
-}
+// Registered whatever is on at start-up, so that everything can be switched on later; each part returns early while it is off.
+void BeforeCreate() { gfx::post::BeforeCreate(); }
 void Created(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) {
-    if (g_samplers) gfx::tweaks::DeviceCreated(dev);
-    if (g_post) gfx::post::DeviceCreated(dev);
+    gfx::tweaks::DeviceCreated(dev);
+    gfx::post::DeviceCreated(dev);
 }
-void BeforeReset(IDirect3DDevice9*) {
-    if (g_post) gfx::post::BeforeReset();
-}
-void AfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) {
-    if (g_post) gfx::post::AfterReset(dev);
-}
+void BeforeReset(IDirect3DDevice9*) { gfx::post::BeforeReset(); }
+void AfterReset(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) { gfx::post::AfterReset(dev); }
 void Frame(IDirect3DDevice9* dev) {
-    if (g_samplers) gfx::tweaks::Revalidate(dev);
-    if (g_post) gfx::post::Frame(dev);   // (MSAA: hooks back into the table, a frame without the interface pass resolved)
+    gfx::tweaks::Revalidate(dev);
+    gfx::post::Frame(dev);   // (MSAA: hooks back into the table, a frame without the interface pass resolved; changed modes)
 }
 void WorldFinished(IDirect3DDevice9* dev) { gfx::post::WorldDone(dev); }
 
@@ -66,12 +62,8 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);   // [Graphics]; older files keep the keys in [Display] (read as the fallback)
     gfx::glow::Install(ini);   // code patch too (FinerGlow)
-    g_samplers = gfx::tweaks::Wanted(ini);   // also installs the code patches (Shaders, PortraitFix, ShadowSize)
-    g_post = gfx::post::Wanted(ini);
-    if (!g_samplers && !g_post) {
-        ds2::log().Write("graphics: no Direct3D work wanted (AntiAliasing=off, Sharpen=0, SSAO=off, Anisotropy and TextureLodBias off)");
-        return TRUE;
-    }
+    gfx::tweaks::Configure(ini);   // the code patches (Shaders, PortraitFix, ShadowSize) and the sampler settings
+    gfx::post::Read(ini);
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Graphics");
     if (!hub) return TRUE;
     ds2::d3dhub::Callbacks cb;
@@ -81,13 +73,14 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     cb.Created = Created;
     cb.BeforeReset = BeforeReset;
     cb.AfterReset = AfterReset;
-    if (g_samplers || gfx::post::MsaaWanted()) cb.Frame = Frame;   // (the per-frame point puts the sampler / MSAA hooks back)
-    if (g_post) cb.WorldFinished = WorldFinished;
+    cb.Frame = Frame;   // (the per-frame point puts the sampler / MSAA hooks back)
+    cb.WorldFinished = WorldFinished;
     DWORD have = hub->Register(&cb);
     if (!(have & ds2::d3dhub::kHaveDevice))
         ds2::log().Write("graphics: the Direct3D device hook is not available - anti-aliasing and filtering are off");
-    else if (g_post && !(have & ds2::d3dhub::kHaveWorld))
+    else if (!(have & ds2::d3dhub::kHaveWorld))
         ds2::log().Write("graphics: the world-finished point is not available - anti-aliasing, sharpening and SSAO are off");
+    g_hooked = (have & ds2::d3dhub::kHaveDevice) && (have & ds2::d3dhub::kHaveWorld);
     return TRUE;
 }
 
@@ -95,9 +88,15 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
 // plugin, -1 = a restart is needed (docs/handoff/live-settings-audit.md). Same contract as DS2Widescreen's export.
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
-    if (!section || !key || !value || _stricmp(section, "Graphics") != 0) return 0;
-    if (!g_samplers && !g_post) return -1;   // nothing of this plugin runs (everything off at start-up)
-    int r = gfx::post::ApplyLive(key, value);
+    if (!section || !key || !value) return 0;
+    const bool hd = !_stricmp(section, "Display") && !_stricmp(key, "HdFeatures");   // HD material lighting is one of them
+    if (hd) { const int r = gfx::post::ApplyLive(key, value); return r == 1 && !g_hooked ? -1 : r; }
+    if (_stricmp(section, "Graphics") != 0) return 0;
+    int r = gfx::tweaks::ApplyPatchLive(key, value);   // code patches: no Direct3D needed
+    if (r == 0) r = gfx::glow::ApplyLive(key, value);
+    if (r != 0) return r;
+    r = gfx::post::ApplyLive(key, value);
     if (r == 0) r = gfx::tweaks::ApplyLive(key, value);
+    if (r == 1 && !g_hooked) r = -1;
     return r;
 }

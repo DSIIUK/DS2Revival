@@ -75,6 +75,8 @@ volatile LONG g_dirty = 0;      // set by any thread: the shadow must be dropped
 volatile DWORD g_mainTid = 0;   // the thread that presents (set at the first frame)
 bool g_recording = false;       // between BeginStateBlock and EndStateBlock
 bool g_check = false, g_stats = false;
+bool g_on = false;              // [Fixes] SkipRepeatedBinds: off = every call is passed through
+bool g_registered = false;      // the hub callbacks are in (they cannot be taken out)
 unsigned long g_seen[3], g_skipped[3], g_mismatch, g_invalidations, g_resets, g_creates;
 unsigned g_frames;
 
@@ -96,6 +98,7 @@ void Kill(bool fvf, bool src, bool idx) {
 
 // May this call be filtered? (right thread, not recording, same device, shadow not flagged)
 bool Usable(Dev* dev) {
+    if (!g_on) return false;
     if (!g_mainTid || GetCurrentThreadId() != g_mainTid) {
         InterlockedExchange(&g_dirty, 1);
         return false;
@@ -311,9 +314,19 @@ void InstallStateFilter() {
     cb.AfterReset = OnAfterReset;
     cb.Frame = OnFrame;
     const DWORD need = ds2::d3dhub::kHaveDevice | ds2::d3dhub::kHavePresent;
+    g_on = true;
     const DWORD have = hub->Register(&cb);
+    g_registered = (have & need) == need;
     if ((have & need) != need)
         ds2::log().Write("SKIP SkipRepeatedBinds: the Direct3D hooks it needs are not all available (0x%lX of 0x%lX)", static_cast<unsigned long>(have), static_cast<unsigned long>(need));
     else
         ds2::log().Write("SkipRepeatedBinds: on (repeated SetFVF / SetStreamSource(0) / SetIndices calls are dropped)%s", g_check ? " [check mode]" : "");
+}
+
+int ApplySkipRepeatedBinds(bool on) {
+    static bool tried = false;                       // (callbacks cannot be taken out: never register twice)
+    if (on && !g_registered && !tried) tried = true, InstallStateFilter();   // (the next frame hooks the device there is)
+    InterlockedExchange(&g_dirty, 1);                // what the device holds now was not followed while off
+    g_on = on && g_registered;
+    return !on || g_registered ? 1 : -1;
 }

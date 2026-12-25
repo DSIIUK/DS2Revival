@@ -1,5 +1,7 @@
 #include "storage.h"
 #include "rows.h"
+#include "presets.h"
+#include "hdpack.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -34,7 +36,7 @@ void InitRows() {
         r.ref = std::string(g.section) + "." + g.key;
         if (g.kind == gen::kSwitch) {
             r.choices = {{"On", "1"}, {"Off", "0"}};
-        } else if (g.kind == gen::kChoice) {
+        } else if (g.kind == gen::kChoice || g.kind == gen::kAction) {
             const char* p = g.choices;
             while (*p) {
                 const char* sep = std::strchr(p, '\x1f');
@@ -112,6 +114,8 @@ bool Eval(int c) {
     return false;
 }
 const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
+    if (gen::kRows[row].kind == gen::kAction) return ActionGrey(row);
+    if (const char* why = HdPackGrey(g_rows[row].ref)) return why;
     for (int i = 0; i < gen::kGreyCount; ++i)
         if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
     return nullptr;
@@ -166,6 +170,7 @@ std::string ShownNow(const Row& r) {
 }
 void LoadRowValue(Row& r) {
     const gen::Row& g = *r.g;
+    if (g.kind == gen::kAction) return;
     r.saved = GetSetting(g.section, g.key);
     r.pending.clear();
     r.changed = false;
@@ -201,6 +206,36 @@ void LoadRowValue(Row& r) {
                 if (SameValue(r.choices[i].value.c_str(), g.def)) { r.cur = static_cast<int>(i); break; }
         }
     }
+}
+
+bool StageValue(Row& r, const std::string& value) {
+    const gen::Row& g = *r.g;
+    if (g.kind == gen::kAction) return false;
+    int found = -1;
+    for (size_t i = 0; i < r.choices.size() && found < 0; ++i)
+        if (!(IsFpsRef(r) && r.choices[i].value == kCustomValue) && SameValue(r.choices[i].value.c_str(), value.c_str())) found = static_cast<int>(i);
+    bool typed = false;
+    if (found < 0 && g.kind == gen::kNumber) {
+        char* end;
+        const double v = std::strtod(value.c_str(), &end);
+        if (value.empty() || *end || v < g.mn || v > g.mx) return false;
+    } else if (found < 0 && IsFpsRef(r) && !CustomBoxFor(value).empty()) {
+        found = static_cast<int>(r.choices.size()) - 1;
+        typed = true;
+    } else if (found < 0) {
+        if (!g.custom || value.empty() || value.size() > 40) return false;
+        r.choices.push_back({value, value});
+        found = static_cast<int>(r.choices.size()) - 1;
+    }
+    r.offGrid = false;
+    if (found >= 0) r.cur = found;
+    else NearestPosition(r, value);
+    r.typedMode = typed;
+    r.customText = typed ? CustomBoxFor(value) : std::string();
+    r.pending = value;
+    r.changed = !SameValue(value.c_str(), (r.saved.empty() && g.kind != gen::kNumber ? std::string(g.def) : r.saved).c_str());
+    if (!r.changed) r.pending.clear();
+    return true;
 }
 
 // narrowThird: the third line of every group of three is shorter (the More button sits beside the fourth line, right under it).

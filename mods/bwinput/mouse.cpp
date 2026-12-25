@@ -1,5 +1,5 @@
 #include "mouse.h"
-#include "../common/patch.h"
+#include "../common/livefeature.h"
 #include "../common/exclusive_cursor.h"
 
 namespace bw {
@@ -31,10 +31,11 @@ constexpr JumpRevert kMouseJumps[] = {
 constexpr DWORD kRecenterCall = 0x614b5a;   // "push eax; call [SetCursorPos]; mov al,[ebp-1]; leave"
 
 
-}  // namespace
+char g_iniPath[MAX_PATH];
+bool g_edited = false;   // the exe carries an edit that is ours to undo
 
-void RestoreMouse(const ds2::Ini& ini) {
-    if (!ini.Bool("BrokenWorld", "RestoreMouse", true)) return;
+void UndoMouseEdits() {
+    const ds2::Ini ini(g_iniPath);
     int restored = 0;
     // The exclusive-fullscreen pointer needs the two cursor-hiding edits (they are what brings the pointer back there): DS2Widescreen
     // skips them in the clean exe, and an exe that already carries them keeps them, when the game can be in exclusive fullscreen.
@@ -48,6 +49,7 @@ void RestoreMouse(const ds2::Ini& ini) {
             continue;
         }
         if (at[-2] == 0x85 && at[-1] == 0xC0 && at[0] == 0xEB) {   // test eax,eax; jmp (edited)
+            g_edited = true;
             const BYTE jmp = 0xEB;
             restored += ds2::PatchBytes(j.va, &jmp, &j.jcc, 1, "Broken World: undo a repacker's mouse edit") ? 1 : 0;
         }
@@ -59,10 +61,24 @@ void RestoreMouse(const ds2::Ini& ini) {
         call[8] == 0xFF && call[9] == 0xC9) {
         BYTE patch[6] = {0xFF, 0x15};   // call dword ptr [SetCursorPos]
         std::memcpy(patch + 2, &slot, 4);
+        g_edited = true;
         restored += ds2::PatchBytes(kRecenterCall, nops, patch, 6, "Broken World: restore the camera's cursor recentring") ? 1 : 0;
     }
     ds2::log().Write("Broken World: %d repacker mouse edit(s) undone", restored);
 }
 
+ds2::LiveFeature g_mouse("BrokenWorld", "RestoreMouse", UndoMouseEdits);
+
+}  // namespace
+
+void RestoreMouse(const ds2::Ini& ini) {
+    lstrcpynA(g_iniPath, ini.Path(), MAX_PATH);
+    g_mouse.Start(ini.Bool("BrokenWorld", "RestoreMouse", true));
+}
+
+int ApplyLiveMouse(const char* value) {
+    const int r = ds2::LiveFeature::Apply("BrokenWorld", "RestoreMouse", value);
+    return r < 0 && !g_edited ? 1 : r;   // an exe without such edits: nothing to switch
+}
 
 }  // namespace bw

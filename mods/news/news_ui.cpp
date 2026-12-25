@@ -9,7 +9,7 @@
 //   - button: UIGamespy's event "open_patch_install_dialog" (sub_4d310b) -> our dialog via the game's own dialog helper
 //             (sub_4d0303, event "install_patch" on Yes); "install_patch" (sub_4d323f) -> open the URL, hide the banner.
 //   - seen:   the id of the opened item is written to HKCU\Software\DS2Revival\NewsSeen (private test instances: a file in
-//             DS2DEV_DOCS, and no browser is ever started there), so the server stops offering it.
+//             DS2DEV_DOCS, and no browser is ever started there), so the banner stays away from then on. Neither it nor the installed version is ever sent.
 //   - version: an item that announces a version we already have never shows the banner; a beta counts as older than its release.
 // Steam v2.3 addresses (docs/multiplayer/news.md); every patch checks the original bytes first.
 #include "../multiplayer/multiplayer.h"
@@ -207,15 +207,6 @@ bool ReadRevivalVersionNums(int* major, int* minor, int* patch, int* beta) {
     return valid;
 }
 
-bool RevivalVersion(char* out, size_t cap) {
-    out[0] = 0;
-    int maj = 0, min = 0, pat = 0, beta = 0;
-    if (!ReadRevivalVersionNums(&maj, &min, &pat, &beta)) return false;
-    if (beta) sprintf_s(out, cap, "%d.%d.%d-beta%d", maj, min, pat, beta);
-    else sprintf_s(out, cap, "%d.%d.%d", maj, min, pat);
-    return true;
-}
-
 }  // namespace mp
 
 namespace {
@@ -290,8 +281,6 @@ void ParseNewsTxt(const std::string& body, Item& it) {
     it.valid = SafeId(it.id) && it.headline[0] && it.text[0];
 }
 
-std::atomic<bool> g_itemInstalled{false};   // the newest news item announces a version that is not newer than ours
-
 void SetBanner(const Item& it) {
     // "$MSG$headline" (+ a hint line when it fits on the first line); the news text has no '%' (the game formats it)
     std::string t = std::string("$MSG$") + it.headline;
@@ -315,27 +304,23 @@ bool ItemNewerThanInstalled(const char* id) {
     return beta != 0;   // the release is newer than its betas
 }
 
+enum class News { Loading, Show, Quiet };   // what the fetch found: the banner waits for it, and only Show lets it through
+std::atomic<News> g_news{News::Loading};
+bool g_bannerOn = false;   // [Network] NewsBanner: the hooks are in either way, the flag decides whether anything is fetched or shown
+
+// The request says nothing about the player: the newest item comes back whole, and this PC decides whether it is new here.
 DWORD WINAPI FetchThread(LPVOID) {
-    char seen[64], rver[32];
-    mp::ReadSeen(seen, sizeof(seen));
-    wchar_t path[240];
-    wchar_t wseen[64] = {};
-    for (int i = 0; seen[i]; ++i) wseen[i] = static_cast<unsigned char>(seen[i]);
-    if (mp::RevivalVersion(rver, sizeof(rver))) {
-        wchar_t wrver[32] = {};
-        for (int i = 0; rver[i] && i < 31; ++i) wrver[i] = static_cast<unsigned char>(rver[i]);
-        swprintf_s(path, L"/motd/news.txt?seen=%s&rver=%s", wseen, wrver);
-    } else {
-        swprintf_s(path, L"/motd/news.txt?seen=%s", wseen);
-    }
     std::string body;
-    if (!HttpGet(path, body)) { Log("fetch failed", "banner keeps its generic text"); return 0; }
+    if (!HttpGet(L"/motd/news.txt", body)) { Log("fetch failed", "no banner"); g_news = News::Quiet; return 0; }
     Item it;
     ParseNewsTxt(body, it);
-    if (!it.valid) { Log("no news to show", ""); return 0; }
-    if (!ItemNewerThanInstalled(it.id)) {
-        g_itemInstalled = true;   // the banner stays away whatever the server's version check says (an older server does not know our version)
-        Log("news item already installed", it.id);
+    if (!it.valid) { Log("no news to show", ""); g_news = News::Quiet; return 0; }
+    char seen[64];
+    mp::ReadSeen(seen, sizeof(seen));
+    const bool installed = !ItemNewerThanInstalled(it.id);
+    if (installed || strcmp(seen, it.id) == 0) {
+        Log(installed ? "news item already installed" : "news item already read", it.id);
+        g_news = News::Quiet;
         return 0;
     }
     {
@@ -343,6 +328,7 @@ DWORD WINAPI FetchThread(LPVOID) {
         g_item = it;
     }
     SetBanner(it);
+    g_news = News::Show;
     Log("news item loaded", it.id);
     return 0;
 }
@@ -411,11 +397,37 @@ void __fastcall OnStateEvent(void* self, void*, void* ev) {
 
 using ShowBanner_t = void(__cdecl*)(int downloaded);
 ShowBanner_t kShowBannerOrig;
+void __cdecl HookShowBanner(int downloaded);
+
+// The version check answered before the news did: look again until it is there (a timer of the game's own thread, so the banner is shown
+// from the message loop, never from the fetch thread).
+int g_waitingBanner;
+int g_lastBanner = -1;   // what the game last asked the banner for (-1 = not in this run): switched off and on again, it comes back at once
+UINT_PTR g_bannerTimer;
+void CALLBACK BannerTimer(HWND, UINT, UINT_PTR id, DWORD) {
+    if (g_news == News::Loading) return;
+    KillTimer(nullptr, id);
+    g_bannerTimer = 0;
+    HookShowBanner(g_waitingBanner);
+}
+
 void __cdecl HookShowBanner(int downloaded) {
-    if (g_itemInstalled) {
+    g_lastBanner = downloaded;
+    if (!g_bannerOn) {
         kHideBanner(nullptr);
         g_bannerShown = false;
-        Log("banner not shown: the announced version is installed", "");
+        return;
+    }
+    if (g_news != News::Show) {
+        kHideBanner(nullptr);
+        g_bannerShown = false;
+        if (g_news == News::Loading) {
+            g_waitingBanner = downloaded;
+            if (!g_bannerTimer) g_bannerTimer = SetTimer(nullptr, 0, 250, BannerTimer);
+            Log("banner waits for the news text", "");
+        } else {
+            Log("banner not shown: nothing new here", "");
+        }
         return;
     }
     if (g_leavingFrontEnd || !FrontEndState()) {
@@ -508,18 +520,42 @@ void __fastcall OpenNews(void* self, void*, DWORD) {
     kHideBanner(self);
 }
 
+void StartFetch() {   // once per run
+    static bool started = false;
+    if (started) return;
+    started = true;
+    CreateThread(nullptr, 0, FetchThread, nullptr, 0, nullptr);
+}
+
 }  // namespace
 
 namespace mp {
 
 bool g_bannerPatched;   // set once at install, before the game's version check runs
 
-bool NewsBannerPatched() { return g_bannerPatched; }
+// Off: the check goes out as the game wrote it, without our mark. Switched on, the next check has it.
+bool NewsBannerPatched() { return g_bannerPatched && g_bannerOn; }
+
+// On: fetched now if it was not, and shown again when the game has asked for the banner in this run; else the next time it does (entering
+// the main menu or the provider list).
+int ApplyLiveNewsBanner(bool on) {
+    if (!g_bannerPatched || !kShowBannerOrig) return -1;
+    g_bannerOn = on;
+    if (on) {
+        StartFetch();
+        if (g_lastBanner >= 0 && !g_bannerShown) HookShowBanner(g_lastBanner);
+    } else if (g_bannerShown) {
+        kHideBanner(g_uiGamespy);
+        g_bannerShown = false;
+    }
+    ds2::log().Write("news: NewsBanner changed live to %d", on ? 1 : 0);
+    return 1;
+}
 
 void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target) {
     g_target = target;
-    if (!ini.Bool("Network", "NewsBanner", true)) { Log("NewsBanner=0 - no banner (the version check is not marked, so the server answers 'no patch')", ""); return; }
-    CreateThread(nullptr, 0, FetchThread, nullptr, 0, nullptr);
+    g_bannerOn = ini.Bool("Network", "NewsBanner", true);
+    if (!g_bannerOn) Log("NewsBanner=0 - no banner, nothing fetched", "");
     const GameSites& g = exe == ds2::Exe::Steam23 ? kSteam : kBrokenWorld;
     kStrCtor = reinterpret_cast<StrCtor_t>(g.strCtor);
     kStrDtor = reinterpret_cast<StrDtor_t>(g.strDtor);
@@ -546,6 +582,7 @@ void InstallNewsUi(const ds2::Ini& ini, ds2::Exe exe, const NewsTarget& target) 
     ds2::PatchBytes(g.openOperand, &openOrig, &openNew, 4, "news banner: button opens the news dialog");
     ds2::PatchBytes(g.installOperand, &instOrig, &instNew, 4, "news dialog: Yes opens the news page (no patch download)");
     g_bannerPatched = true;
+    if (g_bannerOn) StartFetch();
     static const BYTE kReqPrologue[15] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14, 0x83, 0x65, 0xFC, 0x00, 0x56, 0x57, 0x8B, 0x7D, 0x08};
     kRequestOrig = reinterpret_cast<Request_t>(ds2::DetourOrChain(g.requestFn, kReqPrologue, sizeof(kReqPrologue), reinterpret_cast<void*>(&OnRequest),
                                                                   "news banner: hidden when the world state leaves the front end"));

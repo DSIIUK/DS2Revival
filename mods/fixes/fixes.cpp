@@ -1,6 +1,7 @@
 // DS2Fixes.asi - small fixes for Dungeon Siege II (Steam v2.3) and Broken World on modern Windows.
 // Delete the .asi to turn them off; [Fixes] in DS2Fixes.ini (optional) turns single fixes off.
 #include "../common/plugin.h"
+#include "../common/livefeature.h"
 
 void InstallInputFixes(const ds2::Ini& ini);
 void InstallSafeVertexUpload();
@@ -26,16 +27,50 @@ int ApplyTtfLive(const char* key, const char* value);   // ttfcache.cpp
 int ApplyLiveSessionLog(const char* key, const char* value);   // sessionlog.cpp
 int ApplyLiveRescue(const char* value);                        // vault.cpp
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
-void InstallSaveStringGrowth(const ds2::Ini& ini);                       // savestrings.cpp
+void InstallSaveStringFix();                     // savestrings.cpp ...
+void SwitchSaveStringFix(bool on);
+void InstallSaveStringTap();
+bool SaveStringFixWhole();
+bool ConfigCacheWhole();                         // config.cpp
+void ResetRebellionMorden();                     // rebellion.cpp
+int ApplyNoGlobalKeyboardHook(bool on);          // input.cpp
+int ApplyQuietCursor(bool on);
+int ApplySteadyCameraDrag(const ds2::Ini& ini, bool on);
+int ApplyHideFirstWorldFrame(bool on);           // firstframe.cpp
+int ApplyRadarDots(bool on);                     // radardots.cpp
+int ApplySkipRepeatedBinds(bool on);             // statefilter.cpp
+int ApplyDormantAnimations(const ds2::Ini& ini, bool on);                // animations.cpp
+int ApplyTtfSwitch(ds2::Exe exe, const char* key, bool on);              // ttfcache.cpp
+int ApplyLivePages(bool stash, int n);                                   // vault.cpp
 void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
 void InstallAzuniteArcherHero(const ds2::Ini& ini);                       // azunitearcher.cpp
 void InstallFastSkinning();                      // skinning.cpp
 void InstallFastLighting();                      // vtxlight.cpp
 
+namespace {
+
+ds2::Plugin g_plugin;   // the settings file and the exe, for what is installed while the game runs
+
+void InstallRadarSave() { InstallSafeRadarSave(g_plugin.exe); }
+void InstallMorden() { InstallRebellionMorden(ds2::Ini(g_plugin.ini)); }   // (the file already holds 1 when this runs live)
+void SwitchedMorden(bool on) { if (on) ResetRebellionMorden(); }
+
+// Switched at once while the game runs (common/livefeature.h); the rest of the settings have their own function (below).
+ds2::LiveFeature g_safeUpload("Fixes", "SafeVertexUpload", InstallSafeVertexUpload);
+ds2::LiveFeature g_configCache("Fixes", "ConfigReadCache", InstallConfigCache);
+ds2::LiveFeature g_levelUpRevive("Fixes", "LevelUpRevive", InstallLevelUpRevive);
+ds2::LiveFeature g_radarSave("Fixes", "SafeRadarSave", InstallRadarSave);
+ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
+ds2::LiveFeature g_fastLighting("Fixes", "FastLighting", InstallFastLighting);
+ds2::LiveFeature g_saveStrings("Fixes", "FixSaveStringGrowth", InstallSaveStringFix, SwitchSaveStringFix);
+ds2::LiveFeature g_morden("Fixes", "FixRebellionMorden", InstallMorden, SwitchedMorden);
+
+}  // namespace
+
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
-    ds2::Plugin plugin;
+    ds2::Plugin& plugin = g_plugin;
     if (!ds2::StartPlugin(self, "DS2Fixes", plugin)) return TRUE;
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
@@ -43,13 +78,13 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallTextCodepage(ini);   // first: the saves code below asks which code page the game really uses
     InstallInputFixes(ini);
     InstallLargeMesh(plugin.exe);
-    if (ini.Bool("Fixes", "SafeVertexUpload", true)) InstallSafeVertexUpload();
-    if (ini.Bool("Fixes", "ConfigReadCache", true)) InstallConfigCache();
+    g_safeUpload.Start(ini.Bool("Fixes", "SafeVertexUpload", true));
+    g_configCache.Start(ini.Bool("Fixes", "ConfigReadCache", true));
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true)) InstallMinSpecFix();
     // Steam v2.3: on by default (proven in single player and multiplayer). Broken World has the same code (found by the same
     // signatures) but its wake/rebuild was not demonstrated yet: off by default there, [Fixes] DormantAnimations=1 turns it on.
     if (ini.BoolOrAuto("Fixes", "DormantAnimations", plugin.exe != ds2::Exe::BrokenWorld)) InstallDormantAnimations(ini);
-    if (ini.Bool("Fixes", "LevelUpRevive", true)) InstallLevelUpRevive();
+    g_levelUpRevive.Start(ini.Bool("Fixes", "LevelUpRevive", true));
     if (ini.Bool("Fixes", "SkipSignUpForm", true)) SkipSignUpForm(plugin.exe == ds2::Exe::BrokenWorld);
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
     if (ini.Bool("Fixes", "RadarDots", true)) InstallRadarDots();
@@ -58,27 +93,75 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "SkipDeviceLock", false) || GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0)) InstallTextureFill();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
-    if (ini.Bool("Fixes", "SafeRadarSave", true)) InstallSafeRadarSave(plugin.exe);
-    if (ini.Bool("Fixes", "FastSkinning", false)) InstallFastSkinning();
-    if (ini.Bool("Fixes", "FastLighting", false)) InstallFastLighting();
+    g_radarSave.Start(ini.Bool("Fixes", "SafeRadarSave", true));
+    g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", false));
+    g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", false));
     InstallSessionLog(ini, plugin.exe);
     InstallVaultPages(ini, plugin.exe);
-    InstallSaveStringGrowth(ini);
-    InstallRebellionMorden(ini);   // after LevelUpRevive: both wrap Victory::Update
+    g_saveStrings.Start(ini.Bool("Fixes", "FixSaveStringGrowth", true));
+    InstallSaveStringTap();
+    g_morden.Start(ini.Bool("Fixes", "FixRebellionMorden", true));   // after LevelUpRevive: both wrap Victory::Update
     InstallAzuniteArcherHero(ini);
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
 }
 
+namespace {
+
+// The rows of [Fixes] that are not plain LiveFeatures, and the checks some of those need. 0 = not handled here.
+int ApplyFix(const char* key, const char* value) {
+    const ds2::Ini ini(g_plugin.ini);
+    const bool on = std::atoi(value) != 0;
+    const bool steam = g_plugin.exe == ds2::Exe::Steam23;
+    if (!_stricmp(key, "ConfigReadCache") && !steam) return 1;   // does nothing on this exe, on or off
+    if (const int r = ds2::LiveFeature::Apply("Fixes", key, value)) {
+        // (a feature of several hooks of which one did not go in is taken out again)
+        ds2::LiveFeature* partial = !_stricmp(key, "ConfigReadCache") && !ConfigCacheWhole() ? &g_configCache
+                                    : !_stricmp(key, "FixSaveStringGrowth") && !SaveStringFixWhole() ? &g_saveStrings : nullptr;
+        if (r == 1 && partial && partial->On()) {
+            partial->Set(false);
+            return -1;
+        }
+        return r;
+    }
+    if (!_stricmp(key, "DormantAnimations")) {
+        int r = 0;
+        ds2::live::InstallNow([&] { r = ApplyDormantAnimations(ini, _stricmp(value, "auto") == 0 ? g_plugin.exe != ds2::Exe::BrokenWorld : on); });
+        return r;
+    }
+    if (!_stricmp(key, "HideFirstWorldFrame")) return ApplyHideFirstWorldFrame(on);
+    if (!_stricmp(key, "RadarDots")) return ApplyRadarDots(on);
+    if (!_stricmp(key, "SkipRepeatedBinds")) return ApplySkipRepeatedBinds(on);
+    if (!_stricmp(key, "NoGlobalKeyboardHook")) return ApplyNoGlobalKeyboardHook(on);
+    if (!_stricmp(key, "QuietCursor")) return ApplyQuietCursor(on);
+    if (!_stricmp(key, "SteadyCameraDrag")) return ApplySteadyCameraDrag(ini, on);
+    if (!_stricmp(key, "StashPages")) return ApplyLivePages(true, std::atoi(value));
+    if (!_stricmp(key, "InventoryPages")) return ApplyLivePages(false, std::atoi(value));
+    // The lock belongs to the Direct3D device, and with [Display] FlipModel (the default) the first device is kept for the whole run.
+    if (!_stricmp(key, "SkipDeviceLock")) return -1;
+    // Read once while the game starts: the message script is compiled then, the template data is built then and at the first load, and
+    // the code page has by then been used for names already read.
+    if (!_stricmp(key, "FixMaxBuffsMessage") || !_stricmp(key, "FixAzuniteArcherHero") || !_stricmp(key, "TextCodepage")) return -1;
+    int r = 0;
+    ds2::live::InstallNow([&] { r = ApplyTtfSwitch(g_plugin.exe, key, on); });
+    return r;
+}
+
+}  // namespace
+
 // A setting changed while the game runs (the in-game settings page, DS2RevivalUI.asi; docs/handoff/live-settings-audit.md).
-// 1 = applied now, 0 = not a live setting of this plugin, -1 = a restart is needed (the hook it drives was not installed at start-up).
+// 1 = applied now, 0 = not a setting of this plugin, -1 = a restart is needed.
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
     if (!section || !key || !value) return 0;
+    ds2::live::Running() = true;   // past start-up: code bytes are written with the other threads stopped
     if (!_stricmp(section, "Logging") && (!_stricmp(key, "SessionLog") || !_stricmp(key, "SessionLogSeconds"))) return ApplyLiveSessionLog(key, value);
     if (_stricmp(section, "Fixes") != 0) return 0;
     if (!_stricmp(key, "DormantDelaySeconds")) return ApplyDormantDelay(value);
     if (!_stricmp(key, "RescueOversizedHeroes")) return ApplyLiveRescue(value);
-    return ApplyTtfLive(key, value);
+    if (const int r = ApplyTtfLive(key, value)) return r;
+    const int r = ApplyFix(key, value);
+    if (r) ds2::log().Detail("live: [%s] %s=%s -> %s", section, key, value, r == 1 ? "applied" : "at the next start");
+    return r;
 }

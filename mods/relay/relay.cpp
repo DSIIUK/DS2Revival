@@ -52,7 +52,7 @@ enum : BYTE {
 };
 
 enum class Mode { Off, Auto, Always };
-Mode g_mode = Mode::Auto;
+std::atomic<Mode> g_mode{Mode::Auto};   // read at each Host / EnumHosts; a tunnel or host agent that runs stays
 std::mutex g_relayLock;
 sockaddr_in g_relay{};
 bool g_relayResolved = false;
@@ -524,16 +524,28 @@ HRESULT __stdcall HookCoCreateInstance(const GUID& clsid, void* outer, DWORD con
 
 namespace mp {
 
+Mode ParseMode(const char* mode) {
+    return _stricmp(mode, "off") == 0 ? Mode::Off : _stricmp(mode, "always") == 0 ? Mode::Always : Mode::Auto;
+}
+
+// The hook goes in also with Relay=off (it then passes everything through), so that it can be switched on for the next game.
 void InstallRelay(const ds2::Ini& ini) {
     if (TestLoopback()) { g_mode = Mode::Off; return; }
     char mode[16];
     ini.String("Network", "Relay", "auto", mode, sizeof(mode));
-    g_mode = _stricmp(mode, "off") == 0 ? Mode::Off : _stricmp(mode, "always") == 0 ? Mode::Always : Mode::Auto;
-    if (g_mode == Mode::Off || !ServerName()[0]) return;
+    g_mode = ParseMode(mode);
+    if (!ServerName()[0]) return;
     Random(g_hostToken, sizeof(g_hostToken));
     g_CoCreateInstance = static_cast<CoCreateInstance_t>(
         ds2::HookImport("ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(HookCoCreateInstance), "CoCreateInstance (relay)"));
     ds2::log().Write("relay: mode %s via %s:%u", mode, ServerName(), kRelayPort);
+}
+
+int ApplyLiveRelay(const char* mode) {
+    if (!g_CoCreateInstance) return -1;   // no server, or the private test harness
+    g_mode = ParseMode(mode);
+    ds2::log().Write("relay: mode changed live to %s (from the next game hosted or joined)", mode);
+    return 1;
 }
 
 }  // namespace mp

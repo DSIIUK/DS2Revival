@@ -1,4 +1,5 @@
 #include "../multiplayer/multiplayer.h"
+#include "../common/livefeature.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -78,18 +79,36 @@ constexpr ModeGate kModeGates[] = {
     {"80 7B 14 00 74 35 8B 0D ?? ?? ?? ?? 8B 01 FF 50 0C 83 F8 03 75", 4},       // game list: mode filter
 };
 
-void ShowAllGameModes(const ds2::Ini& ini) {
-    if (!ini.Bool("Multiplayer", "EightPlayers", true)) return;
-    for (const ModeGate& g : kModeGates) {
-        DWORD found = ds2::FindUnique(g.pattern);
-        if (!found) {
+void ShowAllGameModes() {
+    DWORD found[2];
+    for (int i = 0; i < 2; ++i)
+        if (!(found[i] = ds2::FindUnique(kModeGates[i].pattern))) {   // both lists or neither
             ds2::log().Write("SKIP game modes: a mode-list gate was not found (signature)");
-            continue;
+            return;
         }
-        const BYTE je = 0x74, jmp = 0xEB;
-        ds2::PatchBytes(found + g.jeOffset, &je, &jmp, 1, "game modes: list the 8-player modes (8x1, 6x2) online");
-    }
+    const BYTE je = 0x74, jmp = 0xEB;
+    for (int i = 0; i < 2; ++i)
+        ds2::PatchBytes(found[i] + kModeGates[i].jeOffset, &je, &jmp, 1, "game modes: list the 8-player modes (8x1, 6x2) online");
 }
+// (the mode lists are built when the host screen or the game list opens, so the gates may change at any time)
+ds2::LiveFeature g_eightPlayers("Multiplayer", "EightPlayers", ShowAllGameModes);
+
+// Patches with fixed Steam v2.3 addresses (not located in other builds yet).
+bool g_steamMenus = false;
+
+void RemoveStartGuard() {
+    if (g_steamMenus)
+        ds2::PatchBytes(kSiteStartGuard, kStartGuardOrig, kStartGuardPatch, sizeof(kStartGuardOrig),
+                        "staging START: remove placed-party guard");
+}
+void EnableMenuButton() {
+    if (g_steamMenus)
+        ds2::RedirectCall(kSiteDisableMpButton, kUIButton_DisableButton, kUIButton_EnableButton,
+                          "main menu: enable Multiplayer button");
+}
+ds2::LiveFeature g_startGuard("Multiplayer", "FixStartGuard", RemoveStartGuard);
+// (the call is made when the main menu is entered: a change shows the next time it opens)
+ds2::LiveFeature g_menuButton("Multiplayer", "EnableMenuButton", EnableMenuButton);
 
 }  // namespace
 
@@ -97,18 +116,14 @@ namespace mp {
 
 void InstallStaging(const ds2::Ini& ini) {
     PatchDirectConnectTimeout(ini);
-    ShowAllGameModes(ini);
+    g_eightPlayers.Start(ini.Bool("Multiplayer", "EightPlayers", true));
 }
 
-// Patches with fixed Steam v2.3 addresses (not located in other builds yet).
-void InstallSteamMenuFixes(const ds2::Ini& ini) {
-    if (ini.Bool("Multiplayer", "FixStartGuard", true))
-        ds2::PatchBytes(kSiteStartGuard, kStartGuardOrig, kStartGuardPatch, sizeof(kStartGuardOrig),
-                        "staging START: remove placed-party guard");
-    if (ini.Bool("Multiplayer", "EnableMenuButton", true)) {
-        ds2::RedirectCall(kSiteDisableMpButton, kUIButton_DisableButton, kUIButton_EnableButton,
-                          "main menu: enable Multiplayer button");
-    }
+void InstallSteamMenuFixes(const ds2::Ini& ini, ds2::Exe exe) {
+    g_steamMenus = exe == ds2::Exe::Steam23;
+    if (!g_steamMenus) return;
+    g_startGuard.Start(ini.Bool("Multiplayer", "FixStartGuard", true));
+    g_menuButton.Start(ini.Bool("Multiplayer", "EnableMenuButton", true));
 }
 
 int ApplyDirectConnectTimeout(const char* value) {

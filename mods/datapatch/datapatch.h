@@ -18,6 +18,9 @@ struct SectionSwitch {
     std::string source = "DS2Revival.ini";
 };
 
+// The installed archives (Maps\*.ds2map, Resources\*.ds2res) in the order they are searched.
+std::vector<std::wstring> GameTanks(const std::wstring& exeDir, const std::wstring& baseDir, bool brokenWorld);
+
 // Applies <modDir>\datapatch.txt. Returns the folder to mount (ANSI, as the engine's PathFileMgr takes it; "" = nothing).
 // exeDir: the running game's folder; baseDir: Broken World only, the main game's folder ("" otherwise).
 // modsRoot: the Mods folder the mod lives in (the cache goes below it, or to %LOCALAPPDATA% when that cannot be written).

@@ -18,6 +18,7 @@
 // Two ways, chosen per device (ChooseDepthSource): the RESZ resolve where the driver offers it (AMD, Intel, DXVK), else every world draw
 // that writes depth - and the world's depth clears - is repeated into the INTZ depth (NVIDIA). The multisampled world is resolved into the
 // real back buffer at the world-finished point first; the occlusion is then applied to the resolved picture, as without MSAA.
+#include "../common/hdfeatures.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -75,6 +76,9 @@ bool g_ssaoFailed = false;
 const D3DFORMAT kIntz = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
 const D3DFORMAT kResz = static_cast<D3DFORMAT>(MAKEFOURCC('R', 'E', 'S', 'Z'));
 D3DFORMAT g_depthOrigFormat = D3DFMT_UNKNOWN;   // the format of the depth buffer the INTZ texture replaced (the multisampled twin uses it)
+// The surface itself, kept only when the swap was made in the middle of a device's life (SSAO switched on from the settings page): the game
+// may have taken a reference to it before, so a later SetDepthStencilSurface with it is answered with the INTZ surface.
+IDirect3DSurface9* g_depthOrig = nullptr;
 // SSAO with MSAA: where the single-sampled depth comes from while the world is drawn into the multisampled targets.
 //   Resz: the multisampled depth is resolved into the INTZ texture with the RESZ vendor call (AMD, Intel, DXVK);
 //   Replay: every world draw that writes depth is drawn a second time into the INTZ depth (NVIDIA: no way to read a multisampled depth).
@@ -107,7 +111,6 @@ int g_msaa = 0;                       // requested sample count, 0 = none
 // particles (non-indexed draws). The pass runs at the first non-indexed draw that follows the hero. (MSAA does not work there: with
 // a multisampled target the interface draws of this scene vanish, see the handoff.)
 bool g_menuAa = false;
-bool g_active = false;   // Wanted() said the pass runs (ApplyLive)
 bool g_menuArmed = false, g_menuPending = false;
 bool g_msFailed = false;              // set up refused on this device: SMAA instead
 IDirect3DDevice9* g_worldDev = nullptr;   // the device that has run the world-finished point (menus stay single-sampled)
@@ -157,7 +160,7 @@ void ReleaseTargets() {
 }
 
 // The INTZ depth lives as long as the device's depth buffer: until a reset or a new device.
-void ReleaseDepth() { Release(g_depthS), Release(g_depth); }
+void ReleaseDepth() { Release(g_depthS), Release(g_depth), Release(g_depthOrig); }
 
 // Gives the device its own render target and depth surface back (if ours are bound) and lets go of the multisampled ones.
 void ReleaseMs(bool unbind) {
@@ -188,14 +191,27 @@ void ReleaseAll() {
 
 // Replace the device's depth buffer with a same-sized INTZ texture (readable later). Done right after the
 // device is created or reset, before the game can see the original surface, so whatever it saves and restores
-// with Get/SetDepthStencilSurface is ours.
-void SwapInReadableDepth(IDirect3DDevice9* dev) {
-    if (g_ssao == Ssao::Off || g_ssaoFailed || !dev) return;
+// with Get/SetDepthStencilSurface is ours. midGame: the game has seen it already (SSAO switched on live, between two frames).
+void SwapInReadableDepth(IDirect3DDevice9* dev, bool midGame = false) {
+    if (g_ssao == Ssao::Off || g_ssaoFailed || !dev || g_depth) return;
     IDirect3DSurface9* orig = nullptr;
     if (FAILED(dev->GetDepthStencilSurface(&orig)) || !orig) return;
     D3DSURFACE_DESC d{};
     orig->GetDesc(&d);
-    orig->Release();
+    if (midGame) {   // only the device's own depth buffer is replaced, not whatever pass left its one bound
+        IDirect3DSurface9* bb = nullptr;
+        D3DSURFACE_DESC b{};
+        if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) bb->GetDesc(&b);
+        Release(bb);
+        if (b.Width != d.Width || b.Height != d.Height) {
+            ds2::log().Write("post: the bound depth buffer is not the screen's: SSAO from the next loading screen");
+            orig->Release();
+            return;
+        }
+        g_depthOrig = orig;   // (the reference is kept)
+    } else {
+        orig->Release();
+    }
     if (d.MultiSampleType != D3DMULTISAMPLE_NONE) {   // an INTZ texture is single-sampled: no match for the targets
         ds2::log().Write("post: multisampled device, SSAO off");
         g_ssaoFailed = true;
@@ -206,7 +222,7 @@ void SwapInReadableDepth(IDirect3DDevice9* dev) {
     if (SUCCEEDED(hr)) hr = dev->SetDepthStencilSurface(g_depthS);
     if (FAILED(hr)) {
         ds2::log().Write("post: no readable depth (INTZ, 0x%08lX), SSAO off", static_cast<unsigned long>(hr));
-        Release(g_depthS), Release(g_depth);
+        ReleaseDepth();
         g_ssaoFailed = true;
         return;
     }
@@ -555,6 +571,7 @@ HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index
 
 HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDirect3DSurface9* surface) {
     auto real = g_setDsHook.Original<SetDepthStencilSurface_t>(dev);
+    if (!g_internal && g_depthOrig && surface == g_depthOrig) surface = g_depthS;
     if (g_internal || dev != g_worldDev || !g_ms.rt) return real(dev, surface);
     g_dsDefault = surface && (surface == g_ms.depth || surface == g_ms.ds);
     if (g_dsDefault) surface = g_rtMs ? g_ms.ds : g_ms.depth;
@@ -756,18 +773,45 @@ void ParseAntiAliasing(const char* value) {
     g_enabled = true;
 }
 
-bool Wanted(const ds2::Ini& ini) {
-    char v[32];
-    ini.String("Graphics", "AntiAliasing", "msaa4+smaa", v, sizeof(v), "Display");
-    ParseAntiAliasing(v);
-    g_surfaceLighting = ini.Bool("Graphics", "HDLighting", true, "Display");
+}  // namespace gfx::post
+
+namespace {
+
+// The keys whose change needs other targets, hooks or a readable depth buffer: kept as text, turned into the variables above at start-up
+// and, after a change on the settings page, between two frames (Reconfigure).
+struct {
+    std::string aa, menuAa, ssao;
+    bool lighting = true;
+    ds2::Hd hd = ds2::Hd::Custom;   // [Display] HdFeatures
+} g_text;
+bool g_reconfigure = false;
+
+void Configure() {
+    gfx::post::ParseAntiAliasing(g_text.aa.c_str());
+    g_surfaceLighting = ds2::HdOn(g_text.hd, g_text.lighting);
     // MenuAntiAliasing=auto|smaa|off: the front end's 3D scenes (hero selection / creation). auto = SMAA unless AntiAliasing=off.
-    ini.String("Graphics", "MenuAntiAliasing", "auto", v, sizeof(v), "Display");
-    g_menuAa = _stricmp(v, "off") != 0 && _stricmp(v, "0") != 0 && (g_enabled || g_msaa || _stricmp(v, "smaa") == 0);
-    ini.String("Graphics", "SSAO", "on", v, sizeof(v), "Display");
+    const char* m = g_text.menuAa.c_str();
+    g_menuAa = _stricmp(m, "off") != 0 && _stricmp(m, "0") != 0 && (g_enabled || g_msaa || _stricmp(m, "smaa") == 0);
+    const char* v = g_text.ssao.c_str();
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "lit") == 0 ? Ssao::Lit
            : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : _stricmp(v, "debug-zpack") == 0 ? Ssao::DebugZPack : Ssao::Off;
+}
+
+}  // namespace
+
+namespace gfx::post {
+
+void Read(const ds2::Ini& ini) {
+    char v[32];
+    ini.String("Graphics", "AntiAliasing", "msaa4+smaa", v, sizeof(v), "Display");
+    g_text.aa = v;
+    g_text.lighting = ini.Bool("Graphics", "HDLighting", true, "Display");
+    g_text.hd = ds2::ReadHd(ini);
+    ini.String("Graphics", "MenuAntiAliasing", "auto", v, sizeof(v), "Display");
+    g_text.menuAa = v;
+    ini.String("Graphics", "SSAO", "on", v, sizeof(v), "Display");
+    g_text.ssao = v;
     char f[16];
     ini.String("Graphics", "SSAORadius", "1.0", f, sizeof(f), "Display");
     g_ssaoRadius = static_cast<float>(std::atof(f));
@@ -776,17 +820,26 @@ bool Wanted(const ds2::Ini& ini) {
     ini.String("Graphics", "Sharpen", "0.2", f, sizeof(f), "Display");
     g_sharpen = static_cast<float>(std::atof(f));
     if (g_sharpen > 1.0f) g_sharpen = 1.0f;
-    g_active = g_surfaceLighting || g_enabled || g_msaa || g_menuAa || g_sharpen > 0 || g_ssao != Ssao::Off;
-    return g_active;
+    Configure();
 }
 
 // A setting changed while the game runs (DS2ApplyLiveSetting of DS2Graphics). The sharpening strength and the SSAO radius / intensity are
-// read every frame by the world-finished pass (the sharpening shaders are made with the SMAA ones whatever the strength was); a change of
-// the SSAO mode or the anti-aliasing needs targets made for the device and stays a restart setting. -1 = this part of the plugin is not
-// running (no anti-aliasing, sharpening or SSAO was on at start-up).
+// read every frame by the world-finished pass (the sharpening shaders are made with the SMAA ones whatever the strength was); the modes are
+// noted here and put in place between two frames (Reconfigure).
 int ApplyLive(const char* key, const char* value) {
+    const bool aa = !_stricmp(key, "AntiAliasing"), menu = !_stricmp(key, "MenuAntiAliasing"), ssao = !_stricmp(key, "SSAO");
+    const bool hd = !_stricmp(key, "HdFeatures");
+    if (aa || menu || ssao || hd || !_stricmp(key, "HDLighting")) {
+        if (aa) g_text.aa = value;
+        else if (menu) g_text.menuAa = value;
+        else if (ssao) g_text.ssao = value;
+        else if (hd) g_text.hd = ds2::ParseHd(value);
+        else g_text.lighting = std::atoi(value) != 0;
+        g_reconfigure = true;
+        ds2::log().Write("post: %s changed live to %s (from the next frame)", key, value);
+        return 1;
+    }
     if (!_stricmp(key, "Sharpen")) {
-        if (!g_active) return -1;
         g_sharpen = static_cast<float>(std::atof(value));
         if (g_sharpen < 0) g_sharpen = 0;
         if (g_sharpen > 1.0f) g_sharpen = 1.0f;
@@ -794,7 +847,6 @@ int ApplyLive(const char* key, const char* value) {
         return 1;
     }
     if (!_stricmp(key, "SSAORadius") || !_stricmp(key, "SSAOIntensity")) {
-        if (!g_active) return -1;
         (!_stricmp(key, "SSAORadius") ? g_ssaoRadius : g_ssaoIntensity) = static_cast<float>(std::atof(value));
         ds2::log().Write("post: %s changed live to %.2f (used while SSAO is on)", key, !_stricmp(key, "SSAORadius") ? g_ssaoRadius : g_ssaoIntensity);
         return 1;
@@ -802,15 +854,16 @@ int ApplyLive(const char* key, const char* value) {
     return 0;
 }
 
-bool MsaaWanted() { return g_surfaceLighting || g_msaa > 0 || g_menuAa || g_ssao != Ssao::Off; }   // (the draw / clear hooks are wanted; SSAO: the fader guard)
+// The draw / clear / target hooks are wanted (SSAO: the fader guard; a depth buffer swapped mid-game: the redirect of the old one).
+bool MsaaWanted() { return g_surfaceLighting || g_msaa > 0 || g_menuAa || g_ssao != Ssao::Off || g_depthOrig; }
 
 void InstallMsHooks(IDirect3DDevice9* dev) {
     if (!dev) return;
     if (g_msaa) {
         if (ssaa::requested) ssaa::Install(dev);
         g_setRtHook.Install(dev);
-        g_setDsHook.Install(dev);
     }
+    if (g_msaa || g_depthOrig) g_setDsHook.Install(dev);
     if (g_msaa || g_menuAa) g_clearHook.Install(dev);
     if (ssaa::requested || gfx::surface::Active() || g_menuAa || g_ssao != Ssao::Off) {   // (SSAO: the fader guard, and with MSAA the draws that may be repeated into the depth twin)
         g_dpHook.Install(dev);
@@ -831,6 +884,11 @@ void BeforeCreate() {
 void DeviceCreated(IDirect3DDevice9* dev) {
     ReleaseMs(false);   // (the surfaces of the device being replaced: letting go of them is what lets it go)
     ReleaseAll();
+    if (g_reconfigure) {   // (a changed mode that no frame has put in place yet: RevalidateHooks=0 has no per-frame call)
+        g_reconfigure = false;
+        Configure();
+        g_failed = g_ssaoFailed = false;
+    }
     if (g_surfaceLighting) gfx::surface::Discover();
     g_device = dev;
     g_worldDev = nullptr;   // is it a world device? the first world-finished point tells
@@ -852,19 +910,40 @@ void AfterReset(IDirect3DDevice9* dev) {
     g_msFailed = false;   // a new back buffer may be a different size; the multisampled twins are made again at the next world frame
 }
 
+// A mode was changed on the settings page. Between two frames nothing is bound or half drawn: our targets go (the passes make them again
+// when they next need them) and the new values are read. A readable depth buffer that is in place stays until the device is reset or
+// replaced, also with SSAO off (the game may hold a reference to it); switching SSAO on puts one in now.
+void Reconfigure(IDirect3DDevice9* dev) {
+    g_reconfigure = false;
+    ReleaseMs(true);
+    ReleaseTargets();
+    const bool lighting = g_surfaceLighting;
+    Configure();
+    if (g_surfaceLighting != lighting) {
+        if (g_surfaceLighting) gfx::surface::Discover();
+        else gfx::surface::ReleaseAll();
+    }
+    g_failed = g_ssaoFailed = g_msFailed = g_msLogged = false;
+    g_menuArmed = g_menuPending = false;
+    SwapInReadableDepth(dev, true);
+    InstallMsHooks(dev);
+}
+
 // Once per frame at Present, before the Present itself (hub Frame stage): put the hooks back into the device's current table;
 // a world that was drawn multisampled but never reached the world-finished point (a frame without the interface pass) is
 // resolved into the back buffer now, so Present shows it; the next frame starts again.
 void Frame(IDirect3DDevice9* dev) {
     if (dev == g_worldDev) radiance::BeginFrame();
     g_worldPass = true;   // the next frame's world follows
-    if (!MsaaWanted()) return;
-    InstallMsHooks(dev);
-    g_menuArmed = g_menuPending = false;
-    if (dev == g_worldDev) {
-        if (g_phase == Phase::World) LeaveMs(dev, true);
-        g_phase = Phase::Idle;
+    if (MsaaWanted()) {
+        InstallMsHooks(dev);
+        g_menuArmed = g_menuPending = false;
+        if (dev == g_worldDev) {
+            if (g_phase == Phase::World) LeaveMs(dev, true);
+            g_phase = Phase::Idle;
+        }
     }
+    if (g_reconfigure && dev == g_device) Reconfigure(dev);
 }
 
 // The 3D world is finished and the interface not drawn yet: anti-alias the back buffer.

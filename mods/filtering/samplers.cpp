@@ -16,6 +16,7 @@ int g_anisotropy = 16;
 DWORD g_maxAnisotropy = 0;   // effective, from the device's caps
 float g_lodBias = 0.0f;      // [Graphics] TextureLodBias: negative = sharper (higher-resolution) mip levels
 bool g_logged = false;
+bool g_biasUsed = false;      // a bias was set on the samplers: a later 0 has to be written too
 DWORD g_deviceMaxAniso = 0;   // the device's MaxAnisotropy cap (0 = not known / not supported), kept for ApplyLive
 
 using SetSamplerState_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
@@ -30,9 +31,10 @@ HRESULT STDMETHODCALLTYPE HookSetSamplerState(IDirect3DDevice9* dev, DWORD sampl
     if (calls == 1 || calls == 5000 || calls == 100000 || calls == 1000000 || calls == 10000000)
         ds2::log().Detail("graphics: SetSamplerState hook call #%u", calls);
     auto real = g_samplerHook.Original<SetSamplerState_t>(dev);
-    if (g_lodBias != 0.0f && !g_bypass && type == D3DSAMP_MIPFILTER && value != D3DTEXF_NONE) {
+    if ((g_lodBias != 0.0f || g_biasUsed) && !g_bypass && type == D3DSAMP_MIPFILTER && value != D3DTEXF_NONE) {
         DWORD bias;   // the state takes the float's bits
         std::memcpy(&bias, &g_lodBias, sizeof(bias));
+        g_biasUsed = true;
         real(dev, sampler, D3DSAMP_MIPMAPLODBIAS, bias);
     }
     if (g_maxAnisotropy > 1 && !g_bypass) {
@@ -54,24 +56,21 @@ namespace gfx::tweaks {
 
 void BypassFiltering(bool on) { g_bypass = on; }
 
-bool ConfigureFiltering(int anisotropy, float lodBias) {
+void ConfigureFiltering(int anisotropy, float lodBias) {
     g_anisotropy = anisotropy;
     g_lodBias = lodBias;
-    return g_anisotropy > 1 || g_lodBias != 0.0f;
 }
 
-void Revalidate(IDirect3DDevice9* dev) {
-    if (dev && (g_anisotropy > 1 || g_lodBias != 0.0f) && g_logged) g_samplerHook.Install(dev);
-}
+static bool Wanted() { return g_anisotropy > 1 || g_lodBias != 0.0f || g_biasUsed; }
 
 void DeviceCreated(IDirect3DDevice9* dev) {
-    if ((g_anisotropy <= 1 && g_lodBias == 0.0f) || !dev) return;
-    D3DCAPS9 caps{};
-    if (g_anisotropy > 1 && SUCCEEDED(dev->GetDeviceCaps(&caps))) {
-        g_deviceMaxAniso = caps.MaxAnisotropy;
-        g_maxAnisotropy = static_cast<DWORD>(g_anisotropy) < caps.MaxAnisotropy ? g_anisotropy : caps.MaxAnisotropy;
-        if (!(caps.TextureFilterCaps & D3DPTFILTERCAPS_MINFANISOTROPIC)) g_maxAnisotropy = 0;
+    if (!dev) return;
+    D3DCAPS9 caps{};   // (read also while both are off: switching one on later needs the cap)
+    if (SUCCEEDED(dev->GetDeviceCaps(&caps))) {
+        g_deviceMaxAniso = caps.TextureFilterCaps & D3DPTFILTERCAPS_MINFANISOTROPIC ? caps.MaxAnisotropy : 0;
+        g_maxAnisotropy = g_anisotropy <= 1 ? 0 : static_cast<DWORD>(g_anisotropy) < g_deviceMaxAniso ? g_anisotropy : g_deviceMaxAniso;
     }
+    if (!Wanted()) return;
     if (!g_logged) {
         if (g_anisotropy > 1)
             ds2::log().Write(g_maxAnisotropy > 1 ? "graphics: %lux anisotropic filtering (device max %lu), trilinear mipmaps"
@@ -83,18 +82,22 @@ void DeviceCreated(IDirect3DDevice9* dev) {
     g_samplerHook.Install(dev);
 }
 
+// Once per frame: puts the hook back into the device's table, and in for the first time after a setting was switched on.
+void Revalidate(IDirect3DDevice9* dev) {
+    if (!dev || !Wanted()) return;
+    if (!g_logged) DeviceCreated(dev);
+    else g_samplerHook.Install(dev);
+}
+
 // A setting changed while the game runs (DS2ApplyLiveSetting of DS2Graphics). The sampler hook reads g_lodBias and g_maxAnisotropy at
 // every SetSamplerState call; the game sets its samplers again for every material, so a new value reaches the picture within a frame.
-// -1 = the hook was never installed (both settings were off at start-up): a restart is needed.
 int ApplyLive(const char* key, const char* value) {
     if (!_stricmp(key, "TextureLodBias")) {
-        if (!g_logged) return -1;
         g_lodBias = static_cast<float>(std::atof(value));
         ds2::log().Write("graphics: TextureLodBias changed live to %.2f", g_lodBias);
         return 1;
     }
     if (!_stricmp(key, "Anisotropy")) {
-        if (!g_logged || !g_deviceMaxAniso) return -1;
         g_anisotropy = std::atoi(value);
         g_maxAnisotropy = g_anisotropy > 1 ? (static_cast<DWORD>(g_anisotropy) < g_deviceMaxAniso ? g_anisotropy : g_deviceMaxAniso) : 0;
         ds2::log().Write("graphics: Anisotropy changed live to %d (effective %lu)", g_anisotropy, g_maxAnisotropy);

@@ -29,6 +29,7 @@
 #include "../common/plugin.h"
 #include <atomic>
 #include <cstring>
+#include <vector>
 
 namespace {
 
@@ -81,23 +82,52 @@ void __fastcall HookReader(void* xfer, void* edx, const GpbString* label, GpbStr
 }  // namespace
 
 // The Storage Vault code asks to be told the journal keys a load reads (it cannot list the journal's map otherwise); the reader is then
-// hooked even when FixSaveStringGrowth is 0 (the hook only forwards the keys in that case). Call before InstallSaveStringGrowth.
+// hooked even when FixSaveStringGrowth is 0 (the hook only forwards the keys in that case). Call before InstallSaveStringTap.
 void SetJournalKeyTap(void (*tap)(const char* key)) { g_keyTap = tap; }
 
-void InstallSaveStringGrowth(const ds2::Ini& ini) {
-    g_fixOn = ini.Bool("Fixes", "FixSaveStringGrowth", true);
-    if (!g_fixOn && !g_keyTap) return;
-    DWORD entry = ds2::FindUnique(kReaderEntry);
-    DWORD site = ds2::FindUnique(kResizeSite);
-    if (!entry || !site || site < entry || site - entry > 0x100) {
-        ds2::log().Write("SKIP FixSaveStringGrowth: the persistence string reader was not found (different exe build?)");
-        return;
+namespace {
+
+// Looked up once: the patch and the detour both change bytes the two signatures hold.
+bool FindReader(DWORD* entry, DWORD* site) {
+    static DWORD s_entry, s_site;
+    if (!s_entry) {
+        const DWORD e = ds2::FindUnique(kReaderEntry), s = ds2::FindUnique(kResizeSite);
+        if (e && s && s >= e && s - e <= 0x100) s_entry = e, s_site = s;
     }
-    static const BYTE plusOne[] = {0x8D, 0x43, 0x01};   // size + 1 into the length argument
-    static const BYTE plain[] = {0x89, 0xD8, 0x90};     // size into it (padded with a nop)
-    if (g_fixOn && !ds2::PatchBytes(site + kLeaOffset, plusOne, plain, sizeof(plain), "FixSaveStringGrowth (strings read from a save keep their stored length)")) g_fixOn = false;
-    if (!g_fixOn && !g_keyTap) return;
+    *entry = s_entry;
+    *site = s_site;
+    if (!s_entry) ds2::log().Write("SKIP FixSaveStringGrowth: the persistence string reader was not found (different exe build?)");
+    return s_entry != 0;
+}
+
+// The hook stays in for the rest of the run, also with the setting off (the journal key tap needs it): it is not part of what is switched.
+void HookReaderOnce() {
+    DWORD entry, site;
+    if (g_reader || !FindReader(&entry, &site)) return;
+    std::vector<ds2::live::Change>* const recording = ds2::live::Recorder();
+    ds2::live::Recorder() = nullptr;
     g_reader = static_cast<Reader_t>(ds2::DetourOrChain(entry, kEntryPrologue, sizeof(kEntryPrologue), reinterpret_cast<void*>(HookReader),
                                                         "FixSaveStringGrowth (journal strings lose old padding)"));
+    ds2::live::Recorder() = recording;
     ds2::log().Detail("FixSaveStringGrowth: reader %08lX, resize length at %08lX", entry, site + kLeaOffset);
+}
+
+}  // namespace
+
+// What [Fixes] FixSaveStringGrowth switches (fixes.cpp's LiveFeature): the byte patch and the journal clean-up.
+void InstallSaveStringFix() {
+    DWORD entry, site;
+    if (!FindReader(&entry, &site)) return;
+    static const BYTE plusOne[] = {0x8D, 0x43, 0x01};   // size + 1 into the length argument
+    static const BYTE plain[] = {0x89, 0xD8, 0x90};     // size into it (padded with a nop)
+    if (!ds2::PatchBytes(site + kLeaOffset, plusOne, plain, sizeof(plain), "FixSaveStringGrowth (strings read from a save keep their stored length)")) return;
+    g_fixOn = true;
+    HookReaderOnce();
+}
+void SwitchSaveStringFix(bool on) { g_fixOn = on; }
+bool SaveStringFixWhole() { return g_reader != nullptr; }
+
+// After InstallSaveStringFix: the reader is hooked for the key tap even when the fix is off.
+void InstallSaveStringTap() {
+    if (g_keyTap) HookReaderOnce();
 }

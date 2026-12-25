@@ -1,3 +1,35 @@
 # Painted wide menu panels. Core falls back to game textures.
 both/art/revival/menus/book.bmp
 bw/art/revival/menus/hall.bmp
+# Regenerated companion and pet portraits, 256x256. Without them the game's own icons are used.
+both/art/revival/portraits/i_ic_c_amren.bmp
+both/art/revival/portraits/i_ic_c_deru.bmp
+both/art/revival/portraits/i_ic_c_eva.bmp
+both/art/revival/portraits/i_ic_c_lothar.bmp
+both/art/revival/portraits/i_ic_c_sartan.bmp
+both/art/revival/portraits/i_ic_c_taar.bmp
+both/art/revival/portraits/i_ic_c_vix.bmp
+both/art/revival/portraits/m_i_edm-054.bmp
+both/art/revival/portraits/m_i_edm-p-004.bmp
+both/art/revival/portraits/m_i_edm-p-012.bmp
+both/art/revival/portraits/m_i_edm-p-014.bmp
+both/art/revival/portraits/m_i_edm-p-038.bmp
+both/art/revival/portraits/m_i_edm-p-054.bmp
+both/art/revival/portraits/m_i_edm-p-060.bmp
+both/art/revival/portraits/m_i_edm-p-062.bmp
+both/art/revival/portraits/m_i_edm-p-064.bmp
+both/art/revival/portraits/m_i_edm-p-na-pm.bmp
+both/art/revival/portraits/m_i_p-e-drevin.bmp
+both/art/revival/portraits/m_i_p-e-finala02.bmp
+bw/art/revival/portraits/i_ic_c_amren.bmp
+bw/art/revival/portraits/i_ic_c_celebhel.bmp
+bw/art/revival/portraits/i_ic_c_deru.bmp
+bw/art/revival/portraits/i_ic_c_eva.bmp
+bw/art/revival/portraits/i_ic_c_lothar.bmp
+bw/art/revival/portraits/i_ic_c_ressa.bmp
+bw/art/revival/portraits/i_ic_c_sartan.bmp
+bw/art/revival/portraits/i_ic_c_vix.bmp
+bw/art/revival/portraits/i_ic_c_yoren.bmp
+bw/art/revival/portraits/m_i_na_kohl.bmp
+bw/art/revival/portraits/m_i_na_pr.bmp
+bw/art/revival/portraits/m_i_p-e-drevin.bmp

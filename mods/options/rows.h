@@ -38,6 +38,8 @@ std::string CustomBoxFor(const std::string& value);
 std::string ShownNow(const Row& r);
 void LoadRowValue(Row& r);
 std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false, size_t limit = kHelpChars);
+// As if the player had picked this value on the page (unsaved until OK). False = the row has no such value; nothing changes then.
+bool StageValue(Row& r, const std::string& value);
 int DefaultIndex(int row);
 std::string DefaultShown(int row);
 

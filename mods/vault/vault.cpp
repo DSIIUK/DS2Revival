@@ -1605,7 +1605,8 @@ int __fastcall HookInvXfer(void* self, void* edx, void* stream) {
 DWORD g_resHoldMs = 0;                               // test only (environment DS2_RESCUE_HOLD = seconds): the journal "refuses" the diverted pages for that long after the diversion
 
 void MvNoteKey(DWORD key);                           // below: a hero that has pages in the journal (the move to the vault looks at it)
-bool g_mvOn = false;                                // [Fixes] InventoryPages <= 1 and StashPages > 1: the move to the vault is active
+bool g_mvOn = false;                                // [Fixes] InventoryPages <= 1 and StashPages > 1 at start: the move to the vault is active
+bool g_stashUsed = false, g_packUsed = false;       // that feature has run in this session: switched off since, it only hides its pager
 
 // True while a diversion is waiting for the journal (hero not found yet, journal refused it, flush not possible). A save made then would write
 // member_N without the diverted records while the journal does not hold them either, so HookSaveCore refuses it.
@@ -1848,10 +1849,13 @@ void MvLook(std::vector<DWORD>& keys, std::vector<std::pair<DWORD, std::string>>
     sig += lb;
 }
 
+// The move as the settings stand now: one of the two page features may have been switched while the game runs.
+bool MvActive() { return g_mvOn && !g_mvFailed && g_pages > 1 && g_packPages <= 1; }
+
 // The render callback's question, once a second: is there something to move that has not been tried (and the game is in a world)? Nothing is
 // posted otherwise, so the game's window procedure is not woken for nothing.
 bool MvWanted() {
-    if (g_mvOn && !g_mvFailed && Multiplayer()) {   // multiplayer: nothing moves; say so once (the journal keys the loader read stay as they are)
+    if (MvActive() && Multiplayer()) {   // multiplayer: nothing moves; say so once (the journal keys the loader read stay as they are)
         static bool said = false;
         if (!said) {
             EnterCriticalSection(&g_mvCs);
@@ -2164,7 +2168,7 @@ void RunRequests() {
     if (g_rescue && !g_resFailed && g_resPending && !Multiplayer()) RunRescueFlush();
     if (g_mvPoll) {
         g_mvPoll = false;
-        if (g_mvOn && !g_mvFailed && !Multiplayer()) MvGuarded();
+        if (MvActive() && !Multiplayer()) MvGuarded();
     }
     if (g_packPages > 1 && !g_pkFailed && !Multiplayer()) RunPackRequests();
     if (g_failed || g_pages <= 1) return;
@@ -2235,6 +2239,17 @@ void Tick() {
                     for (const char* n : {L.prev, L.next, L.text})
                         if (void* w = FindWin(shellNow, n)) g_setVisible(w, false);
         }
+        g_wasOpen = open;
+        return;
+    }
+    if (g_pages <= 1) {                   // switched off while the game runs (page 1 was shown): no requests, no arrows
+        g_reqOpened = g_reqClosed = g_wasDown = false;
+        g_reqTarget = -1;
+        g_pressed = 0;
+        if (open && !g_wasOpen)
+            for (const Layout& L : kLayouts)
+                for (const char* n : {L.prev, L.next, L.text})
+                    if (void* w = FindWin(shellNow, n)) g_setVisible(w, false);
         g_wasOpen = open;
         return;
     }
@@ -2534,6 +2549,14 @@ void TickPack() {
     const bool openMini = !openMulti && g_ifaceVisible(shell, g_pkIfaceStr[2]);
     const bool openV = openMulti || openMini;
     const bool open = openI || openV;
+    if (g_packPages <= 1) {                               // switched off while the game runs (every hero was on page 1 then)
+        g_pkReqClosed = g_pkReqOpen = g_pkReqCount = false;
+        g_pkReqTarget = -1;
+        g_pkWasOpen = g_pkWasDown = false;
+        g_pkPressed = 0;
+        if (open) PkShowAll(shell, false);
+        return;
+    }
     if (Multiplayer()) {                                  // stage 3c rule: nothing of the pages runs in multiplayer
         if (!g_mpLoggedPack) { g_mpLoggedPack = true; ds2::log().Write("InventoryPages: multiplayer session, pages off (page 1 only)"); }
         g_pkReqClosed = g_pkReqOpen = g_pkReqCount = false;
@@ -2681,7 +2704,7 @@ int* __fastcall HookSaveCore(void* self, void* edx, int a, int b) {
             return nullptr;                                          // the save entry returns a bool in al: 0 = not saved
         }
     }
-    if (g_mvOn && !g_mvFailed) {
+    if (MvActive()) {
         // Hero pages are off and some are still stored: they move to the vault before the save (a save never sees an item twice, and never
         // refuses for long: the items are safe on the hero's pages as well, so after three refusals the save goes ahead as it is).
         int mv = kMvNone;
@@ -2727,7 +2750,8 @@ int* __fastcall HookSaveCore(void* self, void* edx, int a, int b) {
 }
 
 void OnFrame(IDirect3DDevice9* dev) {
-    if ((g_pages <= 1 || g_failed) && (g_packPages <= 1 || g_pkFailed) && (!g_rescue || g_resFailed) && (!g_mvOn || g_mvFailed)) return;
+    const bool stash = (g_pages > 1 || g_stashUsed) && !g_failed, pack = (g_packPages > 1 || g_packUsed) && !g_pkFailed;
+    if (!stash && !pack && (!g_rescue || g_resFailed) && !MvActive()) return;
     static const bool inlineWork = GetEnvironmentVariableA("DS2_VAULT_INLINE", nullptr, 0) != 0;   // test only: do the work in this callback (the stage 3a way)
     if (!g_mainThread) g_mainThread = GetCurrentThreadId();
     if (!g_wnd && !inlineWork) {
@@ -2741,7 +2765,8 @@ void OnFrame(IDirect3DDevice9* dev) {
             }
         }
     }
-    if (g_pages > 1 && !g_failed) {
+    if (stash) {
+        g_stashUsed = true;
         __try {
             Tick();
         } __except (VaultFilter(GetExceptionInformation())) {
@@ -2750,7 +2775,7 @@ void OnFrame(IDirect3DDevice9* dev) {
         }
     }
     if (g_rescue && !g_resFailed) RescueTick();
-    if (g_mvOn && !g_mvFailed) {                        // hero pages are off: a look at the journal once a second, the move when pages are stored
+    if (MvActive()) {                                   // hero pages are off: a look at the journal once a second, the move when pages are stored
         static DWORD next = 0;
         const DWORD now = GetTickCount();
         if (static_cast<LONG>(now - next) >= 0) {
@@ -2761,7 +2786,8 @@ void OnFrame(IDirect3DDevice9* dev) {
             }
         }
     }
-    if (g_packPages > 1 && !g_pkFailed) {
+    if (pack) {
+        g_packUsed = true;
         __try {
             TickPack();
         } __except (VaultFilter(GetExceptionInformation())) {
@@ -2964,6 +2990,41 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     ds2::log().Write("InventoryPages: %d pages (hero pack)%s; RescueOversizedHeroes %s", g_packPages > 1 ? g_packPages : 1, g_mvOn ? ", extra pages move to the Storage Vault" : "", g_rescue ? "on" : "off");
     ds2::log().Write("StashPages: %d pages (stream version %02lX, page switch %08lX, strings %08lX / %08lX, save entry %08lX%s)", g_pages, static_cast<unsigned long>(g_streamVersion), sw, ctor, dtor, save,
                      g_saveSlot ? " through its slot" : "");
+}
+
+// [Fixes] StashPages / InventoryPages changed while the game runs. The counts are read at every frame and every page change, and the
+// pager always covers the pages the journal holds, so a new count needs nothing else. Switching a feature off (1) is taken only while
+// its windows show page 1 (closing a window goes back there): the pages beyond stay in the journal, as after a restart with 1, and the
+// move of hero pages into the vault waits for the next start. -1 = at the next start.
+int ApplyLivePages(bool stash, int n) {
+    if (n < 1) n = 1;
+    if (n > kMaxPages) n = kMaxPages;
+    int& pages = stash ? g_pages : g_packPages;
+    if (n == pages) return 1;
+    if (n <= 1) {
+        if (g_busy) return -1;
+        if (stash && (g_cur != 0 || g_keepStored)) return -1;
+        if (!stash)
+            for (const PackHero& h : g_pk) {
+                if (h.cur == 0 && !h.keep) continue;
+                DWORD key;
+                void* hero = HeroOfGoid(h.goid);
+                if (hero && HeroKey(hero, key) && key == h.key) return -1;
+            }
+    }
+    if (n > 1 && !g_saveCore) return -1;                             // nothing is hooked (both off at start, or the install failed)
+    if (n > 1 && pages <= 1) {
+        if (stash && (!g_getScreenStash || !g_pageSwitch || g_failed)) return -1;
+        if (!stash && (!g_getEquipped || !g_getGo || !g_getScreenName || !g_getTpl || !g_getCommon || !g_getActor || !g_isHero || !g_upm || !g_getSelChar || g_pkFailed))
+            return -1;
+    }
+    pages = n;
+    if (stash && n <= 1) g_wasOpen = false;   // the next frame with the window open hides the arrows
+    g_pkStoredKey = 0;
+    for (Pager& q : g_pager) q.shownPage = -1;
+    for (PkPager& q : g_pkPagers) q.shownPage = -1;
+    ds2::log().Write("%s: changed live to %d", stash ? "StashPages" : "InventoryPages", n);
+    return 1;
 }
 
 // [Fixes] RescueOversizedHeroes changed while the game runs (DS2ApplyLiveSetting): g_rescue is read at each hero load and each save.

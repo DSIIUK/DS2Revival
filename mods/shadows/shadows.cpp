@@ -19,19 +19,23 @@ DWORD g_shadowTramp = 0;  // the original lea + mov, then back
 
 namespace gfx::tweaks {
 
-bool InstallShadowSize(const char* value) {
-    if (_stricmp(value, "game") == 0 || !value[0]) return false;
+// The stub reads g_shadowSize at each video-mode selection, so a new size is used the next time the renderer is set up.
+void SetShadowSize(const char* value) {
     DWORD size = static_cast<DWORD>(std::atoi(value));
-    if (size < 64 || size > 4096 || (size & (size - 1))) {
+    if (_stricmp(value, "game") != 0 && value[0] && (size < 64 || size > 4096 || (size & (size - 1)))) {
         ds2::log().Write("SKIP graphics: ShadowSize=%s is not a power of two from 64 to 4096", value);
-        return false;
+        size = 0;
     }
+    g_shadowSize = size;
+    if (size) ds2::log().Write("graphics: shadow textures %lux%lu (ShadowSize)", size, size);
+}
+
+void InstallShadowSize() {
     DWORD site = ds2::FindUnique("50 8D 8F 98 07 00 00 89 97 84 07 00 00 E8 ?? ?? ?? ??");
     if (!site) {
         ds2::log().Write("SKIP graphics: shadow size - video mode selection not found");
-        return false;
+        return;
     }
-    g_shadowSize = size;
     // cmp dword ptr [g_shadowSize], 0 / je +6 / mov edx, [g_shadowSize] / jmp dword ptr [g_shadowTramp]
     BYTE code[24];
     BYTE* c = code;
@@ -41,18 +45,11 @@ bool InstallShadowSize(const char* value) {
     *c++ = 0x8B; *c++ = 0x15; put32(reinterpret_cast<DWORD>(&g_shadowSize));
     *c++ = 0xFF; *c++ = 0x25; put32(reinterpret_cast<DWORD>(&g_shadowTramp));
     void* stub = VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!stub) return false;
+    if (!stub) return;
     std::memcpy(stub, code, c - code);
     const BYTE expect[12] = {0x8D, 0x8F, 0x98, 0x07, 0x00, 0x00, 0x89, 0x97, 0x84, 0x07, 0x00, 0x00};
-    char what[96];
-    sprintf_s(what, "graphics: shadow textures %lux%lu (ShadowSize)", size, size);
-    void* tramp = ds2::Detour(site + 1, expect, sizeof(expect), stub, what);
-    if (!tramp) {
-        g_shadowSize = 0;
-        return false;
-    }
-    g_shadowTramp = reinterpret_cast<DWORD>(tramp);
-    return true;
+    void* tramp = ds2::Detour(site + 1, expect, sizeof(expect), stub, "graphics: shadow texture size (ShadowSize)");
+    if (tramp) g_shadowTramp = reinterpret_cast<DWORD>(tramp);
 }
 
 }  // namespace gfx::tweaks

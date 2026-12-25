@@ -417,13 +417,46 @@ int __fastcall HookClear(void* font) {   // the Font is being destroyed: forget 
 
 }  // namespace
 
+// The hooks come in two groups, each put in when a setting first needs it and never taken out: off = the flag makes them pass through.
+namespace {
+
+bool g_measureHooked, g_cacheHooked;
+
+bool HookMeasures(ds2::Exe exe) {
+    const bool steam = exe == ds2::Exe::Steam23;
+    static const BYTE ms[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};                   // measure: ...; sub esp,14h
+    static const BYTE ca[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C};                   // char advance: ...; sub esp,2Ch
+    if (!g_measureHooked) {
+        g_measureHooked = true;
+        g_Measure = static_cast<Measure_t>(ds2::DetourOrChain(steam ? 0x526c30 : 0x53e4e0, ms, sizeof(ms), reinterpret_cast<void*>(HookMeasure), "TrueType string measure (memo)"));
+        g_CharAdv = static_cast<CharAdv_t>(ds2::DetourOrChain(steam ? 0x527260 : 0x53eb10, ca, sizeof(ca), reinterpret_cast<void*>(HookCharAdv), "TrueType character advance (memo)"));
+    }
+    return g_Measure && g_CharAdv;
+}
+
+bool HookStringCache(ds2::Exe exe) {
+    const bool steam = exe == ds2::Exe::Steam23;
+    static const BYTE lk[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00};   // lookup: push ebp; mov ebp,esp; sub esp,98h
+    static const BYTE rl[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};                   // release: ...; sub esp,14h
+    static const BYTE cl[10] = {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x81, 0x30, 0x0C, 0x00, 0x00};   // clear all: ...; mov eax,[ecx+0xc30]
+    if (!g_cacheHooked) {
+        g_cacheHooked = true;
+        g_Clear = static_cast<Clear_t>(ds2::DetourOrChain(steam ? 0x528360 : 0x53fc10, cl, sizeof(cl), reinterpret_cast<void*>(HookClear), "TrueType string cache clear (keep fix)"));
+        g_Release = static_cast<Release_t>(ds2::DetourOrChain(steam ? 0x5281c0 : 0x53fa70, rl, sizeof(rl), reinterpret_cast<void*>(HookRelease), "TrueType string release (keep fix)"));
+        g_Lookup = static_cast<Lookup_t>(ds2::DetourOrChain(steam ? 0x528af0 : 0x5403a0, lk, sizeof(lk), reinterpret_cast<void*>(HookLookup), "TrueType string lookup (keep fix)"));
+        if (!g_Lookup || !g_Release || !g_Clear)
+            ds2::log().Write("TextCacheKeep: a hook did not install (lookup %p release %p clear %p): the fix is partial", g_Lookup, g_Release, g_Clear);
+    }
+    return g_Lookup && g_Release && g_Clear;
+}
+
+}  // namespace
+
 // A setting changed while the game runs (DS2ApplyLiveSetting in fixes.cpp). The three values are read each time the string cache is
 // swept or a string is released (g_keepMs in the clear hook, g_limit / g_idleMs in Evict), so a new value is just stored.
-// -1 = the cache hooks are not installed (TextCacheKeep and TextIndex were both off at start-up): a restart is needed.
 int ApplyTtfLive(const char* key, const char* value) {
     const bool keepSecs = !_stricmp(key, "TextCacheKeepSeconds"), limit = !_stricmp(key, "TextListLimit"), idle = !_stricmp(key, "TextListIdleSeconds");
     if (!keepSecs && !limit && !idle) return 0;
-    if (!g_Clear) return -1;
     const int n = std::atoi(value);
     if (keepSecs) g_keepMs = static_cast<DWORD>((n < 1 ? 1 : n > 600 ? 600 : n) * 1000);
     else if (limit) g_limit = n;
@@ -432,31 +465,38 @@ int ApplyTtfLive(const char* key, const char* value) {
     return 1;
 }
 
+// TextCacheKeep / TextMeasureCache / TextIndex switched while the game runs (main thread, which is also the one that draws text).
+// 0 = not one of the three.
+int ApplyTtfSwitch(ds2::Exe exe, const char* key, bool on) {
+    if (!_stricmp(key, "TextMeasureCache")) {
+        if (on && !HookMeasures(exe)) return -1;
+        g_measureMemo.clear();
+        g_advMemo.clear();
+        g_memoOn = g_advOn = on;
+    } else if (!_stricmp(key, "TextCacheKeep")) {
+        if (on && !HookStringCache(exe)) return -1;
+        g_keepOn = on;   // off: the next lookup frees what is being kept
+    } else if (!_stricmp(key, "TextIndex")) {
+        if (on && !HookStringCache(exe)) return -1;
+        g_idx.clear();   // the lists changed unseen while it was off
+        g_indexOn = on;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
 void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe) {
     const bool keep = ini.Bool("Fixes", "TextCacheKeep", true), memo = ini.Bool("Fixes", "TextMeasureCache", true);
     g_indexOn = ini.Bool("Fixes", "TextIndex", true);
     g_limit = ini.Int("Fixes", "TextListLimit", 400);
     g_idleMs = static_cast<DWORD>(ini.Int("Fixes", "TextListIdleSeconds", 120)) * 1000;
-    g_keepOn = keep;
-    if (!keep && !memo && !g_indexOn) return;
     const int secs = ini.Int("Fixes", "TextCacheKeepSeconds", 15);
     g_keepMs = static_cast<DWORD>((secs < 1 ? 1 : secs > 600 ? 600 : secs) * 1000);
-    const bool steam = exe == ds2::Exe::Steam23;
-    static const BYTE lk[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00};   // lookup: push ebp; mov ebp,esp; sub esp,98h
-    static const BYTE rl[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};                   // release: ...; sub esp,14h
-    static const BYTE cl[10] = {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x81, 0x30, 0x0C, 0x00, 0x00};   // clear all: ...; mov eax,[ecx+0xc30]
-    static const BYTE ms[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};                   // measure: ...; sub esp,14h
-    if (memo) g_Measure = static_cast<Measure_t>(ds2::DetourOrChain(steam ? 0x526c30 : 0x53e4e0, ms, sizeof(ms), reinterpret_cast<void*>(HookMeasure), "TrueType string measure (memo)"));
-    if (memo) {
-        static const BYTE ca[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C};                   // char advance: ...; sub esp,2Ch
-        g_CharAdv = static_cast<CharAdv_t>(ds2::DetourOrChain(steam ? 0x527260 : 0x53eb10, ca, sizeof(ca), reinterpret_cast<void*>(HookCharAdv), "TrueType character advance (memo)"));
-    }
-    if (!keep && !g_indexOn) return;
-    g_Clear = static_cast<Clear_t>(ds2::DetourOrChain(steam ? 0x528360 : 0x53fc10, cl, sizeof(cl), reinterpret_cast<void*>(HookClear), "TrueType string cache clear (keep fix)"));
-    g_Release = static_cast<Release_t>(ds2::DetourOrChain(steam ? 0x5281c0 : 0x53fa70, rl, sizeof(rl), reinterpret_cast<void*>(HookRelease), "TrueType string release (keep fix)"));
-    g_Lookup = static_cast<Lookup_t>(ds2::DetourOrChain(steam ? 0x528af0 : 0x5403a0, lk, sizeof(lk), reinterpret_cast<void*>(HookLookup), "TrueType string lookup (keep fix)"));
-    if (!g_Lookup || !g_Release || !g_Clear)
-        ds2::log().Write("TextCacheKeep: a hook did not install (lookup %p release %p clear %p): the fix is partial", g_Lookup, g_Release, g_Clear);
+    g_keepOn = keep;
+    g_memoOn = g_advOn = memo;
+    if (memo) HookMeasures(exe);
+    if (keep || g_indexOn) HookStringCache(exe);
 }
 
 // For the session log (sessionlog.cpp): entries in the lists of the fonts seen, lookups, lookups that added an entry.

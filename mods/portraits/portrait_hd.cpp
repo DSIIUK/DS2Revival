@@ -2,6 +2,7 @@
 // 64-square image, texture handle, actor, save data or multiplayer messages.
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
+#include "portrait_art.h"
 #include "portrait_fixed.h"
 #include <d3d9.h>
 #include <atomic>
@@ -343,12 +344,14 @@ bool BuildFixed(IDirect3DDevice9* dev, IDirect3DTexture9* bound, IDirect3DTextur
         return false;
     }
     std::unique_ptr<uint32_t[]> pixels(new (std::nothrow) uint32_t[kFace * kFace]);
-    bool ok = pixels && fixed::Reconstruct(blocks, 256, pixels.get(), kFace) && UploadFixed(dev, out, pixels.get()) &&
+    // The HD pack's regenerated picture, or the game's own one enlarged when the pack is not installed.
+    const bool art = pixels && fixed::LoadArt(name, pixels.get());
+    bool ok = pixels && (art || fixed::Reconstruct(blocks, 256, pixels.get(), kFace)) && UploadFixed(dev, out, pixels.get()) &&
               SUCCEEDED(bound->SetPrivateData(kFaceOf, static_cast<IUnknown*>(*out), sizeof(IUnknown*), D3DSPD_IUNKNOWN));
     if (!ok) bound->SetPrivateData(checked, &marker, sizeof(marker), 0);
     QueryPerformanceCounter(&end);
     QueryPerformanceFrequency(&freq);
-    ds2::log().Write("fixedhd: %s %s %.3f ms", name, ok ? "attached 256" : "fallback",
+    ds2::log().Write("fixedhd: %s %s %.3f ms", name, !ok ? "fallback" : art ? "attached 256 from the HD pack" : "attached 256",
                      (end.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart);
     return ok;
 }
@@ -377,6 +380,7 @@ void Device(IDirect3DDevice9* dev) {
 }
 
 void Install() {
+    if (installed) return;   // (asked again when HudRender goes back to native while the game runs)
     if (ds2::ExeKind() == ds2::Exe::Steam23) {
         DWORD site = ds2::FindUnique("55 8B EC 81 EC 58 01 00 00 A1 ?? ?? ?? ?? 89 45 FC A1 ?? ?? ?? ?? 8B 80 4C 02 00 00");
         if (site != 0x4f25bb) return;

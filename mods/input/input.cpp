@@ -13,11 +13,25 @@ namespace {
 // (it just stores the handle), so refusing it is safe; in a borderless window the Windows key is harmless.
 using SetWindowsHookExA_t = HHOOK(WINAPI*)(int, HOOKPROC, HINSTANCE, DWORD);
 SetWindowsHookExA_t g_SetWindowsHookExA;
+// The game's one call is remembered, so that the setting can make it or take the hook away later. (The exe imports no
+// UnhookWindowsHookEx, so the handle it was given, or the null, is never used again.)
+bool g_noKeyHook;
+HOOKPROC g_keyProc;
+HINSTANCE g_keyMod;
+DWORD g_keyThreadArg, g_keyInstaller;   // the call's thread id argument, and the thread that made it (its message loop runs the hook)
+HHOOK g_keyHandle;
 
 HHOOK WINAPI HookSetWindowsHookExA(int id, HOOKPROC proc, HINSTANCE mod, DWORD thread) {
     if (id == WH_KEYBOARD_LL) {
-        ds2::log().Detail("input: global keyboard hook not installed (stops system-wide typing lag)");
-        return nullptr;
+        g_keyProc = proc;
+        g_keyMod = mod;
+        g_keyThreadArg = thread;
+        g_keyInstaller = GetCurrentThreadId();
+        if (g_noKeyHook) {
+            ds2::log().Detail("input: global keyboard hook not installed (stops system-wide typing lag)");
+            return nullptr;
+        }
+        return g_keyHandle = g_SetWindowsHookExA(id, proc, mod, thread);
     }
     return g_SetWindowsHookExA(id, proc, mod, thread);
 }
@@ -33,9 +47,10 @@ HHOOK WINAPI HookSetWindowsHookExA(int id, HOOKPROC proc, HINSTANCE mod, DWORD t
 WNDPROC g_gameWndProc;
 HCURSOR g_lastCursor;
 DWORD g_lastPass;
+bool g_quietOn;   // [Fixes] QuietCursor; the class is always registered with our procedure, which passes everything on while this is off
 
 LRESULT CALLBACK QuietCursorWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
+    if (g_quietOn && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
         HCURSOR cur = GetCursor();
         DWORD now = GetTickCount();
         if (cur && cur == g_lastCursor && now - g_lastPass < 100) return TRUE;
@@ -122,6 +137,8 @@ bool g_warping;               // the real cursor was warped from g_warpFrom to g
 POINT g_warpFrom, g_warpTo;
 DWORD g_warpAt;
 bool g_exclusive;             // the game runs in exclusive fullscreen: its own recentre, no steady drag
+bool g_steadyOn;              // [Fixes] SteadyCameraDrag (off: every call goes through as the game's own)
+bool g_steadyInstalled;
 HWND g_captureWnd;            // the window holding the mouse capture for the drag (ours), else null
 int g_captureLogs;
 
@@ -185,7 +202,7 @@ bool NearMonitorEdge(POINT p) {
 }
 
 BOOL WINAPI SteadySetCursorPos(int x, int y) {
-    if (!g_inRecentre || g_exclusive) {   // the game placing the cursor itself (e.g. back where the drag started), or exclusive fullscreen
+    if (!g_inRecentre || g_exclusive || !g_steadyOn) {   // the game placing the cursor itself (e.g. back where the drag started), or exclusive fullscreen
         g_mouseLook = false;
         g_warping = false;
         g_off = {0, 0};
@@ -274,7 +291,7 @@ void InstallSteadyMouseLook(const ds2::Ini& ini) {
     if (!g_SetCursorPos || !g_GetCursorPos) return;
     g_recentreSlot = slot;
     DWORD target = reinterpret_cast<DWORD>(&g_recentreTarget);
-    ds2::PatchBytes(operand, &slot, &target, 4, "input: camera drag without a cursor warp every frame");
+    g_steadyInstalled = ds2::PatchBytes(operand, &slot, &target, 4, "input: camera drag without a cursor warp every frame");
     char mode[32];
     ini.String("Display", "Mode", "borderless", mode, sizeof(mode));
     g_exclusive = ds2::excursor::ExclusiveMode(mode, GetCommandLineA());   // until the first device says what the game really got
@@ -284,14 +301,47 @@ void InstallSteadyMouseLook(const ds2::Ini& ini) {
 }  // namespace
 
 void InstallInputFixes(const ds2::Ini& ini) {
-    if (ini.Bool("Fixes", "NoGlobalKeyboardHook", true))
-        g_SetWindowsHookExA = static_cast<SetWindowsHookExA_t>(ds2::HookImport(
-            "USER32.dll", "SetWindowsHookExA", reinterpret_cast<void*>(HookSetWindowsHookExA), "SetWindowsHookExA (no global keyboard hook)"));
-    if (ini.Bool("Fixes", "QuietCursor", true)) {
-        g_RegisterClassA = static_cast<RegisterClassA_t>(ds2::HookImport(
-            "USER32.dll", "RegisterClassA", reinterpret_cast<void*>(HookRegisterClassA), "RegisterClassA (cursor update filter)"));
-        g_RegisterClassExA = static_cast<RegisterClassExA_t>(ds2::HookImport(
-            "USER32.dll", "RegisterClassExA", reinterpret_cast<void*>(HookRegisterClassExA), "RegisterClassExA (cursor update filter)"));
+    // These two hooks go in whatever the setting says: the calls they wrap happen only once, while the game starts.
+    g_noKeyHook = ini.Bool("Fixes", "NoGlobalKeyboardHook", true);
+    g_SetWindowsHookExA = static_cast<SetWindowsHookExA_t>(ds2::HookImport(
+        "USER32.dll", "SetWindowsHookExA", reinterpret_cast<void*>(HookSetWindowsHookExA), "SetWindowsHookExA (no global keyboard hook)"));
+    g_quietOn = ini.Bool("Fixes", "QuietCursor", true);
+    g_RegisterClassA = static_cast<RegisterClassA_t>(ds2::HookImport(
+        "USER32.dll", "RegisterClassA", reinterpret_cast<void*>(HookRegisterClassA), "RegisterClassA (cursor update filter)"));
+    g_RegisterClassExA = static_cast<RegisterClassExA_t>(ds2::HookImport(
+        "USER32.dll", "RegisterClassExA", reinterpret_cast<void*>(HookRegisterClassExA), "RegisterClassExA (cursor update filter)"));
+    g_steadyOn = ini.Bool("Fixes", "SteadyCameraDrag", true);
+    if (g_steadyOn) InstallSteadyMouseLook(ini);
+}
+
+// DS2ApplyLiveSetting (fixes.cpp), on the game's main thread: 1 = applied, -1 = a restart is needed.
+int ApplyNoGlobalKeyboardHook(bool on) {
+    if (!g_SetWindowsHookExA) return -1;
+    g_noKeyHook = on;
+    if (on) {
+        if (g_keyHandle && !UnhookWindowsHookEx(g_keyHandle)) return -1;
+        g_keyHandle = nullptr;
+    } else if (g_keyProc && !g_keyHandle) {
+        if (GetCurrentThreadId() != g_keyInstaller) return -1;   // the hook would be called on a thread that may not pump messages
+        g_keyHandle = g_SetWindowsHookExA(WH_KEYBOARD_LL, g_keyProc, g_keyMod, g_keyThreadArg);
+        if (!g_keyHandle) return -1;
     }
-    if (ini.Bool("Fixes", "SteadyCameraDrag", true)) InstallSteadyMouseLook(ini);
+    return 1;
+}
+
+int ApplyQuietCursor(bool on) {
+    if (!g_gameWndProc) return -1;
+    g_lastCursor = nullptr;
+    g_quietOn = on;
+    return 1;
+}
+
+int ApplySteadyCameraDrag(const ds2::Ini& ini, bool on) {
+    g_steadyOn = on;
+    if (!on) {
+        if (g_steadyInstalled) EndMouseLook(nullptr);   // a drag in progress: the pointer goes where the game believes it is
+        return 1;
+    }
+    if (!g_steadyInstalled) InstallSteadyMouseLook(ini);
+    return g_steadyInstalled ? 1 : -1;
 }

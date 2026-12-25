@@ -387,3 +387,6 @@ void InstallRebellionMorden(const ds2::Ini& ini) {
                                                               reinterpret_cast<void*>(HookVictoryUpdate), "FixRebellionMorden (Victory::Update)"));
     if (g_orig) ds2::log().Detail("FixRebellionMorden: Victory::Update %08lX", update);
 }
+
+// Switched on again while the game runs: the timers and counts of before the pause would fire at once.
+void ResetRebellionMorden() { g = {}; }

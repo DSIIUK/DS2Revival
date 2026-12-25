@@ -14,6 +14,8 @@
 #include "page.h"
 #include "storage.h"
 #include "rows.h"
+#include "presets.h"
+#include "hdpack.h"
 #include "language.h"
 #include "../common/vtable_hook.h"
 #include <algorithm>
@@ -165,11 +167,14 @@ void *g_more, *g_moreText;   // the "More (n/m)" button: pages through a help te
 int g_helpPage, g_helpShownRow = -2;
 void *g_act[3], *g_actText[3];   // Open log / Open game folder / Restore defaults (while confirming: Restore / Cancel)
 bool g_confirm, g_exclusive, g_settingSlider;
+bool g_notice;                      // the page shows how to install the HD pack (ShowNotice)
+constexpr int kNoticeLines = 14;
+void* g_noticeText[kNoticeLines];   // text lines over the category strip, the rows and the page strip
 void* g_tab;
 int g_cat, g_page, g_helpRow = -1;
 int g_pageCount = 1;   // pages of the current category (RefreshPage); the page strip is hidden at 1
 constexpr int kHelpCat = -2;   // g_helpRow while the mouse is over the category selector (it is no setting, so it has its own line)
-const char* const kCatHelp = "Category: choose which group of settings this page shows.";
+const char* const kCatHelp = "Category: choose which group of settings this page shows. Presets, the first one, sets many of them at once.";
 constexpr int kHelpPage = -3;   // the same for the page strip (Settings n-m / total, Page n / m and its arrows)
 const char* const kPageHelp = "Pages: this category has more settings than fit on one page; use the arrows to see the rest.";
 constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage; }
@@ -253,6 +258,13 @@ void HideTip(bool force = false) {
 }
 unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
 
+// When a change is seen, for the last help line and the tooltip.
+const char* WhenText(const Row& r) {
+    if (NeedsRestart(r.ref)) return T("Saved. Restart the game to apply it.");
+    if (r.g->cls == gen::kLive) return T(*r.g->when ? r.g->when : "Applies at once.");
+    return r.g->cls == gen::kStart ? T("Only matters while the game starts.") : T("Applies at the next game start.");
+}
+
 void UpdateHelp() {
     if (!g_built) return;
     int hr = -1;
@@ -266,10 +278,9 @@ void UpdateHelp() {
     } else if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
         if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
-        text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
+        if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
         text += g.help;
-        cls = NeedsRestart(g_rows[hr].ref) ? T("Saved. Restart the game to apply it.")
-            : g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start.");
+        cls = g.kind == gen::kAction ? ActionNote(hr) : std::string(WhenText(g_rows[hr]));
     }
     if (hr != g_helpShownRow) { g_helpShownRow = hr; g_helpPage = 0; }
     std::vector<std::string> lines = Wrap(text, 0);
@@ -375,7 +386,7 @@ void ShowSlot(Slot& s) {
     SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
     SetVis(s.btn, !num);
     for (void* w : {s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, num);
-    const std::string shown = r.offGrid ? (r.changed ? r.pending : r.saved) : r.choices[r.cur].text;
+    const std::string shown = g.kind == gen::kAction ? ActionText(s.row) : HdPackGrey(r.ref) ? "Not installed" : r.offGrid ? (r.changed ? r.pending : r.saved) : r.choices[r.cur].text;
     if (num) {
         static auto setRange = Export<void(__thiscall*)(void*, int, int)>("?SetRange@UISlider@@QAEXHH@Z");
         static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
@@ -399,6 +410,7 @@ void ShowSlot(Slot& s) {
 }
 // The rows of the chosen category and page into the slots; the selector, the page strip and the help follow.
 void ShowConfirm();
+void ShowNotice();
 void RefreshPage() {
     if (!g_built) return;
     HideTip();
@@ -407,11 +419,14 @@ void RefreshPage() {
     SetVis(g_fpsEdit, false);   // ShowSlot shows them again on the slot that holds the Frame rate row
     g_fpsOnPage = false;
     if (g_confirm) { ShowConfirm(); return; }
+    if (g_notice) { ShowNotice(); return; }
+    for (void* w : g_noticeText) SetVis(w, false);
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
     SetText(g_actText[0], T("Open log"));
     SetText(g_actText[1], T("Open game folder"));
     SetText(g_actText[2], T("Restore defaults"));
-    SetVis(g_act[2], true);
+    SetVis(g_act[1], true);
+    SetVis(g_act[2], g_cat != 0);   // the presets have no defaults: "Recommended" is that button for the whole page
     const std::vector<int> rows = CatRows(g_cat);
     const int n = static_cast<int>(rows.size()), pages = n ? (n + kSlots - 1) / kSlots : 1;
     if (g_page >= pages) g_page = pages - 1;
@@ -425,7 +440,7 @@ void RefreshPage() {
     SetText(g_catBtnText, T(gen::kCategories[g_cat]));
     char buf[64];
     const int a = g_page * kSlots + 1, b = std::min(n, (g_page + 1) * kSlots);
-    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T("Settings"), a, b, n);
+    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(g_cat ? "Settings" : "Presets"), a, b, n);
     SetText(g_pageLabel, buf);
     std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
     SetText(g_pageBtnText, buf);
@@ -444,7 +459,41 @@ void ShowConfirm() {
     SetText(g_actText[0], T("Restore"));
     SetText(g_actText[1], T("Cancel"));
 }
+// An HD switch was turned on without the HD pack: what is wrong and how to install it, in place of the rows, with three buttons.
+void ShowNotice() {
+    for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
+    for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext, g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_more}) SetVis(w, false);
+    std::vector<std::string> lines;
+    for (const std::string& p : HdPackHelp()) {
+        if (p.empty()) { lines.push_back(p); continue; }
+        for (const std::string& l : Wrap(p, 0)) lines.push_back(l);
+    }
+    for (int i = 0; i < kNoticeLines; ++i) {
+        const bool on = i < static_cast<int>(lines.size());
+        SetText(g_noticeText[i], on ? lines[i] : "");
+        SetVis(g_noticeText[i], on);
+    }
+    const std::vector<std::string> without = Wrap(T("Without the pack the game keeps its own menus and enlarges its own portraits."), 2);
+    for (int i = 0; i < 4; ++i) SetText(g_help[i], i < static_cast<int>(without.size()) ? without[i] : "");
+    SetText(g_actText[0], T("Close"));
+    SetText(g_actText[1], T("Download page"));
+    SetText(g_actText[2], T("Open game folder"));
+    SetVis(g_act[1], LastHdPack().found == HdPack::Found::Nothing);   // it is here already, only not in its place
+    SetVis(g_act[2], true);
+}
+// True = the notice is up now.
+bool NoticeIfHdMissing(const Row& r, const std::string& value) {
+    CheckHdPack();
+    if (!AsksForMissingHd(r.ref, value)) return false;
+    g_notice = true;
+    const HdPack& p = LastHdPack();
+    ds2::log().Write("revivalui: %s=%s without the HD pack (panels %s, portraits %s, %s%s): showing how to install it", r.ref.c_str(), value.c_str(), p.panels ? "yes" : "no", p.portraits ? "yes" : "no",
+                     p.found == HdPack::Found::Nothing ? "not found elsewhere" : p.found == HdPack::Found::Zip ? "not extracted: " : "wrong folder: ", p.where.c_str());
+    return true;
+}
 void LoadAll() {
+    CheckHdPack();
+    g_notice = false;
     for (Row& r : g_rows) LoadRowValue(r);
     g_loaded = true;
     g_confirm = false;
@@ -600,8 +649,8 @@ void BuildPage(void* shell) {
         y += P(23);
         g_exclusive = !_stricmp(GetSetting("Display", "Mode").c_str(), "off") || !_stricmp(GetSetting("Display", "Mode").c_str(), "fullscreen");
     }
-    // The help: four lines (three of the ini's comment, one saying when the change applies) across the page, left-aligned.
     static auto setJ = Export<void(__thiscall*)(void*, int)>("?SetJustification@UIText@@QAEXW4JUSTIFICATION@@@Z");
+    // The help: four lines (three of the ini's comment, one saying when the change applies) across the page, left-aligned.
     int just = 0;
     {
         char e[16] = {};
@@ -614,6 +663,15 @@ void BuildPage(void* shell) {
         g_setRect(g_help[i], lx, i >= 2 ? cx + cw - P(104) : cx + cw, y, y + lh, false);   // lines 2 and 3 stop before the More button
         if (setJ) setJ(g_help[i], just);
         y += P(kHelpPitch);
+    }
+    for (int i = 0; i < kNoticeLines; ++i) {   // the HD pack notice: from the category strip down to the action row
+        std::snprintf(nm, sizeof(nm), "rev_notice_%d", i);
+        g_noticeText[i] = Clone(shell, "text_filtering", nm);
+        if (!g_noticeText[i]) { g_failed = true; ds2::log().Write("FAIL revivalui: the notice line %d was not made", i); return; }
+        const int ny = by + P(9) + P(13) * i;
+        g_setRect(g_noticeText[i], lx, cx + cw, ny, ny + lh, false);
+        if (setJ) setJ(g_noticeText[i], just);
+        SetVis(g_noticeText[i], false);
     }
     g_more = Clone(shell, "button_texture_filtering", "rev_more");
     g_moreText = g_more ? ChildOf(iface, g_more, "_text") : nullptr;
@@ -678,6 +736,7 @@ void Apply() {
     for (Row& r : g_rows)
         if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
     g_loaded = false;   // the dialog is closing: the next opening reads the file again
+    DisarmSave();
     if (ch.empty()) { ds2::log().Write("revivalui: OK, nothing changed on the Revival page"); return; }
     if (!PutSettings(ch)) return;
     for (Row& r : g_rows) {
@@ -686,7 +745,7 @@ void Apply() {
             const int res = AskPlugins(r.g->section, r.g->key, r.pending.c_str());
             if (res != 1) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
         } else {
-            MarkRestart(r.ref);
+            if (r.g->cls == gen::kRestart) MarkRestart(r.ref);
             ds2::log().Write("revivalui: [%s] %s=%s saved; takes effect at the next game start", r.g->section, r.g->key, r.pending.c_str());
         }
         r.saved = r.pending;
@@ -753,7 +812,7 @@ void DoRestore() {
     for (const auto& c : ch)
         if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str())) {
             if (r->g->cls == gen::kLive) AskPlugins(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str());
-            else MarkRestart(r->ref);
+            else if (r->g->cls == gen::kRestart) MarkRestart(r->ref);
         }
     for (int i : idx) LoadRowValue(g_rows[i]);
     ds2::log().Write("revivalui: restored the defaults of category %s: %zu settings written", gen::kCategories[g_cat], ch.size());
@@ -766,6 +825,19 @@ void OnAction(int i, void* shell) {
         RefreshPage();
         return;
     }
+    if (g_notice && i == 0) {
+        g_notice = false;
+        CheckHdPack();   // installed meanwhile? the greyed row knows
+        RefreshPage();
+        return;
+    }
+    if (g_notice && i == 1) {
+        if (g_noActivate) { ds2::log().Write("revivalui: [test] not opened: %s", kHdPackUrl); return; }
+        LeaveExclusive();
+        Open(kHdPackUrl, false);
+        return;
+    }
+    if (g_notice) i = 1;   // "Open game folder" is the third button here
     if (i == 0) {
         const std::string log = LogPath();
         LeaveExclusive();
@@ -773,7 +845,7 @@ void OnAction(int i, void* shell) {
     } else if (i == 1) {
         LeaveExclusive();
         Open(std::string(g_ini).substr(0, std::string(g_ini).rfind('\\')), true);
-    } else {
+    } else if (g_cat) {
         g_confirm = true;
         ds2::log().Write("revivalui: restore defaults of %s: asking", gen::kCategories[g_cat]);
         RefreshPage();
@@ -795,6 +867,7 @@ void CommitChoice(Row& r) {
     const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
     r.changed = !SameValue(r.pending.c_str(), was.c_str());
     ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
+    NoticeIfHdMissing(r, r.pending);
     RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
 }
 // A double-click on a slider (track or thumb) puts the setting back to its default. Seen by the message hook, done at the next frame
@@ -829,6 +902,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         return true;
     }
     if (!g_built) return false;
+    if (const Slot* s = SlotOf(window); !s || gen::kRows[s->row].kind != gen::kAction) DisarmSave();
     if (g_fpsEdit && window == g_fpsEdit) { g_fpsEnterAt = GetTickCount(); g_fpsFocus = false; FpsCommit(); RefreshPage(); return true; }   // Enter in the Frame rate box (the template's own notify): take it, the gold dialog's handler must not run
     for (int i = 0; i < 3; ++i)
         if (window == g_act[i]) { OnAction(i, shell); return true; }
@@ -853,10 +927,16 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         if (g_settingSlider) return true;   // the page's own SetRange / SetValue, not the player
         Row& r = g_rows[s->row];
         g_helpRow = s->row;
+        if (HdPackGrey(r.ref) && NoticeIfHdMissing(r, "1")) { RefreshPage(); return true; }   // the menu panels without the pack: the press shows how to install it
         if (GreyReason(s->row)) {   // no effect with the other choices: the press is taken, nothing changes, the help says why
             ds2::log().Write("revivalui: %s is greyed; press ignored", r.ref.c_str());
             ShowSlot(*s);
             UpdateHelp();
+            return true;
+        }
+        if (r.g->kind == gen::kAction) {
+            PressAction(s->row);
+            RefreshPage();
             return true;
         }
         if (window == s->slider) {   // the slider moved (mouse drag, click, arrows, pad): read where it is now
@@ -1171,10 +1251,12 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     const Row& r = *rp;
     const gen::Row& g = *r.g;
     L.push_back(T(g.label));
-    L.push_back(std::string("[") + g.section + "] " + g.key);
-    L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
-    L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
-    L.push_back(g.cls == gen::kLive ? T("Applies at once.") : T("Applies at the next game start."));
+    if (g.kind != gen::kAction) {
+        L.push_back(std::string("[") + g.section + "] " + g.key);
+        L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
+        L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
+        L.push_back(WhenText(r));
+    }
     if (const char* why = GreyReason(row))
         for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
     for (const std::string& l : Wrap(g.help, 5, false, kTipChars)) L.push_back(l);

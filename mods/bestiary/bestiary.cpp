@@ -1,6 +1,8 @@
 #include "bestiary.h"
 #include "../modloader/tank.h"
+#include "../common/livefeature.h"
 #include <algorithm>
+#include <map>
 #include <set>
 
 namespace bestiary {
@@ -22,6 +24,33 @@ const struct { const char* key; const char* section; bool def; bool fix; } kBest
     {"SandReaperVariants", "approved-sand-reaper-variants", true, true}, {"OpeningEntries", "fix-opening-entries", true, true},
     {"BossSpotsOfferNewBosses", "choice-boss-pool-swap", false, false},
 };
+
+// --- switching while the game runs ------------------------------------------------------------------------------------------
+// The corrections done by hooks (kill aliases, own entry, opening entries, boss spots) stay hooked and ask for their switch at each
+// use. Those that edit the game's own files are made at start-up and keep that state until the next start.
+constexpr int kRows = sizeof(kBestiaryKeys) / sizeof(kBestiaryKeys[0]);
+bool g_on[kRows];                      // the switches now
+bool g_startOn[kRows];                 // as the data files were patched
+bool g_editsFiles[kRows];              // the section has file edits
+std::map<std::string, int> g_rowOf;    // "alias:VICTIM", "opening:k:ENTRY", "bosspools", "ownentry" -> the row that switches it
+std::wstring g_packDir;                // Mods\BestiaryFix, "" = not installed
+std::string g_iniPath;
+std::vector<std::wstring> g_tanks;
+bool g_wanted;                         // datapatch::Prepare met a directive of a section that is on
+
+bool On(const std::string& id) {       // a directive of no bestiary section (another mod's) is always on
+    auto it = g_rowOf.find(id);
+    return it == g_rowOf.end() || g_on[it->second];
+}
+
+void ReadSwitches(const ds2::Ini& ini, bool (&on)[kRows]) {
+    const bool enabled = ini.Bool("Bestiary", "Enabled", true), fixAll = ini.Bool("Bestiary", "FixAll", true);
+    for (int i = 0; i < kRows; ++i) {
+        const auto& k = kBestiaryKeys[i];
+        const int v = ini.Int("Bestiary", k.key, -1);
+        on[i] = enabled && ((fixAll && k.fix) || (v < 0 ? k.def : v != 0));
+    }
+}
 
 // --- boss pools ---------------------------------------------------------------------------------------------------------
 // region -> the templates of its miniboss combinations (world/maps/<map>/regions/<region>/tuning/tuning_monsters.gas), in file order.
@@ -111,9 +140,13 @@ Aliases g_aliases;
 
 }  // namespace
 
-bool Settings(const ds2::Ini& ini, const std::wstring& name, const std::string& label,
+bool Settings(const ds2::Ini& ini, const std::wstring& name, const std::wstring& modDir, const std::string& label,
               std::vector<datapatch::SectionSwitch>& switches) {
     if (_wcsicmp(name.c_str(), kBestiaryPack)) return true;
+    g_packDir = modDir;
+    g_iniPath = ini.Path();
+    ReadSwitches(ini, g_startOn);
+    std::memcpy(g_on, g_startOn, sizeof(g_on));
     if (!ini.Bool("Bestiary", "Enabled", true)) {
         ds2::log().Write("%s: [Bestiary] Enabled=0 - the pack's data patches are not applied", label.c_str());
         return false;
@@ -132,7 +165,7 @@ bool Settings(const ds2::Ini& ini, const std::wstring& name, const std::string& 
     return true;
 }
 
-bool ParseDirective(const std::vector<std::string>& f, Aliases& aliases) {
+static bool Directive(const std::vector<std::string>& f, Aliases& aliases) {
     if ((f[0] == "alias" || f[0] == "also") && f.size() == 3 && !f[1].empty() && !f[2].empty()) {
         aliases.push_back({Lower(f[1]), Lower(f[2]) + (f[0] == "also" ? "|also" : "")});
     } else if (f[0] == "clonelog" && f.size() == 2) {
@@ -146,6 +179,12 @@ bool ParseDirective(const std::vector<std::string>& f, Aliases& aliases) {
     } else if (f[0] == "bosspools" && f.size() == 2) {
         g_bossPools = atoi(f[1].c_str()) != 0;
     } else return false;
+    return true;
+}
+
+bool ParseDirective(const std::vector<std::string>& f, Aliases& aliases) {
+    if (!Directive(f, aliases)) return false;
+    g_wanted = true;
     return true;
 }
 
@@ -206,7 +245,7 @@ const char** Translate(const char** name, const char***  extra) {
     *extra = nullptr;
     if (!name || !*name) return name;
     for (Alias* a : g_active)
-        if (!_stricmp(*name, a->victim.c_str())) {
+        if (!_stricmp(*name, a->victim.c_str()) && On("alias:" + a->victim)) {
             if (a->also) {
                 *extra = &a->chars;
                 return name;
@@ -342,7 +381,7 @@ void* __fastcall HookSpawn(void* self, void* edx, void** rec, int node) {
     if (!rec || IsBadReadPtr(rec, 0x34)) return g_spawn(self, edx, rec, node);
     void* orig = rec[0xb];
     std::string cur = SpawnName(orig), alt;
-    if (g_bossPools && cur != "?") alt = NextBoss(cur);
+    if (g_bossPools && On("bosspools") && cur != "?") alt = NextBoss(cur);
     if (g_spawnLog && g_spawnLines++ < 400)
         ds2::log().Write("tuned spawn: %s%s%s spot 0x%08X node 0x%08X%s", cur.c_str(), alt.empty() ? "" : " -> ", alt.c_str(),
                          static_cast<unsigned>(reinterpret_cast<DWORD>(rec[0xc])), static_cast<unsigned>(node), DirectName(orig) ? "" : " (indirect)");
@@ -432,7 +471,7 @@ bool Readable(const void* p, size_t n) { return p && !IsBadReadPtr(p, n); }
 void* __fastcall HookMapInsert(void* self, void* edx, void** out, void** value) {
     void* r = g_mapInsert(self, edx, out, value);
     // out = {iterator (the node), inserted}; only a refused insert of "T -> T" matters
-    if (!Readable(out, 8) || !Readable(value, 8) || (reinterpret_cast<const BYTE*>(out)[4] & 1)) return r;
+    if (!On("ownentry") || !Readable(out, 8) || !Readable(value, 8) || (reinterpret_cast<const BYTE*>(out)[4] & 1)) return r;
     const char* k = static_cast<const char*>(value[0]);
     const char* v = static_cast<const char*>(value[1]);
     void** node = static_cast<void**>(out[0]);
@@ -531,6 +570,7 @@ void SyncOpeningEntries() {
     if (!merc) return;
     void** const slot = static_cast<void**>(j);
     for (const std::string& key : g_openingKeys) {
+        if (!On("opening:" + key)) continue;
         void* const keep = *slot;
         *slot = merc;
         const int fromMerc = g_jGet(j, nullptr, key.c_str());
@@ -575,9 +615,85 @@ void InstallOpeningEntries() {
     for (const std::string& e : g_opening) g_openingKeys.push_back("k:" + e);
     ds2::log().Write("bestiary opening entries: %u entr%s", static_cast<unsigned>(g_opening.size()), g_opening.size() == 1 ? "y" : "ies");
 }
+void InstallAll();
+
+// The directives of every section of the pack, also those that are off (datapatch::Prepare hands over only the sections that are on),
+// with the switch each one belongs to.
+void ReadPack() {
+    std::string text;
+    if (g_packDir.empty() || !ReadAll(g_packDir + L"\\datapatch.txt", text)) return;
+    Aliases aliases;
+    int row = -1;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        std::vector<std::string> f;
+        for (size_t a = 0;;) {
+            const size_t b = line.find('|', a);
+            f.push_back(line.substr(a, b == std::string::npos ? std::string::npos : b - a));
+            if (b == std::string::npos) break;
+            a = b + 1;
+        }
+        if (f[0] == "section" && f.size() == 3) {
+            row = -1;
+            for (int i = 0; i < kRows; ++i)
+                if (!_stricmp(f[1].c_str(), kBestiaryKeys[i].section)) row = i;
+        } else if (row >= 0 && f[0] == "file") {
+            g_editsFiles[row] = true;
+        } else if (row >= 0 && Directive(f, aliases)) {
+            if ((f[0] == "alias" || f[0] == "also") && f.size() == 3) g_rowOf["alias:" + Lower(f[1])] = row;
+            else if (f[0] == "opening") g_rowOf["opening:k:" + Lower(f[1])] = row;
+            else if (f[0] == "bosspools" || f[0] == "ownentry") g_rowOf[f[0]] = row;
+        }
+    }
+    AddAliases(aliases);
+}
+
+// (the boss lists are read from the archives only when the switch is first seen on)
+void LoadPoolsIfOn() {
+    if (g_rowOf.count("bosspools") && On("bosspools")) LoadPools(g_tanks, "bestiary");
+}
+
+// Not a setting of its own: the hooks behind the switches, put in at start when one is on, else when the first one is turned on.
+ds2::LiveFeature g_hooks("Bestiary", "(hooks)", InstallAll);
+
 }  // namespace
 
-void InstallKillAliases() {
+void InstallKillAliases(const std::vector<std::wstring>& tanks) {
+    g_tanks = tanks;
+    const bool wanted = g_wanted;
+    ReadPack();
+    LoadPoolsIfOn();
+    g_hooks.Start(wanted);
+}
+
+int ApplyLive(const char* section, const char* key) {
+    if (_stricmp(section, "Bestiary") != 0) return 0;
+    const bool enabled = !_stricmp(key, "Enabled"), fixAll = !_stricmp(key, "FixAll");
+    int row = -1;
+    for (int i = 0; i < kRows; ++i)
+        if (!_stricmp(key, kBestiaryKeys[i].key)) row = i;
+    if (!enabled && !fixAll && row < 0) return 0;
+    if (g_packDir.empty()) return 1;   // the pack is not installed (or the loader is off): the switch has nothing to do
+    ReadSwitches(ds2::Ini(g_iniPath.c_str()), g_on);   // the page has written the file already
+    LoadPoolsIfOn();
+    int result = 1;
+    bool hooksNeeded = false;
+    for (int i = 0; i < kRows; ++i) {
+        for (const auto& d : g_rowOf) hooksNeeded = hooksNeeded || (d.second == i && g_on[i]);
+        if ((enabled || (fixAll && kBestiaryKeys[i].fix) || i == row) && g_editsFiles[i] && g_on[i] != g_startOn[i]) result = -1;
+    }
+    if (hooksNeeded && ds2::LiveFeature::Apply("Bestiary", "(hooks)", "1") < 0) result = -1;
+    ds2::log().Write("bestiary: [Bestiary] %s changed live%s", key, result < 0 ? " (the edited game files follow at the next start)" : "");
+    return result;
+}
+
+namespace {
+
+void InstallAll() {
     InstallSpawnHook();
     InstallOwnEntryFix();
     InstallOpeningEntries();
@@ -606,5 +722,7 @@ void InstallKillAliases() {
     if (g_teamKill || g_kill)
         ds2::log().Write("bestiary kill aliases: %u template(s)", static_cast<unsigned>(g_active.size()));
 }
+
+}  // namespace
 
 }  // namespace bestiary

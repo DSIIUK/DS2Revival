@@ -1,4 +1,5 @@
 #include "../multiplayer/multiplayer.h"
+#include "../common/livefeature.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,16 @@ HRESULT __stdcall FirewallCoCreateInstance(const GUID& clsid, void* outer, DWORD
     }
     return g_fwCoCreateInstance(clsid, outer, ctx, iid, out);
 }
+
+void SkipFirewallQuestion() {
+    // the original is noted first: once the slot is written another thread may call through it
+    if (DWORD slot = ds2::ImportSlot("ole32.dll", "CoCreateInstance"))
+        g_fwCoCreateInstance = *reinterpret_cast<FwCoCreateInstance_t*>(slot);
+    ds2::HookImport("ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(FirewallCoCreateInstance),
+                    "CoCreateInstance (skip the Windows Firewall exception prompt)");
+}
+// (the question is asked each time Multiplayer is opened)
+ds2::LiveFeature g_firewall("Multiplayer", "SkipFirewallPrompt", SkipFirewallQuestion);
 
 // --- GameSpy hostname redirect ---------------------------------------------------------
 // Every GameSpy SDK component resolves "<x>.gamespy.com" through WSOCK32 gethostbyname (ordinal 52,
@@ -119,10 +130,7 @@ void InstallNetwork(const ds2::Ini& ini) {
             "WSOCK32.dll", "#52", reinterpret_cast<void*>(HookGethostbyname), "gethostbyname (GameSpy redirect, LAN address)"));
         if (g_server[0]) ds2::log().Detail("GameSpy hosts redirect to '%s'", g_server);
     }
-    if (ini.Bool("Multiplayer", "SkipFirewallPrompt", true))
-        g_fwCoCreateInstance = static_cast<FwCoCreateInstance_t>(ds2::HookImport(
-            "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(FirewallCoCreateInstance),
-            "CoCreateInstance (skip the Windows Firewall exception prompt)"));
+    g_firewall.Start(ini.Bool("Multiplayer", "SkipFirewallPrompt", true));
 }
 
 int ApplySingleLanAddress(bool on) {

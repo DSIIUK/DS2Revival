@@ -16,20 +16,28 @@ constexpr BYTE kBwPartyVersionCheckBytes[] = {0x83, 0xF8, 0x3D, 0x89, 0x87, 0x98
 constexpr DWORD kBwPartyVersionSlot = 0x17ffac8;
 constexpr DWORD kSteamPartyVersion = 0x3e;
 
+bool g_partyCheck = false;   // the check is where we know it: the constant may be written
+
+// The constant is read at each party check, so it can be written at any time. BindSlots writes it at start-up whatever the setting says
+// (it is one of the crack's constants), so off has to put the crack's 0 back.
+bool SetSteamParties(bool on) {
+    if (!g_partyCheck) return false;
+    const DWORD now = *reinterpret_cast<const DWORD*>(kBwPartyVersionSlot), want = on ? kSteamPartyVersion : 0;
+    if (now == want) return true;
+    if (now != 0 && now != kSteamPartyVersion) return false;
+    return ds2::PatchBytes(kBwPartyVersionSlot, &now, &want, sizeof(DWORD),
+                           on ? "Broken World: accept party format 0x3e (Steam DS2 characters)"
+                              : "Broken World: party format 0x3e not accepted (AcceptSteamParties=0)");
+}
+
 void AcceptSteamParties(const ds2::Ini& ini) {
-    if (!ini.Bool("BrokenWorld", "AcceptSteamParties", true)) return;
     if (std::memcmp(reinterpret_cast<const void*>(kBwPartyVersionCheck), kBwPartyVersionCheckBytes,
                     sizeof(kBwPartyVersionCheckBytes)) != 0) {
         ds2::log().Write("SKIP Broken World: party format check not found (different exe?)");
         return;
     }
-    if (*reinterpret_cast<const DWORD*>(kBwPartyVersionSlot) == kSteamPartyVersion) {   // BindSlots wrote it already
-        ds2::log().Write("Broken World: party format 0x3e already accepted (BindSlots)");
-        return;
-    }
-    const DWORD zero = 0;
-    ds2::PatchBytes(kBwPartyVersionSlot, &zero, &kSteamPartyVersion, sizeof(DWORD),
-                    "Broken World: accept party format 0x3e (Steam DS2 characters)");
+    g_partyCheck = true;
+    SetSteamParties(ini.Bool("BrokenWorld", "AcceptSteamParties", true));
 }
 
 // After the format check, Broken World compares the party's content_crc (CRC of the game data it was saved
@@ -548,6 +556,8 @@ int ApplySaveSetting(const char* section, const char* key, const char* value) {
     } else if (!_stricmp(key, "AcceptAnySaveSinglePlayer")) {
         if (!g_checkHooked || (on && !g_anySaveGuarded)) return -1;
         g_acceptAnySave = on;
+    } else if (!_stricmp(key, "AcceptSteamParties")) {   // Broken World only (brokenworld.cpp answers for the Steam exe)
+        if (!SetSteamParties(on)) return -1;
     } else {
         return 0;
     }

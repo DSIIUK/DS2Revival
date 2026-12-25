@@ -16,9 +16,14 @@ namespace {
 unsigned long long g_cdKeyHash;
 char g_pid[64];
 DWORD g_distroId;
+bool g_keyOn = false;          // [Network] VirtualCdKey; off: the hooks (once in) answer nothing of their own
+bool g_keyInstalled = false;
+char g_iniPath[MAX_PATH];      // for a key that is first switched on while the game runs
+ds2::Exe g_exe;
 
 LSTATUS ServeCdKey(HKEY key, const char* name, LPDWORD type, LPBYTE data, LPDWORD size) {
     using ds2::vreg::Serve;
+    if (!g_keyOn) return ERROR_FILE_NOT_FOUND;
     if (key == ds2::vreg::kBwKey) {
         if (_stricmp(name, "PID") == 0) {
             // Broken World's PID doubles as its online CD key (sent as CDKEY to chat), format XXXX-XXXX-XXXX-XXXX:
@@ -56,6 +61,7 @@ bool DummyPid(DWORD type, const BYTE* data, DWORD size) {
 }
 
 bool BackfillCdKey(HKEY kind, const char* name, LSTATUS real, DWORD type, const BYTE* data, DWORD size) {
+    if (!g_keyOn) return false;
     const bool missing = real != ERROR_SUCCESS;
     if (_stricmp(name, "PID") == 0) return missing || DummyPid(type, data, size) || (type != REG_SZ);
     if (_stricmp(name, "DistroId") == 0) return missing || type != REG_DWORD;
@@ -102,8 +108,23 @@ void SetupVirtualProductKey(const ds2::Ini& ini, ds2::Exe exe) {
     ini.String("Network", "ProductId", "00000-000-0000000-00000", g_pid, sizeof(g_pid));
     // DistroId only gates the in-game version check (the news banner, news.cpp): non-zero when news is on.
     g_distroId = static_cast<DWORD>(ini.IntOrAuto("Network", "DistroId", mp::NewsEnabled(ini) ? 1 : 0));
+    g_keyOn = g_keyInstalled = true;
     ds2::vreg::Install(ServeCdKey, true, exe == ds2::Exe::BrokenWorld, "virtual CD key", BackfillCdKey);
     ds2::log().Detail("virtual product key ready (CdKeyHash %llu)", g_cdKeyHash);
+}
+
+void InstallVirtualCdKey(const ds2::Ini& ini, ds2::Exe exe) {
+    lstrcpynA(g_iniPath, ini.Path(), MAX_PATH);
+    g_exe = exe;
+    if (ini.Bool("Network", "VirtualCdKey", true)) SetupVirtualProductKey(ini, exe);
+}
+
+// The game reads the key from the registry each time it needs it (opening Multiplayer, the lobby), so the flag is enough.
+int ApplyLiveVirtualCdKey(bool on) {
+    if (on && !g_keyInstalled) SetupVirtualProductKey(ds2::Ini(g_iniPath), g_exe);
+    g_keyOn = on;
+    ds2::log().Write("multiplayer: VirtualCdKey changed live to %d", on ? 1 : 0);
+    return 1;
 }
 
 }  // namespace mp

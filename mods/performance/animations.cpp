@@ -55,6 +55,8 @@ AspectLookup_t g_aspectLookup;
 GoDelete_t g_goDelete;
 DWORD g_dormantDelayMs = 10000;
 bool g_dormantTimer;
+bool g_dormantOn = true;     // [Fixes] DormantAnimations: off = nothing new is released; what is released is rebuilt as it is touched
+bool g_dormantComplete;      // every hook went in
 
 struct DormantGo {
     DWORD goid, handle, since;
@@ -251,7 +253,7 @@ void CALLBACK DormantTimer(HWND, UINT, UINT_PTR, DWORD) {
             }
             continue;
         }
-        if (now - d.since < g_dormantDelayMs) {
+        if (!g_dormantOn || now - d.since < g_dormantDelayMs) {
             ++it;
             continue;
         }
@@ -299,7 +301,7 @@ void __fastcall HookSetMembership(void* go, void* edx, DWORD mask) {
         g_mainThread = GetCurrentThreadId();
     }
     CheckWorld();
-    if (before != 0 && after == 0 && go != t_deleting) {
+    if (g_dormantOn && before != 0 && after == 0 && go != t_deleting) {
         // dormant now: remember it if it has a Blender worth releasing
         DormantGo d = {};
         __try {
@@ -504,17 +506,13 @@ void InstallDormantAnimations(const ds2::Ini& ini) {
                 DWORD site = reinterpret_cast<DWORD>(text + i);
                 if (fixes::Rel32Target(site) != g_getAspectPtr) continue;
                 DWORD rel = reinterpret_cast<DWORD>(&HookGetAspectPtr) - (site + 5);
-                DWORD old;
-                if (VirtualProtect(reinterpret_cast<void*>(site + 1), 4, PAGE_EXECUTE_READWRITE, &old)) {
-                    std::memcpy(reinterpret_cast<void*>(site + 1), &rel, 4);
-                    VirtualProtect(reinterpret_cast<void*>(site + 1), 4, old, &old);
-                    ++patched;
-                }
+                if (ds2::live::Write(site + 1, &rel, 4)) ++patched;   // (stops the other threads when installed mid-game)
             }
             FlushInstructionCache(GetCurrentProcess(), text, sec->Misc.VirtualSize);
         }
         ds2::log().Detail("dormant animations: GetAspectPtr %08lX, %d call sites redirected", g_getAspectPtr, patched);
-        if (!g_aspectLookup || !g_goDelete || !g_playChoreOrig || !patched)
+        g_dormantComplete = g_aspectLookup && g_goDelete && g_playChoreOrig && patched;
+        if (!g_dormantComplete)
             ds2::log().Write("WARNING dormant animations: lookup hook %p, delete hook %p, PlayChore hook %p, %d GetAspectPtr sites - running without some safety hooks", g_aspectLookup, g_goDelete, g_playChoreOrig, patched);
     }
     if (g_setMembership)
@@ -524,8 +522,21 @@ void InstallDormantAnimations(const ds2::Ini& ini) {
 // For the profiler (profiler.cpp): how many Gos have their animation data released right now (main thread).
 unsigned DormantReleasedGos() { return static_cast<unsigned>(g_byHandle.size()); }
 
+// [Fixes] DormantAnimations changed while the game runs (main thread). The hooks are never taken out again: they rebuild what is
+// released when something needs it.
+int ApplyDormantAnimations(const ds2::Ini& ini, bool on) {
+    static bool tried = false;
+    if (on && !g_setMembership) {
+        if (tried) return -1;
+        tried = true;
+        InstallDormantAnimations(ini);
+    }
+    g_dormantOn = on && g_dormantComplete;
+    return !on || g_dormantComplete ? 1 : -1;
+}
+
 int ApplyDormantDelay(const char* value) {
-    if (!g_setMembership) return -1;
+    if (!g_setMembership) return 1;   // read from the settings file when the hooks go in
     const int n = std::atoi(value);
     g_dormantDelayMs = static_cast<DWORD>(n < 0 ? 0 : n) * 1000;
     ds2::log().Write("dormant animations: delay changed live to %lu ms", g_dormantDelayMs);

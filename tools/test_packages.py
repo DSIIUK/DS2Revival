@@ -85,6 +85,23 @@ class Packages(unittest.TestCase):
                 offset = struct.unpack_from('<I', data, 10)[0]
                 self.assertEqual(len(data) - offset, 2172 * 724 * 3, path)
 
+    def test_portraits(self):
+        """Every regenerated portrait has a name the game's portraits are recognised by and the one layout portrait_art.cpp reads."""
+        import re, struct
+        names = set(re.findall(r'"(x?Objects/[^"]+)"', (ROOT / 'mods/portraits/portrait_fixed.cpp').read_text(encoding='utf-8')))
+        found = 0
+        for entry in hd_files(ROOT):
+            scope, path = entry.split('/', 1)
+            if not path.startswith('art/revival/portraits/'):
+                continue
+            found += 1
+            self.assertIn({'both': 'Objects/', 'bw': 'xObjects/'}.get(scope, '?') + Path(path).stem, names, entry)
+            data = (ROOT / 'mods' / 'hd' / entry).read_bytes()
+            self.assertEqual(len(data), 54 + 256 * 256 * 4, entry)
+            self.assertEqual(data[:2] + data[10:14], b'BM' + struct.pack('<I', 54), entry)
+            self.assertEqual(struct.unpack_from('<IiiHHI', data, 14), (40, 256, 256, 1, 32, 0), entry)
+        self.assertIn(found, (0, len(names)), 'some portraits are missing')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

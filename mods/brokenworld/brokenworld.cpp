@@ -16,6 +16,8 @@
 
 namespace {
 
+bool g_fixesRun = false;   // this is the Broken World exe and its fixes may patch it
+
 // The disc's Broken World exe and the RELOADED crack share one PE timestamp (0x449B02B3), so ds2::ExeKind() cannot tell them
 // apart. The retail exe keeps SecuROM 7 live in a section named ".securom" (its .text is still encrypted when a plugin loads, and
 // the slot/constant region 0x17fc000-0x1800000 belongs to SecuROM); the crack calls that same region ".rld". Every fix below
@@ -42,6 +44,7 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
                          "AcceptSteamContentCrc, FastCpuid, RestoreMouse and the Kerth shop not applied");
         return;
     }
+    g_fixesRun = true;
     bw::BindSlots(ini, baseDir);
     bw::ImportSteamParties(ini);
     bw::FastCpuid(ini);  // fallback when binding was skipped
@@ -53,6 +56,15 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
 
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value || _stricmp(section, "BrokenWorld") != 0) return 0;
+    const bool mouse = !_stricmp(key, "RestoreMouse"), shop = !_stricmp(key, "CrossoverShop");
+    if (mouse || shop || !_stricmp(key, "AcceptSteamParties") || !_stricmp(key, "BindSlots")) {
+        // the Steam exe (Broken World reads the settings file when it starts) or a Broken World exe none of this patches
+        if (!g_fixesRun) return 1;
+        if (mouse) return bw::ApplyLiveMouse(value);
+        if (shop) return kerth::ApplyLive(value);
+        if (!_stricmp(key, "BindSlots")) return -1;   // binds the protection's slots before the game first runs: not taken back later
+    }
     return bw::ApplySaveSetting(section, key, value);
 }
 

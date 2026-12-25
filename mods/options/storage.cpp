@@ -53,16 +53,20 @@ bool NeedsRestart(const std::string& ref) { return g_restartRows.count(ref) != 0
 // remembered in g_restartRows: the help line of such a row says that a restart is needed, whatever the row's class says.
 __declspec(noinline) int AskPlugins(const char* section, const char* key, const char* value) {
     int answer = 0;
+    const bool everyone = !_stricmp(key, "HdFeatures");   // more than one plugin has a part in it: ask them all, the worst answer counts
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return 0;
     MODULEENTRY32 me = {};
     me.dwSize = sizeof(me);
-    for (BOOL ok = Module32First(snap, &me); ok && !answer; ok = Module32Next(snap, &me)) {
+    for (BOOL ok = Module32First(snap, &me); ok && (!answer || everyone); ok = Module32Next(snap, &me)) {
         Live_t fn = reinterpret_cast<Live_t>(GetProcAddress(me.hModule, "DS2ApplyLiveSetting"));
         if (!fn) continue;
+        const int before = answer;
         answer = CallLive(fn, section, key, value);
         if (answer == -2) { ds2::log().Write("FAIL revivalui: %s raised an exception in DS2ApplyLiveSetting", me.szModule); answer = -1; }
-        if (answer) ds2::log().Write("revivalui: live [%s] %s=%s -> %d (%s)", section, key, value, answer, me.szModule);
+        const int own = answer;
+        if (before < 0 || !own) answer = before;
+        if (own) ds2::log().Write("revivalui: live [%s] %s=%s -> %d (%s)", section, key, value, own, me.szModule);
     }
     CloseHandle(snap);
     if (!answer) ds2::log().Write("revivalui: live [%s] %s=%s -> no plugin took it", section, key, value);

@@ -20,7 +20,7 @@
 //  - member_N_x / member_N_y (only while the scale read above switched to full size): the grid's top-left corner of member N,
 //    spread evenly over the layout width and centred (x), at the stock row of arrangement_1 (y).
 // Anything else (1 to 3 heroes, a layout too narrow, WideInventories=0, an unknown exe) is the game's own behaviour.
-#include "../common/patch.h"
+#include "../common/livefeature.h"
 #include <intrin.h>
 #include <cmath>
 #include <cstring>
@@ -112,22 +112,25 @@ int __fastcall HookMemberY(void* block, void* edx, const char* key, int def) {
 
 namespace widescreen::wideinv {
 
-bool Install(const ds2::Ini& ini) {
-    if (!ini.Bool("Display", "WideInventories", true)) return false;
+namespace {
+
+bool g_complete = false;
+
+void Patch() {
     DWORD scale = ds2::FindUnique("51 D9 EE D9 1C 24 8D 4D B4 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? D9 5D E4 68 ?? ?? ?? ?? 8D 4D FC E8");
     DWORD mx = ds2::FindUnique("FF 75 F8 8D 45 D8 68 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 8B 00 83 C4 0C 53 50 8D 4D B4 E8 ?? ?? ?? ?? 8D 4D D8 89 45 E0");
     DWORD my = ds2::FindUnique("FF 75 F8 8D 45 D4 68 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 8B 00 83 C4 0C 53 50 8D 4D B4 E8 ?? ?? ?? ?? 8D 4D D4 89 45 E8");
     DWORD shell = ds2::FindUnique("8B 0D ?? ?? ?? ?? 83 C4 0C 68 ?? ?? ?? ?? 53 FF 30 E8 ?? ?? ?? ?? 8D 4D E0 E8 ?? ?? ?? ?? FF 75 08 8D 45 E8 57 50 E8");
     if (!scale || !mx || !my || !shell) {
         ds2::log().Write("SKIP wideinv: the open-all inventory function was not found (scale %08X, x %08X, y %08X, shell %08X)", scale, mx, my, shell);
-        return false;
+        return;
     }
     auto target = [](DWORD site) { return site + 5 + *reinterpret_cast<const LONG*>(site + 1); };
     DWORD scaleCall = scale + 14, xCall = mx + 27, yCall = my + 27;
     DWORD floatFn = target(scaleCall), intFn = target(xCall);
     if (target(yCall) != intFn) {
         ds2::log().Write("SKIP wideinv: x and y reads go to different functions");
-        return false;
+        return;
     }
     g_getFloat = reinterpret_cast<GetFloat_t>(floatFn);
     g_getInt = reinterpret_cast<GetInt_t>(intFn);
@@ -136,7 +139,15 @@ bool Install(const ds2::Ini& ini) {
     bool ok = ds2::RedirectCall(scaleCall, floatFn, reinterpret_cast<DWORD>(&HookScale), "wideinv: open-all inventory scale (full-size panels for 4-6 heroes)");
     ok = ds2::RedirectCall(xCall, intFn, reinterpret_cast<DWORD>(&HookMemberX), "wideinv: open-all inventory member x") && ok;
     ok = ds2::RedirectCall(yCall, intFn, reinterpret_cast<DWORD>(&HookMemberY), "wideinv: open-all inventory member y") && ok;
-    return ok;
+    g_complete = ok;
 }
+
+// Switched while the game runs: read at every open of the inventories, so it shows at the next V.
+ds2::LiveFeature g_feature("Display", "WideInventories", Patch);
+
+}  // namespace
+
+void Install(const ds2::Ini& ini) { g_feature.Start(ini.Bool("Display", "WideInventories", true)); }
+bool Complete() { return g_complete; }
 
 }  // namespace widescreen::wideinv

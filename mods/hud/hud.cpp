@@ -18,6 +18,7 @@
 //     testing) get the position divided by the scale. World picking does not go through the UI shell.
 // The 3D view does not depend on the UI shell's size (tested: re-laying the UI out leaves the camera alone). The
 // hardware cursor and the names/health bars above heads stay at their native size.
+#include "../common/hdfeatures.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include "shaders/radar_shaders.h"
@@ -53,12 +54,14 @@ namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
 bool Wanted(const ds2::Ini& ini);
 int Mode(int override_);
 bool Install();
+void SetSource(const char* value);   // [Display] HudText while the game runs
 IDirect3DBaseTexture9* Swap(IDirect3DDevice9* dev, float scale, int mode);
 void Release();
 }
 namespace hudloc {   // hudloc.cpp: [Display] HudTextLocalized (the text of translated games)
 bool Wanted(const ds2::Ini& ini);
 bool Install();
+bool SetSampling(const char* value, bool hooks);   // [Display] HudTextLocalized while the game runs
 bool InTtfDraw();
 int TakeQuad();
 int Sampling(int override_);
@@ -97,6 +100,9 @@ bool g_renderSetting = false;          // HudRender=native
 bool g_faceSetting = false;            // keep full-resolution generated faces
 bool g_fixedSetting = false;           // reconstruct stock companion and pet portraits
 bool g_modelSetting = false;           // draw them from the 3D models instead (opt-in)
+bool g_portraitSetting = true;         // [Display] HdPortraits: every portrait above; off = the game's own 64-square pictures
+ds2::Hd g_hdFeatures = ds2::Hd::Custom;
+bool HdPortraitsOn() { return ds2::HdOn(g_hdFeatures, g_portraitSetting); }
 NFilter g_nfilterSetting = NFilter::HD;
 NFilter ArtFilter() {
     return g_ctl.filter >= 0 ? static_cast<NFilter>(g_ctl.filter) : g_nfilterSetting;
@@ -290,6 +296,8 @@ void LocationMessagePos(int w, int h, int* x, int* y) {
 
 // main_menu.gas: move the real party_continue windows, including the 3D
 // object view, so keyboard focus, help and hit testing use their new positions.
+int g_continueDx = 0, g_continueY = 0;   // how far the windows were moved, and where the object view was
+const char* const kContinueWindows[] = {"object_view_continue", "text_party_name", "window_continue_bg", "text_continue", "button_continue"};
 void PositionContinue(void* shell, const MenuLayout& m) {
     if (m.uh != 600 || m.h == m.uh || !g_findWindow || !g_winX || !g_winY || !g_winSetPos) return;
     const int dx = std::min(246, std::max(0, static_cast<int>(m.Left() / m.ScaleX() * .76f)));
@@ -297,17 +305,30 @@ void PositionContinue(void* shell, const MenuLayout& m) {
     if (!anchor || ds2::ExeKind() != ds2::Exe::Steam23) return;
     if (g_winX(anchor, nullptr) != 550 || !dx) return;   // already positioned or a custom layout
     // Keep the feet on the pedestal as the card moves away from the centre.
-    const char* names[] = {"object_view_continue", "text_party_name", "window_continue_bg", "text_continue", "button_continue"};
     void* items[5]{};
     int xs[5]{};
     for (int i = 0; i < 5; ++i) {
-        items[i] = g_findWindow(shell, nullptr, names[i], "main_menu");
+        items[i] = g_findWindow(shell, nullptr, kContinueWindows[i], "main_menu");
         if (!items[i]) return;
         xs[i] = g_winX(items[i], nullptr);
     }
+    g_continueDx = dx;
+    g_continueY = g_winY(items[0], nullptr);
     for (int i = 0; i < 5; ++i)
         g_winSetPos(items[i], nullptr, xs[i] + dx, i == 0 ? 211 : g_winY(items[i], nullptr));
     ds2::log().Detail("hud: Continue moved by %d to %d", dx, g_winX(anchor, nullptr));
+}
+
+// The menu is not drawn at the native size any more (NativeMenus switched off while the game runs): back where the game had them.
+void RestoreContinue(void* shell) {
+    const int back = g_continueDx;
+    g_continueDx = 0;
+    void* anchor = g_findWindow(shell, nullptr, "button_continue", "main_menu");
+    if (!anchor || g_winX(anchor, nullptr) != 550 + back) return;
+    for (int i = 0; i < 5; ++i)
+        if (void* w = g_findWindow(shell, nullptr, kContinueWindows[i], "main_menu"))
+            g_winSetPos(w, nullptr, g_winX(w, nullptr) - back, i == 0 ? g_continueY : g_winY(w, nullptr));
+    ds2::log().Detail("hud: Continue moved back by %d", back);
 }
 
 void FixLocationMessage() {
@@ -655,6 +676,7 @@ void __fastcall HookDraw(void* shell, void* edx) {
             return;
         }
     }
+    if (g_continueDx) RestoreContinue(shell);
     if (g_ctl.survey && g_active) {
         g_ctl.survey = 0;
         g_surveyFrame = true;
@@ -1082,7 +1104,7 @@ struct NativeDraw {
         if (FAILED(dev->GetTexture(0, &base)) || !base) return false;
         D3DSURFACE_DESC desc{};
         bool ok = base->GetType() == D3DRTYPE_TEXTURE && SUCCEEDED(static_cast<IDirect3DTexture9*>(base)->GetLevelDesc(0, &desc));
-        if (ok && !swapFrom && desc.Width == 64 && desc.Height == 64) {
+        if (ok && !swapFrom && desc.Width == 64 && desc.Height == 64 && HdPortraitsOn()) {
             bool fixed = false;
             if (desc.Format == D3DFMT_DXT5 && g_fixedSetting && g_ctl.fixed && start != UINT_MAX && fvf == kUiFvf) {
                 // Only the party's 45-square item slot. BW shifts both UVs.
@@ -1385,9 +1407,21 @@ bool InstallBwPortraitShift();   // portrait.cpp
 float InterfaceScale() { return g_active || g_pending ? g_scale : 1.0f; }
 
 
+void InstallDrawHooks(IDirect3DDevice9* dev);
+
+// The lobby's columns are only patched once; they act on the wide front end alone.
+void LobbyColumnsOnce() {
+    static bool done = false;
+    if (!done) done = true, InstallLobbyColumns(GetModuleHandleA(nullptr));
+}
+
 void SetWideMenus(bool on) {
     g_wideMenus = on;
     if (on && !g_vbRecs) g_vbRecs = new VbRec[kMaxVbRecs];
+    if (on && g_installed) {   // switched on while the game runs
+        LobbyColumnsOnce();
+        if (g_device) InstallDrawHooks(g_device);
+    }
 }
 
 bool Wanted(const ds2::Ini& ini) {
@@ -1405,6 +1439,8 @@ bool Wanted(const ds2::Ini& ini) {
     g_faceSetting = ini.Bool("HudDev", "HdPortraits", true);
     g_fixedSetting = ini.BoolOrAuto("HudDev", "HdFixedPortraits", g_faceSetting);
     g_modelSetting = ini.Bool("Display", "ModelPortraits", false);   // opt-in: the HD fixed portraits are the default
+    g_portraitSetting = ini.Bool("Display", "HdPortraits", true);
+    g_hdFeatures = ds2::ReadHd(ini);
     widescreen::hudtext::Wanted(ini);
     widescreen::hudloc::Wanted(ini);
     g_testWindowed = ini.Bool("HudDev", "HudTestWindowed", false);
@@ -1486,7 +1522,7 @@ bool Install() {
         if (!g_findWindow || !g_winX || !g_winY || !g_winSetPos)
             ds2::log().Write("SKIP hud: region name place - the game's UI functions are not exported, the name may show off-centre after a load");
     }
-    if (g_wideMenus) InstallLobbyColumns(GetModuleHandleA(nullptr));
+    if (g_wideMenus) LobbyColumnsOnce();
     if (g_traceRect) InstallRectTrace();
     if (g_renderSetting) widescreen::hudloc::Install();
     if (g_renderSetting && g_faceSetting && (g_nfilterSetting == NFilter::HD || g_nfilterSetting == NFilter::Sharp))
@@ -1799,6 +1835,50 @@ void BeforePresent(IDirect3DDevice9* dev) {
 // and RadarFilter at each radar draw, so a new value is just stored. -1 = the interface hooks are not installed (Mode=off / window, or
 // HudScale off and the wide menus off at start-up): a restart is needed.
 int ApplyLive(const char* key, const char* value) {
+    // The next rows only store a value while the interface hooks are not installed: nothing they change is drawn then, and Install() reads them.
+    if (!_stricmp(key, "ModelPortraits")) {
+        // Read at every portrait draw. The fixed and the 3D picture hang on the game's texture under separate keys, so nothing has to be dropped.
+        g_modelSetting = std::atoi(value) != 0;
+        ds2::log().Write("hud: ModelPortraits changed live to %d", g_modelSetting ? 1 : 0);
+        return 1;
+    }
+    if (!_stricmp(key, "HdPortraits") || !_stricmp(key, "HdFeatures")) {   // read at every portrait draw too; the hero's 256-square picture is made either way
+        if (!_stricmp(key, "HdPortraits")) g_portraitSetting = std::atoi(value) != 0;
+        else g_hdFeatures = ds2::ParseHd(value);
+        ds2::log().Write("hud: %s changed live to %s: HD portraits %s", key, value, HdPortraitsOn() ? "on" : "off");
+        return 1;
+    }
+    if (!_stricmp(key, "RadarNative")) {
+        g_radarSetting = std::atoi(value) != 0;
+        if (g_radarSetting && g_installed && g_device) InstallDrawHooks(g_device);
+        ds2::log().Write("hud: RadarNative changed live to %d", g_radarSetting ? 1 : 0);
+        return 1;
+    }
+    if (!_stricmp(key, "HudRender")) {
+        g_renderSetting = _stricmp(value, "native") == 0;
+        if (g_renderSetting && !g_vbRecs) g_vbRecs = new VbRec[kMaxVbRecs];
+        if (g_installed && g_renderSetting) {
+            widescreen::hudloc::Install();
+            if (g_faceSetting && (g_nfilterSetting == NFilter::HD || g_nfilterSetting == NFilter::Sharp)) widescreen::faces::Install();
+            widescreen::hudtext::Install();
+            if (g_device) InstallDrawHooks(g_device);
+        } else if (!g_renderSetting) {   // their pictures are only used by native draws
+            widescreen::hudtext::Release();
+            widescreen::hudloc::Release();
+        }
+        ds2::log().Write("hud: HudRender changed live to %s", value);
+        return 1;
+    }
+    if (!_stricmp(key, "HudText")) {
+        widescreen::hudtext::SetSource(value);
+        ds2::log().Write("hud: HudText changed live to %s", value);
+        return 1;
+    }
+    if (!_stricmp(key, "HudTextLocalized")) {
+        const bool ok = widescreen::hudloc::SetSampling(value, g_installed && g_renderSetting);
+        ds2::log().Write("hud: HudTextLocalized changed live to %s%s", value, ok ? "" : " (the HD text hooks did not install)");
+        return ok ? 1 : -1;
+    }
     if (!_stricmp(key, "HudFilter")) {
         if (!g_installed) return -1;
         g_filter = _stricmp(value, "smooth") == 0 ? Filter::Smooth : _stricmp(value, "point") == 0 ? Filter::Point : Filter::Sharp;

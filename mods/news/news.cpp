@@ -101,23 +101,13 @@ HINTERNET WINAPI HookOpenRequest(HINTERNET connect, LPCWSTR verb, LPCWSTR object
     if (kind != kNone) {
         // https base: TLS for everything that goes there; http base (a test server): none, even if the game asked for it
         flags = g_secure ? (flags | WINHTTP_FLAG_SECURE) : (flags & ~static_cast<DWORD>(WINHTTP_FLAG_SECURE));
-        // Mark the check as the plugin's (a hosts-file player's game would start its own downloader on the news link)
-        // and say which item was read; the query is the game's own, so the marker is appended with '&'. Only when the
-        // banner is ours: with NewsBanner=0 or unpatched banner sites the server's newver=1 would show the game's own
-        // "New Patch is available" text, whose Yes starts the game's downloader on the news link. Unmarked, it answers 0.
+        // Mark the check as the plugin's (a hosts-file player's game would start its own downloader on the news link); the
+        // query is the game's own, so the marker is appended with '&'. Nothing about the player goes with it: not the
+        // installed DS2 Revival version and not which news was read - news_ui.cpp decides both on this PC (owner, 2026-12-24).
+        // Only when the banner is ours: with NewsBanner=0 or unpatched banner sites the server's newver=1 would show the
+        // game's own "New Patch is available" text, whose Yes starts the game's downloader on the news link. Unmarked, it answers 0.
         if (kind == kGamespy && mp::NewsBannerPatched() && object && wcsncmp(object, L"/motd/vercheck.asp?", 19) == 0 && wcslen(object) < 400) {
-            char seen[48], rver[32];
-            mp::ReadSeen(seen, sizeof(seen));
-            wchar_t id[48] = {};
-            for (int i = 0; seen[i] && i < 40; ++i)
-                id[i] = (seen[i] >= '0' && seen[i] <= '9') || (seen[i] >= 'a' && seen[i] <= 'z') || seen[i] == '-' ? seen[i] : L'_';
-            if (mp::RevivalVersion(rver, sizeof(rver))) {
-                wchar_t wrver[32] = {};
-                for (int i = 0; rver[i] && i < 31; ++i) wrver[i] = static_cast<unsigned char>(rver[i]);
-                swprintf_s(path, L"%s&rv=1&seen=%s&rver=%s", object, id, wrver);
-            } else {
-                swprintf_s(path, L"%s&rv=1&seen=%s", object, id);
-            }
+            swprintf_s(path, L"%s&rv=1", object);
             object = path;
         }
     }

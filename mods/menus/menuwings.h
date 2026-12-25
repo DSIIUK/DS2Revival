@@ -1,5 +1,24 @@
 // Side geometry for the original 1024-square hall and optional local art.
 // Included in bwbackdrop.cpp, inside its private namespace.
+constexpr wchar_t kHallArt[] = L"Mods\\DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp", kBookArt[] = L"Mods\\DS2Revival-HD\\art\\revival\\menus\\book.bmp";
+// <game>\name: the shared ASI lives in <game>\scripts for both editions.
+bool ArtPath(const wchar_t* name, wchar_t (&path)[MAX_PATH]) {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&g_look), &self))
+        return false;
+    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    wchar_t* slash = wcsrchr(path, L'\\');
+    if (!slash) return false;
+    *slash = 0;
+    slash = wcsrchr(path, L'\\');
+    if (!slash) return false;
+    slash[1] = 0;
+    if (wcslen(path) + wcslen(name) >= MAX_PATH) return false;
+    wcscat_s(path, name);
+    return true;
+}
 struct ArtFile {
     IDirect3DTexture9* texture = nullptr;
     bool tried = false;
@@ -12,21 +31,7 @@ struct ArtFile {
         if (tried) return texture;
         tried = true;
         wchar_t path[MAX_PATH];
-        HMODULE self = nullptr;
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                reinterpret_cast<LPCWSTR>(&g_look), &self))
-            return nullptr;
-        const DWORD pathLength = GetModuleFileNameW(self, path, MAX_PATH);
-        if (!pathLength || pathLength >= MAX_PATH) return nullptr;
-        wchar_t* slash = wcsrchr(path, L'\\');
-        if (!slash) return nullptr;
-        *slash = 0;
-        // The shared ASI lives in <game>\scripts for both editions.
-        slash = wcsrchr(path, L'\\');
-        if (!slash) return nullptr;
-        slash[1] = 0;
-        if (wcslen(path) + wcslen(name) >= MAX_PATH) return nullptr;
-        wcscat_s(path, name);
+        if (!ArtPath(name, path)) return nullptr;
         HBITMAP bmp = reinterpret_cast<HBITMAP>(LoadImageW(nullptr, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION));
         if (!bmp) return nullptr;
         BITMAP b{};
@@ -126,7 +131,7 @@ void Aisle(const Surface& s, float edge, float reach, bool right) {
 void Hall(IDirect3DDevice9* d, const Fit& fu, const Fit& fv, float xl, float xr, float W, float H) {
     ClampArt(d);
     const Surface s{d, fu.ax, fv.ay + fv.by * .25f, fu.bx / 1024.f, fv.by / 1024.f, 1024, 1024, 0, 256};
-    auto picture = g_painted ? g_hall.Get(d, L"Mods\\DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp") : nullptr;
+    auto picture = g_painted ? g_hall.Get(d, kHallArt) : nullptr;
     if (picture) {
         d->SetTexture(0, picture);
         const float scale = std::max(H / 724.f, std::max(xl, W - xr) / 580.f);
@@ -187,7 +192,7 @@ void EdgeFade(const Surface& a, float x, float y, float w, float h, float u, flo
 void Book(IDirect3DDevice9* d, float w, float h, float cx, float cy) {
     float scale = h / 600.f, pad = .5f * (w / scale - 800);
     Surface s{d, pad * scale, 0, scale, scale, w, h, cx - 400, cy - 300};
-    auto painting = g_painted ? g_book.Get(d, L"Mods\\DS2Revival-HD\\art\\revival\\menus\\book.bmp") : nullptr;
+    auto painting = g_painted ? g_book.Get(d, kBookArt) : nullptr;
     if (painting) {
         d->SetTexture(0, painting);
         float k = std::max(h / 724.f, w / 2172.f);

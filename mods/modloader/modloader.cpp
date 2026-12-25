@@ -974,6 +974,13 @@ const wchar_t* const kQuestFixesPack = L"QuestFixes";
 
 }  // namespace
 
+// [Fixes] CompanionQuestSkillPoints is not answered: it edits a script of the game, at start-up.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value) return 0;
+    return bestiary::ApplyLive(section, key);
+}
+
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
@@ -1032,7 +1039,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         for (Mod& m : g_mods) {
             if (!m.patch) continue;
             std::vector<datapatch::SectionSwitch> switches;
-            if (!bestiary::Settings(ini, m.name, U8(m.name), switches)) continue;
+            if (!bestiary::Settings(ini, m.name, m.dir, U8(m.name), switches)) continue;
             if (!_wcsicmp(m.name.c_str(), kQuestFixesPack)) {   // [Fixes] CompanionQuestSkillPoints = the one section of Mods\QuestFixes
                 const bool on = ini.Bool("Fixes", "CompanionQuestSkillPoints", true);
                 ds2::log().Write("%s: [Fixes] CompanionQuestSkillPoints=%d", U8(m.name).c_str(), on ? 1 : 0);
@@ -1040,7 +1047,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
             }
             m.patchCache = datapatch::Prepare(m.name, m.dir, m.root, exeDir, baseDir, g_bwRun, switches);
         }
-        bestiary::InstallKillAliases();
+        bestiary::InstallKillAliases(datapatch::GameTanks(exeDir, baseDir, g_bwRun));
     }
     if (g_bwRun) {
         if (g_skipTotal > kSkipLogCap) ds2::log().Write("(%d more skipped files not listed)", g_skipTotal - kSkipLogCap);

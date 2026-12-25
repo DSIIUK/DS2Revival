@@ -1,32 +1,46 @@
-#include "../common/patch.h"
+#include "../common/livefeature.h"
 #include <cstdlib>
 #include <cstring>
 
 namespace gfx::tweaks {
 
-bool ConfigureFiltering(int anisotropy, float lodBias);
+void ConfigureFiltering(int anisotropy, float lodBias);
 bool InstallShadersFix();
 bool InstallPortraitFix();
-bool InstallShadowSize(const char* value);
+void SetShadowSize(const char* value);
+void InstallShadowSize();
 bool InstallPortraitFixBw();   // portrait_bw.cpp
 
-// Installs the code patches (Shaders, PortraitFix, ShadowSize: no Direct3D needed) and reads the sampler settings; true =
-// the sampler hook (Anisotropy, TextureLodBias) is wanted.
-bool Wanted(const ds2::Ini& ini) {
-    const int anisotropy = ini.Int("Graphics", "Anisotropy", 16, "Display");
+namespace {
+
+void InstallPortrait() {
+    if (ds2::ExeKind() == ds2::Exe::BrokenWorld) InstallPortraitFixBw();   // portrait_bw.cpp: the 2.2 generator is another function
+    else InstallPortraitFix();
+}
+
+ds2::LiveFeature g_portrait("Graphics", "PortraitFix", InstallPortrait);
+ds2::LiveFeature g_shadows("Graphics", "ShadowSize", InstallShadowSize);   // "game" reads as 0 = off
+
+}  // namespace
+
+// Installs the code patches (Shaders, PortraitFix, ShadowSize: no Direct3D needed) and reads the sampler settings.
+void Configure(const ds2::Ini& ini) {
     char shaders[16];
     ini.String("Graphics", "Shaders", "fix", shaders, sizeof(shaders), "Display");
-    if (_stricmp(shaders, "game") != 0) InstallShadersFix();
-    if (ini.Bool("Graphics", "PortraitFix", true, "Display")) {
-        if (ds2::ExeKind() == ds2::Exe::BrokenWorld) InstallPortraitFixBw();   // portrait_bw.cpp: the 2.2 generator is another function
-        else InstallPortraitFix();
-    }
+    if (_stricmp(shaders, "game") != 0) InstallShadersFix();   // (read by the game once, while it starts: not switched live)
+    g_portrait.Start(ini.Bool("Graphics", "PortraitFix", true, "Display"));
     char shadow[16];
     ini.String("Graphics", "ShadowSize", "game", shadow, sizeof(shadow), "Display");
-    InstallShadowSize(shadow);
+    SetShadowSize(shadow);
+    g_shadows.Start(std::atoi(shadow) != 0);
     char bias[16];
     ini.String("Graphics", "TextureLodBias", "0", bias, sizeof(bias), "Display");
-    return ConfigureFiltering(anisotropy, static_cast<float>(std::atof(bias)));
+    ConfigureFiltering(ini.Int("Graphics", "Anisotropy", 16, "Display"), static_cast<float>(std::atof(bias)));
+}
+
+int ApplyPatchLive(const char* key, const char* value) {
+    if (!_stricmp(key, "ShadowSize")) SetShadowSize(value);
+    return ds2::LiveFeature::Apply("Graphics", key, value);
 }
 
 }  // namespace gfx::tweaks

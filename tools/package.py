@@ -62,17 +62,27 @@ In Steam > Properties > Launch Options, enter this line exactly.
 
 WINEDLLOVERRIDES="version=n,b" %command%
 
+Settings and presets
+--------------------
+Options > Revival in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. The first category, Presets, sets everything in one go: Recommended, Just multiplayer, Just the Bestiary, Just the fixes, Original look or Best performance. You can also save three presets of your own.
+
 Widescreen menus
 ----------------
-Use borderless mode. Open Options > Revival > Menus, enable Wide menus and Native menu resolution, then restart. The beach and interface now use the full width of the monitor. If you prefer the previous layout, switch Native menu resolution off.
+Use borderless mode. Open Options > Revival > Menus, and enable Wide menus and Native menu resolution. The beach and interface now use the full width of the monitor. If you prefer the previous layout, switch Native menu resolution off.
 
 In Broken World, choose Stretched edge or Mirrored picture for Broken World menu backdrop. Side bars preserves the original 4:3 painting.
 
 Party portraits and optional artwork
 ------------------------------------
-The scaled native HUD and the HD portraits need no other download. To draw companion and pet portraits from the 3D models in your game files instead, turn on 3D companion and pet portraits under Options > Revival > Interface and restart.
+The scaled native HUD and the HD hero portraits need no other download. The regenerated companion and pet portraits are in DS2Revival-HD.zip. To draw companion and pet portraits from the 3D models in your game files instead, turn on 3D companion and pet portraits under Options > Revival > HD features.
 
 DS2Revival-HD.zip is a separate, optional download. Its README lists the artwork included in that build. If you use it, extract it beside DungeonSiege2.exe after installing the main ZIP. The game loads the replacement artwork through the Mods folder.
+
+What HD means here
+------------------
+The goal is the game you remember, one to one in look and feel, only sharper. The artwork in DS2Revival-HD.zip is regenerated at a higher resolution with AI image tools, not upscaled from the old files. The aim is to match the original picture as exactly as possible, 1:1: the same pose, camera angle, shapes and colours, with more detail. Each piece is picked by hand and checked in the game against the original. It is a work in progress, not a full HD remake.
+
+Hero portraits are rendered at the higher resolution. Without DS2Revival-HD.zip, companion and pet portraits do not meet that goal. They are the game's own 64-pixel pictures, enlarged and cleaned up by the plugin.
 
 Playing together
 ----------------
@@ -165,15 +175,24 @@ def build_hd(folder, root):
               'No replacement artwork in this build. You can skip this download.')
     instructions = """DS2Revival HD | optional artwork
 
+The goal is the game you remember, one to one in look and feel, only sharper.
+This artwork is regenerated at a higher resolution with AI image tools, not upscaled from the old files.
+The aim is to match the original picture as exactly as possible, 1:1: the same pose, camera angle, shapes and colours, with more detail.
+Each piece is picked by hand and checked in the game against the original.
+It is a work in progress, not a full HD remake.
+
 %d replacement files
 %s
 
 Install DS2Revival.zip first. Close the game and extract this ZIP into the same folder as DungeonSiege2.exe.
-For the painted panels set WideMenus=1, NativeMenus=1 and WideMenusBackdrop=painted in [Display] and restart.
+The companion and pet portraits appear at once when the interface is scaled up (HudScale above 1). ModelPortraits=1 shows the 3D models instead.
+To switch every HD feature on or off at once, use All HD features under Options > Revival > HD features (HdFeatures in [Display]).
+The side panels fill the space beside the original 4:3 picture, which stays as it was.
+The panels also appear at once, in borderless mode. They make the menus use the full width of the screen. To turn them off, use HD menu panels on the same page (HdMenuPanels=0 in [Display]).
 Enable the mod loader and loose files. Broken World also needs BaseGameMods enabled.
 To update or remove the pack, close the game and remove only the following folders from Mods before restarting.
 %s
-Keep your other mods and DS2Revival.ini. The HUD and model portraits work without this pack.
+Keep your other mods and DS2Revival.ini. The game then shows its own companion and pet portraits again, enlarged.
 """ % (len(entries), status, '\n'.join(HD_MODS[g] for g in sorted(games)))
     (folder / 'DS2Revival-HD README.txt').write_text(instructions, encoding='utf-8', newline='\r\n')
     print('HD artwork files:', len(entries))

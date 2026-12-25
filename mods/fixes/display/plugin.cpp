@@ -12,7 +12,7 @@ namespace photo {
 void Install(const ds2::Ini& ini);
 }
 namespace wideinv {
-bool Install(const ds2::Ini& ini);
+void Install(const ds2::Ini& ini);
 }
 }
 

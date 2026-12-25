@@ -549,14 +549,19 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
 
 }  // namespace
 
-bool Wanted(const ds2::Ini& ini) {
-    char v[32];
-    ini.String("Display", "HudText", "ttf", v, sizeof(v));   // on by default since 1.5.0
+// Also while the game runs: the atlases are kept per source, so the next draw takes the new one.
+void SetSource(const char* v) {
     g_setting = kGame;
     if (!_stricmp(v, "truetype") || !_stricmp(v, "win")) g_setting = kWin;
     else
         for (int m = 2; m < kModes; ++m)
             if (!_stricmp(v, kModeName[m])) g_setting = m;
+}
+
+bool Wanted(const ds2::Ini& ini) {
+    char v[32];
+    ini.String("Display", "HudText", "ttf", v, sizeof(v));   // on by default since 1.5.0
+    SetSource(v);
     ini.String("HudDev", "HudTextFont", "Palatino Linotype", g_face, sizeof(g_face));
     ini.String("Display", "HudTextFontFile", "scripts/fonts/Ringbearer/RINGM___.TTF", g_fontFile, sizeof(g_fontFile));
     // (not in DS2Revival.ini any more and the file is not shipped: kept for tests; [Display] HudTextFontFile2 of older ini files is not read)
@@ -607,6 +612,7 @@ int Mode(int override_) {
 }
 
 bool Install() {
+    if (g_drawText) return true;
     // RapiFont's draw-text function: push ebp; mov ebp,esp; sub esp,100h; push ebx; mov ebx,ecx; mov ecx,[ebx]; mov al,[ecx+7C4h]; ...
     const DWORD site = ds2::FindUnique("55 8B EC 81 EC 00 01 00 00 53 8B D9 8B 0B 8A 81 C4 07 00 00 84 C0 88 45 EF 74 07 6A 00 E8");
     if (!site) {

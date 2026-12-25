@@ -18,6 +18,7 @@
 // content mismatch the host refuses with code 0xb) stays the game's.
 // Steam v2.3 addresses only; every call site is checked byte for byte first.
 #include "../multiplayer/multiplayer.h"
+#include "../common/livefeature.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -265,16 +266,10 @@ BYTE* __fastcall HookMessageLookup(void* ctx, void* edx, void* key) {
 constexpr DWORD kModRefusedEventOperand = 0x4e390d;   // the operand of the push of "failed_to_join_ok" (0xaa3c74) in the 0xb branch
 constexpr char kLeaveEventConst[] = "mp_dialog_leave_staging_area_yes";
 
-}  // namespace
+bool g_steam = false;
 
-namespace mp {
-
-void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe) {
-    if (!ini.Bool("Multiplayer", "JoinVersionMessage", true)) return;
-    if (exe != ds2::Exe::Steam23) {   // the Broken World exe has the same code at other addresses (not located yet)
-        ds2::log().Write("SKIP join version message: Steam v2.3 addresses only");
-        return;
-    }
+void PatchJoinCheck() {
+    if (!g_steam) return;
     for (DWORD site : kCallSites)
         ds2::RedirectCall(site, kConnectTo, reinterpret_cast<DWORD>(&HookConnectTo), "join: explain a refused connect (version/exe mismatch)");
     const BYTE okEvent[4] = {0x74, 0x3c, 0xaa, 0x00};
@@ -284,6 +279,21 @@ void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe) {
                       "join: content-mismatch box names both possibilities");
     ds2::RedirectCall(kContentCheckSite, kContentCheck, reinterpret_cast<DWORD>(&HookContentCheck),
                       "join: content-mismatch box names the host's version (server tag)");
+}
+ds2::LiveFeature g_joinCheck("Multiplayer", "JoinVersionMessage", PatchJoinCheck);
+
+}  // namespace
+
+namespace mp {
+
+void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe) {
+    g_steam = exe == ds2::Exe::Steam23;
+    const bool on = ini.Bool("Multiplayer", "JoinVersionMessage", true);
+    if (!g_steam) {   // the Broken World exe has the same code at other addresses (not located yet)
+        if (on) ds2::log().Write("SKIP join version message: Steam v2.3 addresses only");
+        return;
+    }
+    g_joinCheck.Start(on);
 }
 
 }  // namespace mp
