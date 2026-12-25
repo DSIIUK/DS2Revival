@@ -1,5 +1,5 @@
-"""Generate mods/brokenworld/cpuid_sites.h: the CPUID sites in Broken World's crack-rebuilt .rld section
-(SecuROM virtual-machine dispatchers; see mods/brokenworld/brokenworld.cpp, FastCpuid).
+"""Generate mods/bwperformance/cpuid_sites.h: the CPUID sites in Broken World's crack-rebuilt .rld section
+(SecuROM virtual-machine dispatchers; see mods/bwperformance/startup.cpp, FastCpuid).
 
 usage: python -I tools/bw_cpuid_sites.py [BW_EXE] [--check PID]
 A site is a CPUID followed, within 14 instructions (unconditional jumps followed), by "mov eax, 0xf41" and
@@ -122,7 +122,7 @@ def main():
     for va, copy, span, target, crc in table:
         lines.append('    {0x%08X, %d, %d, 0x%08X, 0x%08X},' % (va, copy, span, target, crc))
     lines.append('};')
-    open('mods/brokenworld/cpuid_sites.h', 'w', newline='\r\n').write('\n'.join(lines) + '\n')
+    open('mods/bwperformance/cpuid_sites.h', 'w', newline='\r\n').write('\n'.join(lines) + '\n')
     print('%d sites written, %d skipped (branch right after the CPUID): %s' % (len(table), len(skipped), ' '.join('%08X' % s for s in skipped)))
 
 

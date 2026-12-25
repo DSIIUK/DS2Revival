@@ -1,0 +1,46 @@
+#pragma once
+#include "settings_table.h"
+#include <string>
+#include <vector>
+
+namespace options {
+// ---- the page --------------------------------------------------------------------------------------------------------------------
+// The rows come from mods/options/settings_table.h, which tools/gen_revivalui_table.py makes from DS2Revival.ini and the settings overlay
+// (every setting of the file that has a control; the generator's EXCLUDE lists the ones that have not, with the reason). The page shows
+// one category at a time (selector at the top), kSlots rows at a time (page buttons under the rows), and the explanation of one row
+// (the ini's own comment) in four lines at the bottom: the row the pad's focus is on, else the row last pressed.
+namespace gen = revivalui_gen;
+struct Choice { std::string text, value; };
+struct Row {
+    const gen::Row* g = nullptr;
+    std::string ref;                // "Section.Key"
+    std::vector<Choice> choices;    // switch: On / Off; choice: the list; number: the slider's positions (optional: "Default" first)
+    int cur = 0;                    // the shown choice / slider position
+    bool offGrid = false;           // a number whose file value is between two positions: shown as it is, kept until the slider moves
+    std::string saved;              // ini value at load / after OK
+    std::string pending;            // chosen, not written yet (valid when changed)
+    bool changed = false;
+    bool typedMode = false;         // Display.MaxFps only: the row is on its "Custom" button and a number box sits beside the button
+    std::string customText;         // ... and this is what the box holds (digits; empty = the row keeps a named value such as refresh-2)
+};
+extern std::vector<Row> g_rows;
+// Four lines of at most kHelpChars characters, cut at spaces; a text that does not fit ends with "...".
+constexpr size_t kHelpChars = 60;
+bool SameValue(const char* a, const char* b);
+void InitRows();
+Row* FindRow(const char* ref);
+const char* GreyReason(int row);
+std::vector<int> CatRows(int cat, bool all = false);
+bool IsFpsRef(const Row& r);
+bool IsFpsCustom(const Row& r);
+std::string EffectiveValue(const Row& r);
+std::string CustomBoxFor(const std::string& value);
+std::string ShownNow(const Row& r);
+void LoadRowValue(Row& r);
+std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false, size_t limit = kHelpChars);
+// As if the player had picked this value on the page (unsaved until OK). False = the row has no such value; nothing changes then.
+bool StageValue(Row& r, const std::string& value);
+int DefaultIndex(int row);
+std::string DefaultShown(int row);
+
+}  // namespace options

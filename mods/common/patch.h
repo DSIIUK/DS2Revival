@@ -4,6 +4,7 @@
 // (Steam v2.3, PE timestamp 0x4D2E4863) contains, so a different exe is left untouched.
 #pragma once
 #include <windows.h>
+#include <tlhelp32.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -371,21 +372,178 @@ inline void LogOk(const char* what, DWORD addr) {
     else log().Feature(what);
 }
 
+// ---- patches that can be switched while the game runs (LiveFeature, mods/common/livefeature.h) --------------------------------------
+// While a LiveFeature records, every helper below notes what it changed, so the feature can be taken back and put in again:
+//   - hooks (Detour, DetourOrChain, RedirectCall, HookIat, PatchPointer) go through a small gate, "jmp [target]": switching is one
+//     aligned 4-byte write, safe whatever another thread is executing, and it works with another plugin's hook on top;
+//   - plain byte patches (PatchBytes, JmpReplace) are swapped with the other threads stopped and none of them inside the bytes.
+namespace live {
+
+struct Change {
+    DWORD addr;            // the patched bytes, or 0 for a gate
+    size_t len;
+    BYTE off[64], on[64];
+    void** target;         // a gate's target ...
+    void* offTarget;       // ... while the feature is off (the game's own code) ...
+    void* onTarget;        // ... and on
+};
+inline std::vector<Change>*& Recorder() { static std::vector<Change>* r = nullptr; return r; }
+inline bool& Running() { static bool r = false; return r; }   // true: past start-up, other threads may be executing the bytes
+
+// A gate that jumps to `on` (hook) and can be pointed at `off`. nullptr = no memory: the caller hooks without one.
+inline void* Gate(void* on, void* off) {
+    static BYTE* page = nullptr;
+    static size_t used = 0;
+    if (!page || used + 16 > 4096) {
+        page = static_cast<BYTE*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        used = 0;
+        if (!page) return nullptr;
+    }
+    BYTE* gate = page + used;
+    used += 16;
+    void** target = reinterpret_cast<void**>(gate + 8);   // (aligned: the write that switches it is atomic)
+    *target = Running() ? off : on;   // (past start-up it opens when the install function is done: InstallNow, LiveFeature)
+    gate[0] = 0xFF;   // jmp dword ptr [target]
+    gate[1] = 0x25;
+    std::memcpy(gate + 2, &target, 4);
+    FlushInstructionCache(GetCurrentProcess(), gate, 16);
+    Change c = {};
+    c.target = target;
+    c.offTarget = off;
+    c.onTarget = on;
+    Recorder()->push_back(c);
+    return gate;
+}
+
+// The hook to install for `hook`: a gate while a feature records, else `hook` itself. Undo() when the patch did not go in.
+inline void* Route(void* hook, void* original) {
+    if (!Recorder()) return hook;
+    void* gate = Gate(hook, original);
+    return gate ? gate : hook;
+}
+inline void Undo(void* routed, void* hook) {
+    if (Recorder() && routed != hook) Recorder()->pop_back();
+}
+
+inline bool PointsInside(const CONTEXT& c, DWORD stackTop, DWORD addr, size_t len) {
+    if (c.Eip > addr && c.Eip < addr + len) return true;
+    for (DWORD p = c.Esp & ~3u; p + 4 <= stackTop; p += 4) {   // a return address inside the bytes
+        const DWORD v = *reinterpret_cast<const DWORD*>(p);
+        if (v > addr && v < addr + len) return true;
+    }
+    return false;
+}
+
+// Top of a thread's stack, from the memory region its stack pointer is in.
+inline DWORD StackTop(DWORD esp) {
+    MEMORY_BASIC_INFORMATION m;
+    if (!VirtualQuery(reinterpret_cast<void*>(esp), &m, sizeof(m)) || m.State != MEM_COMMIT || (m.Protect & PAGE_GUARD)) return esp;
+    return reinterpret_cast<DWORD>(m.BaseAddress) + m.RegionSize;
+}
+
+// Writes code bytes. At start-up (DllMain) nothing else runs yet; later the other threads are stopped for the write, and it is put off
+// while one of them (or this one, further up its stack) is inside the bytes. No allocation and no logging while they are stopped.
+inline bool Write(DWORD addr, const void* bytes, size_t len) {
+    BYTE* p = reinterpret_cast<BYTE*>(addr);
+    DWORD old;
+    if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    bool done = false;
+    if (!Running()) {
+        std::memcpy(p, bytes, len);
+        done = true;
+    }
+    for (int attempt = 0; !done && attempt < 100; ++attempt) {
+        HANDLE threads[256];
+        int n = 0;
+        bool all = true, busy = false;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap == INVALID_HANDLE_VALUE) break;
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+            if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId()) continue;
+            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+            if (!h) { if (GetLastError() != ERROR_INVALID_PARAMETER) all = false; continue; }   // (a thread that just ended is no matter)
+            if (n == 256) { CloseHandle(h); all = false; break; }
+            threads[n++] = h;
+        }
+        CloseHandle(snap);
+        int stopped = 0;
+        for (; all && stopped < n; ++stopped)
+            if (SuspendThread(threads[stopped]) == static_cast<DWORD>(-1)) {   // ended meanwhile: drop it
+                CloseHandle(threads[stopped]);
+                threads[stopped--] = threads[--n];
+            }
+        CONTEXT c = {};
+        c.ContextFlags = CONTEXT_CONTROL;
+        for (int i = 0; all && i < n && !busy; ++i) {
+            if (!GetThreadContext(threads[i], &c)) { busy = true; break; }
+            busy = PointsInside(c, StackTop(c.Esp), addr, len);
+        }
+        if (all && !busy) {
+            DWORD here = reinterpret_cast<DWORD>(&c);
+            CONTEXT own = {};
+            own.Esp = here;
+            busy = PointsInside(own, StackTop(here), addr, len);
+        }
+        if (all && !busy) {
+            std::memcpy(p, bytes, len);
+            done = true;
+        }
+        for (int i = 0; i < stopped; ++i) ResumeThread(threads[i]);
+        for (int i = 0; i < n; ++i) CloseHandle(threads[i]);
+        if (!all) break;
+        if (!done) Sleep(1);
+    }
+    DWORD unused;
+    VirtualProtect(p, len, old, &unused);
+    FlushInstructionCache(GetCurrentProcess(), p, len);
+    return done;
+}
+
+// The gates made while the game runs, once the install function has stored the originals its hooks call.
+inline void Open(std::vector<Change>& changes) {
+    for (Change& c : changes)
+        if (!c.addr) InterlockedExchangePointer(c.target, c.onTarget);
+}
+
+// Runs an install function past start-up. A hook can be reached by another thread before the install function has stored the original it
+// returned, so until the function is done every hook leads to the game's own code. (At start-up: just the call.)
+template <class F>
+void InstallNow(F install) {
+    if (!Running() || Recorder()) { install(); return; }
+    std::vector<Change> changes;
+    Recorder() = &changes;
+    install();
+    Recorder() = nullptr;
+    Open(changes);
+}
+
+}  // namespace live
+
 // Overwrite code at `addr` after checking it still holds `expect`.
-inline bool PatchBytes(DWORD addr, const void* expect, const void* bytes, size_t len, const char* what) {
+// record: false = the caller has noted the change itself (a gate).
+inline bool PatchBytes(DWORD addr, const void* expect, const void* bytes, size_t len, const char* what, bool record = true) {
     auto p = reinterpret_cast<BYTE*>(addr);
     if (std::memcmp(p, expect, len) != 0) {
         log().Write("SKIP %s @%08X: unexpected bytes (different exe build?)", what, addr);
         return false;
     }
-    DWORD old;
-    if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &old)) {
-        log().Write("FAIL %s @%08X: VirtualProtect error %lu", what, addr, GetLastError());
+    if (!live::Write(addr, bytes, len)) {
+        log().Write("FAIL %s @%08X: could not be written, error %lu", what, addr, GetLastError());
         return false;
     }
-    std::memcpy(p, bytes, len);
-    VirtualProtect(p, len, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), p, len);
+    if (record && live::Recorder()) {
+        live::Change c = {};
+        if (len > sizeof(c.off)) log().Write("FAIL %s @%08X: %zu bytes are too many to switch while the game runs", what, addr, len);
+        else {
+            c.addr = addr;
+            c.len = len;
+            std::memcpy(c.off, expect, len);
+            std::memcpy(c.on, bytes, len);
+            live::Recorder()->push_back(c);
+        }
+    }
     LogOk(what, addr);
     return true;
 }
@@ -394,24 +552,28 @@ inline bool PatchBytes(DWORD addr, const void* expect, const void* bytes, size_t
 inline bool RedirectCall(DWORD site, DWORD oldTarget, DWORD newTarget, const char* what) {
     BYTE expect[5] = {0xE8};
     BYTE repl[5] = {0xE8};
+    void* hook = reinterpret_cast<void*>(newTarget);
+    void* routed = live::Route(hook, reinterpret_cast<void*>(oldTarget));
     LONG oldRel = static_cast<LONG>(oldTarget - (site + 5));
-    LONG newRel = static_cast<LONG>(newTarget - (site + 5));
+    LONG newRel = static_cast<LONG>(reinterpret_cast<DWORD>(routed) - (site + 5));
     std::memcpy(expect + 1, &oldRel, 4);
     std::memcpy(repl + 1, &newRel, 4);
-    return PatchBytes(site, expect, repl, 5, what);
+    if (PatchBytes(site, expect, repl, 5, what, routed == hook)) return true;
+    live::Undo(routed, hook);
+    return false;
 }
 
 // Overwrite the first bytes of a game function (which must equal `expect`, len >= 5) with a JMP to
 // `target`, padding with NOPs. The original function is not callable afterwards: use this only for
 // functions the replacement re-implements completely.
-inline bool JmpReplace(DWORD site, const BYTE* expect, size_t len, void* target, const char* what) {
+inline bool JmpReplace(DWORD site, const BYTE* expect, size_t len, void* target, const char* what, bool record = true) {
     BYTE repl[16];
     if (len < 5 || len > sizeof(repl)) return false;
     std::memset(repl, 0x90, len);
     repl[0] = 0xE9;
     LONG rel = static_cast<LONG>(reinterpret_cast<DWORD>(target) - (site + 5));
     std::memcpy(repl + 1, &rel, 4);
-    return PatchBytes(site, expect, repl, len, what);
+    return PatchBytes(site, expect, repl, len, what, record);
 }
 
 // Detour a game function and return a callable trampoline to the original. The first `len` bytes at
@@ -432,7 +594,9 @@ inline void* Detour(DWORD site, const BYTE* expect, size_t len, void* hook, cons
     LONG back = static_cast<LONG>((site + len) - (reinterpret_cast<DWORD>(tramp) + len + 5));
     std::memcpy(tramp + len + 1, &back, 4);
     FlushInstructionCache(GetCurrentProcess(), tramp, len + 5);
-    if (!JmpReplace(site, expect, len, hook, what)) {
+    void* routed = live::Route(hook, tramp);
+    if (!JmpReplace(site, expect, len, routed, what, routed == hook)) {
+        live::Undo(routed, hook);
         VirtualFree(tramp, 0, MEM_RELEASE);
         return nullptr;
     }
@@ -446,11 +610,9 @@ inline void* DetourOrChain(DWORD site, const BYTE* expect, size_t len, void* hoo
     BYTE* p = reinterpret_cast<BYTE*>(site);
     if (std::memcmp(p, expect, len) != 0 && p[0] == 0xE9) {
         const DWORD target = site + 5 + *reinterpret_cast<LONG*>(p + 1);
-        DWORD old;
-        if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return nullptr;
-        *reinterpret_cast<LONG*>(p + 1) = static_cast<LONG>(reinterpret_cast<DWORD>(hook) - (site + 5));
-        VirtualProtect(p, 5, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), p, 5);
+        void* routed = live::Route(hook, reinterpret_cast<void*>(target));
+        const LONG rel = static_cast<LONG>(reinterpret_cast<DWORD>(routed) - (site + 5));
+        if (!live::Write(site + 1, &rel, 4)) { live::Undo(routed, hook); return nullptr; }
         if (log().detail()) log().Write("OK   chained %s @%08X (behind the detour to %08X)", what, site, target);
         else log().Feature(what);
         return reinterpret_cast<void*>(target);
@@ -460,8 +622,12 @@ inline void* DetourOrChain(DWORD site, const BYTE* expect, size_t len, void* hoo
 
 // Swap a function pointer stored in the image (vtable slot, callback table) after checking its value.
 inline bool PatchPointer(DWORD slot, DWORD expect, const void* replacement, const char* what) {
-    DWORD repl = reinterpret_cast<DWORD>(replacement);
-    return PatchBytes(slot, &expect, &repl, 4, what);
+    void* hook = const_cast<void*>(replacement);
+    void* routed = live::Route(hook, reinterpret_cast<void*>(expect));
+    DWORD repl = reinterpret_cast<DWORD>(routed);
+    if (PatchBytes(slot, &expect, &repl, 4, what, routed == hook)) return true;
+    live::Undo(routed, hook);
+    return false;
 }
 
 // Replace the import-address-table slot at `iatSlot` (a fixed VA in the v2.3 image) and return
@@ -474,7 +640,7 @@ inline void* HookIat(DWORD iatSlot, void* replacement, const char* what) {
         return nullptr;
     }
     void* original = *slot;
-    *slot = replacement;
+    *slot = live::Route(replacement, original);
     VirtualProtect(slot, sizeof(void*), old, &old);
     if (log().detail()) log().Write("OK   IAT %s @%08X (was %p)", what, iatSlot, original);
     else log().Feature(what);

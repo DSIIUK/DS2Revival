@@ -2333,3 +2333,246 @@
 ; 1 = use the entire monitor width and reconstruct the original ornaments at native size.
 ; In Broken World choose mirror, edge or blur for WideMenusBackdrop to continue the hall.
 ; 0 = use the original menu height and WideMenusMaxAspect.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 1 = render the installed 3D models once at 512x512 and reduce to 256x256 for smooth edges.
+; 0 = use the fixed portraits, also used when a model or its texture is unavailable.
+; Requires DS2ModLoader for model rendering and takes effect after a restart.
+
+; Choose a backdrop for wide menus in Broken World.
+; bars = keep the original 4:3 menu with MenuBars.
+; hall = build side aisles from the original hall's stonework.
+; painted = use optional DS2Revival-HD artwork for the hall and both games' loading screens.
+; Missing artwork falls back to the game's own textures.
+; blur = place a blurred copy behind the original hall.
+; mirror = reflect the hall at each edge.
+; edge = stretch the outer edges.
+
+; Draw the menu scene and controls at the monitor resolution with WideMenus=1 in borderless mode.
+; 1 = use the entire monitor width and reconstruct the original ornaments at native size.
+; In Broken World choose a backdrop other than bars to continue the hall.
+; 0 = use the original menu height and WideMenusMaxAspect.
+
+; 1 = the main menu shows a banner when there is unread news, and its button opens it.
+; 0 = no banner.
+
+; Seven quests of the Dungeon Siege II campaign pay bonus skill points (1 or 2 each, 9 in all) only to the party members who are with you at that moment.
+; A companion you recruit later, or who waits at the Inn, never gets them.
+; Reported by Klim (Steam).
+; 1 = when a companion joins your party (recruited, or taken back from the Inn) he or she gets the skill points of every one of those quests your hero has already been paid, never twice (a companion who was with you keeps what he or she had).
+; The game's own script rules.skrit is changed in memory by the included mod Mods\QuestFixes; no game file is changed.
+; 0 = the game's own rewards.
+; Needs Load mods and Apply data patches of mods (the [ModLoader] section) on.
+
+; The menus on a wide screen (Mode=borderless only).
+; 1 = the 3D scene behind the menus is drawn wider, as the screen is (up to WideMenusMaxAspect), and the 4:3 interface stays in the middle of it, instead of a 4:3 picture with side bars (MenuBars).
+; The sky's top corners, which the scene does not reach, are filled with the sky's own dark red.
+; 0 = the 4:3 menus with MenuBars.
+
+; On by default since 1.5.0. Mode=borderless (and Mode=window) is composed by Windows: it copies every frame, shows at most one frame per refresh and adds about one frame of delay, which is why the exclusive-fullscreen game (Mode=off / Mode=fullscreen) feels smoother.
+; 1 = the game draws with Direct3D 9Ex and the flip presentation model, the way modern games do: a window that covers the monitor is then shown directly by the graphics card ("Independent Flip") like exclusive fullscreen, without losing the borderless features (Alt-Tab, HudScale, wide menus).
+; Needs Windows 7 or newer; it is ignored (the game's normal Direct3D is used) under DXVK / Proton / Wine, with another program's d3d9.dll in the game folder (dgVoodoo, ReShade and the like), in Mode=fullscreen / Mode=off, and when the graphics driver refuses it (the log says so).
+; It works with MaxFps=refresh and with MaxFps=0 (the game then runs as fast as in exclusive fullscreen; the screen shows at most one frame per refresh and frames in between are dropped, without tearing).
+; Anything on top of the game window (an overlay, a notification) sends it back to normal composition until it is gone.
+; Direct3D 9Ex has no managed textures and no multisampled back buffer: the plugin replaces the first and the anti-aliasing of DS2Graphics is unaffected.
+; Use 0 if the game misbehaves.
+; 0 = the game's behaviour.
+
+; Written by the plugins - do not edit.
+; Which defaults this file has been brought up to.
+; When a version changes the default of a setting, a value that is still the old default is changed once, then this number is raised so it is never done again (a file without this line is from 1.2.x).
+; Values you set yourself are never touched.
+; Version 11 took the RTX Remix profile out: its Renderer and Remix settings were removed once, unless you had changed one of them.
+; (3: the explanatory comments of older files were refreshed once; the plugins keep them current at later starts.)
+
+; Character animation: the game blends the bones of every visible character into its mesh on the CPU every frame (about 10% of the main thread).
+; 1 = the matrix arithmetic of that step runs with SSE2 (same results, bit for bit); 0 = the game's own code.
+; Experimental, off by default.
+
+; 1 = the loop that adds up the bone weights runs with SSE (same results, bit for bit); 0 = the game's own code.
+; Experimental, off by default.
+
+; Character animation: the game blends the bones of every visible character into its mesh on the CPU every frame (about 10% of the main thread).
+; 1 = the loop that adds up the bone weights runs with SSE (same results, bit for bit).
+; 0 = the game's own code.
+; Experimental, off by default.
+
+; Character lighting: the game lights the vertices of every visible character on the CPU every frame, four at a time (about 4-7% of the main thread).
+; 1 = eight at a time with AVX2, the same operations in the same order (same results, bit for bit).
+; 0 = the game's own code.
+; Needs a CPU and Windows with AVX2, otherwise the game's own code runs.
+; Experimental, off by default.
+
+; Before every draw the game sets the vertex format, the vertex buffer and the index buffer again, to what they already are (about 2,700 of 9,300 Direct3D state calls per frame).
+; 1 = those repeated calls are skipped: less CPU per frame, the same picture.
+; 0 = every call is made.
+
+; The game loads textures on a second thread, so it asks Direct3D to take a lock around every graphics call (10-20% of the main thread's time).
+; 1 = no lock: more frames per second when the processor is the limit, and the second thread's texture work is handed to the main thread instead.
+; 0 = the game's own device with the lock.
+; Needs RevalidateHooks=1 in the [Display] section.
+; Experimental, off by default; set it back to 0 first if textures look wrong or the game freezes or crashes.
+
+; DS2Graphics.asi: the graphics (GPU) options.
+; Older files had these in [Display]; the plugin still reads them there when [Graphics] lacks the key, and the plugins move them.
+; DS2Graphics works without DS2Widescreen and in every Mode (borderless, window, off).
+; Smooths jagged edges of the 3D world (text and interface stay sharp).
+; ssaa4 = render the world at double width and height and reduce it before drawing the interface (high GPU and video memory use).
+; msaa4+smaa = 4x multisampling plus SMAA (edges, and the leaf cut-outs that multisampling alone leaves jagged); msaa2 / msaa4 / msaa8 = multisampling only (sharp textures, the same kind of anti-aliasing as dgVoodoo's);
+; smaa = SMAA only (cheapest, slightly softer textures);
+; off = none.
+; "msaa4+smaa" and the like need no other tool: you do not need dgVoodoo for anti-aliasing.
+; (A file from 1.2.x that still had the old default, smaa, gets msaa4+smaa once at the first start of 1.3; if you prefer smaa, set it again, it stays.) A sample count your graphics card does not support is lowered to the best it has, and if none works the plugin falls back to SMAA (the log says which).
+; RevalidateHooks=0 disables MSAA (SMAA is used instead).
+
+; Ambient occlusion (SSAO): soft shading where surfaces meet - corners, the foot of walls, under overhangs.
+; on = contact shadows only (default).
+; lit = contact shadows plus directional light and sky fill tinted by the area's fog colour.
+; With HD material lighting enabled, compatible mods can also cast local light and shadows, bloom and reflect nearby scenery.
+; off = no contact shadows.
+; For testing, debug-depth shows depth and debug-ao shows occlusion.
+; The default contact shadows with MSAA cost about half a millisecond of processor time per frame on NVIDIA cards at 1080p.
+
+; Adds soft fill light, surface relief and emissive details to compatible world materials supplied by HD glTF mods.
+; 1 = use the mod's lighting maps when available.
+; 0 = keep the game's original vertex lighting.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 0 = the HD portraits: the game's own pictures redrawn at 256x256 instead of 64x64 (default).
+; 1 = 3D portraits instead: each companion's or pet's installed 3D model drawn once at 512x512 and reduced to 256x256. The HD portrait is still used when a model or its texture is unavailable.
+; The 3D portraits need DS2ModLoader. Takes effect after a restart.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 0 = the HD portraits: the game's own pictures redrawn at 256x256 instead of 64x64 (default).
+; 1 = 3D portraits instead: each companion's or pet's installed 3D model drawn once at 512x512 and reduced to 256x256.
+; The HD portrait is still used when a model or its texture is unavailable.
+; The 3D portraits need DS2ModLoader.
+; Takes effect after a restart.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 0 = the HD portraits: the game's own 64x64 pictures, enlarged and cleaned up to 256x256 (default).
+; 1 = 3D portraits instead: each companion's or pet's installed 3D model drawn once at 512x512 and reduced to 256x256.
+; The HD portrait is still used when a model or its texture is unavailable.
+; The 3D portraits need DS2ModLoader.
+; Takes effect after a restart.
+
+; DS2 Revival settings - one file for all of its plugins, in the game folder next to DungeonSiege2.exe.
+;
+; Every setting is listed here with its default value.
+; You can change most of them in the game under Options > Revival, and nearly all of those apply at once.
+; After editing this file by hand, restart the game.
+; A line you remove means the default.
+; One [section] per feature group.
+; Yes/no settings: 1 = on, 0 = off.
+;
+;   [Network] [Multiplayer]               DS2Multiplayer.asi
+;   [Fixes]                               DS2Fixes.asi
+;   [Display] [Camera] [Photo]            DS2Widescreen.asi
+;   [Graphics]                            DS2Graphics.asi
+;   [BrokenWorld]                         DS2BrokenWorld.asi
+;   [ModLoader] [Bestiary]                DS2ModLoader.asi
+;   [RevivalUI]                           DS2RevivalUI.asi
+;   [Logging]                             all of them (the log file)
+; (The controller plugin, an optional extra, has its own DS2Controller.ini.)
+;
+; COMMON MISCONCEPTIONS
+;  * Deleting a section, a line or this whole file does NOT turn anything off: the plugins then use the defaults listed here.
+;    To turn a plugin off, set it to 0 under [Plugins] below (or delete its .asi).
+;    A section whose plugin is not installed does nothing.
+;  * Broken World started from the Steam game's "Broken World" folder reads this same file, next to the main game's DungeonSiege2.exe: one file for both games, no second copy needed.
+;    (A Broken World folder on its own, with no Dungeon Siege II around it, keeps its own DS2Revival.ini next to its DungeonSiege2.exe.)
+;  * Versions 1.2.0 and 1.2.1 kept this file in the "scripts" folder.
+;    The first start of a newer version moves it here (your values stay).
+;    The plugins' log file is "scripts\logs\DS2Revival.log": send it when you report a problem ([Logging] below).
+;  * Old per-plugin files (DS2Multiplayer.ini, DS2Widescreen.ini, ...) are only used when this file does not exist.
+;    If both exist this file wins and the plugin says in its log which one it used.
+;    When the plugins create this file (the first start) they move the values you had changed in the old files here and rename those to .old.
+;  * This file is created by the plugins at the first start and is not part of the download, so an update never overwrites it.
+;    A new version adds its new settings to this file (with their comments) at the next start and brings the explanatory comments above the settings up to its text (a comment you wrote or changed yourself is kept).
+;    It changes no value - with one exception: when a new version changes the DEFAULT of a setting (1.3: AntiAliasing smaa -> msaa4+smaa), a value that is still the old default is changed to the new one, once (the log says so; [Settings] at the end of this file).
+;    A value you set yourself is never changed.
+;    Delete the file to get the default one back.
+;  * Mode and Resolution: with the default Mode=borderless the window is as big as your desktop and the game never changes your monitor's video mode. Resolution=1280x720 only makes the game render at that size and scale it up to fill the screen.
+;  * HudScale and HudFilter apply with Mode=borderless and Mode=fullscreen; MenuScale only with Mode=borderless.
+;    HudScale accepts decimals (1.5, 1.75), not only 1, 2, 3.
+;  * MaxFps is the game's frame-rate limiter (the game stops at 75 in a window; "refresh" = your monitor's refresh rate, 0 = no limit).
+;    It is not vsync, and it does not make the game faster.
+;  * Sharpen=0 turns the sharpening filter off completely (AntiAliasing=off does the same for anti-aliasing).
+;    Sharpen is gentle by default (0.2); older versions used 0.4.
+;  * The [Graphics] options (anti-aliasing, sharpening, anisotropy, Shaders, ShadowSize, FinerGlow) work in every Mode, also the game's own fullscreen and window; only the photo-mode picture needs borderless.
+;  * Broken World uses the same plugins and settings as the main game.
+;    Its own old plugin copies in "Broken World\scripts" are retired (renamed to .asi.old; Broken World loads the main folder's plugins).
+;    Old Broken World saves load (AcceptAnySaveSinglePlayer).
+;  * FastCpuid (Broken World) only matters on PCs where Windows runs its hypervisor (Memory Integrity, WSL2, Hyper-V, Docker, ...); elsewhere it changes nothing, and it is safe to leave on.
+;  * DirectPlay=auto needs no Windows feature: with Windows DirectPlay missing, the game uses the plugin's own replacement.
+;  * You do not need port forwarding to host: Relay=auto sends the game through the server only when a joiner cannot connect directly.
+;    Everyone in an online game needs DS2Multiplayer.
+;
+; CREDITS
+;  * Bati found that Polish and other translated games slow down over a long session and helped to pin it down; TextIndex and TextListLimit (in [Fixes] below) come from that.
+;  * Finoderi tested DS2 Revival and sent detailed reports (Linux / Proton windows, Broken World saves, the pointer in fullscreen).
+;  * Ultimate ASI Loader by ThirteenAG, SMAA by Jimenez and others, the fonts Ringbearer (Pete Klassen) and Village (Mark F. Heiman): the full list is THIRD-PARTY-NOTICES.txt.
+;    Thanks also to the Dungeon Siege community whose mods and posts showed how problems were fixed.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 0 = the HD portraits: the game's own 64x64 pictures, enlarged and cleaned up to 256x256 (default).
+; 1 = 3D portraits instead: each companion's or pet's installed 3D model drawn once at 512x512 and reduced to 256x256.
+; The HD portrait is still used when a model or its texture is unavailable.
+; The 3D portraits need DS2ModLoader.
+
+; 1 = the Options menu has a "Revival" tab (Options > Revival) with every setting of this file that is a switch, a choice or a number, in categories (Presets, Window, Menus, Interface, Image quality, ... Plugins): pick the category with the < > buttons at the top, six settings per page (Page < >), switches and choice buttons change when you press them, numbers have a slider.
+; The explanation of the setting you point at (or focus with a controller) is at the bottom; a long one has a "More" button for the next part.
+; A setting that does nothing with your other choices is greyed out and says why.
+; A change is written to this file when you press OK; Cancel drops it.
+; Nearly every change applies at once; the page names the few that need a restart, and why.
+; The first category, Presets, changes many settings in one go (just multiplayer, just the Bestiary, just the fixes, ...) and can save three presets of your own.
+; Your own presets are files in the folder "DS2Revival presets" next to this file.
+; Three buttons under the settings: "Open log" (the log file in your text editor), "Open game folder" (the folder of this file) and "Restore defaults" (every setting of the shown category back to its default; it asks first and is written at once).
+; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
+; 0 = no tab (the Options menu stays the game's own).
+; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; A "Revival" button in the main menu (between Options and About) that opens a menu for player tools.
+; This is a preview: so far it only shows the DS2 Revival version and where the log is; the tools themselves (save browser, save fixer, map viewer) come later.
+; 1 = the button is there;
+; 0 = the main menu stays the game's own.
+
+; The Bestiary fix: corrections to the Bestiary (the game's monster book), made from your own game files at every start of the game.
+; Most changes here apply at once; the Revival page names the few that wait for the next start of the game, when the corrected copies are made again.
+; In Options > Revival the Bestiary category shows the corrections only while this is 1.
+; 1 = the corrections that follow are applied, each one if it is on.
+; 0 = none of them is applied (the same as deleting the folder Mods\BestiaryFix).
+
+; Every HD feature with one switch: the HD portraits, the HD menu panels and HD material lighting.
+; off = none of them, whatever their own settings say.
+; custom = each one as its own setting says (default).
+; on = all of them.
+; The regenerated companion and pet portraits and the menu panels come from the optional DS2Revival-HD.zip.
+
+; HD portraits of all heroes, companions and pets with one switch (HudRender=native and HudScale above 1).
+; 1 = on.
+; 0 = the game's own 64x64 portraits for all of them.
+
+; Companion and pet portraits in the scaled native party interface (HudRender=native and HudScale above 1).
+; 0 = the HD portraits: the regenerated 256x256 pictures of the optional DS2Revival-HD.zip, or without it the game's own 64x64 pictures, enlarged and cleaned up (default).
+; 1 = 3D portraits instead: each companion's or pet's installed 3D model drawn once at 512x512 and reduced to 256x256.
+; The HD portrait is still used when a model or its texture is unavailable.
+; The 3D portraits need DS2ModLoader.
+
+; The painted side panels of the optional DS2Revival-HD.zip, beside both games' loading screens and in Broken World's main menu (Mode=borderless only).
+; 1 = on: the menus are drawn wide at your screen's resolution with these panels, whatever WideMenus, NativeMenus and WideMenusBackdrop say.
+; 0 = the menus as those three settings say.
+; Without DS2Revival-HD.zip it does nothing.
+
+; The painted side panels of the optional DS2Revival-HD.zip, beside both games' loading screens and in Broken World's main menu (Mode=borderless only).
+; 1 = on when DS2Revival-HD.zip is installed (default): the menus are drawn wide at your screen's resolution with these panels, whatever WideMenus, NativeMenus and WideMenusBackdrop say.
+; 0 = the menus as those three settings say.
+; Without DS2Revival-HD.zip it does nothing.
+
+; Ambient occlusion (SSAO): soft shading where surfaces meet - corners, the foot of walls, under overhangs.
+; on = contact shadows only (default).
+; lit = contact shadows plus directional light and sky fill tinted by the area's fog colour.
+; With HD material lighting enabled, compatible mods can also cast local light and shadows, bloom and reflect nearby scenery.
+; off = no contact shadows.
+; For testing, debug-depth shows depth and debug-ao shows occlusion.
+; On NVIDIA cards, contact shadows with MSAA are slower when a replacement d3d9.dll (such as DXVK or ReShade) is in the game folder.

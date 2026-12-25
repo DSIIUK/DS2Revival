@@ -2,7 +2,8 @@
 lld-link take the .res as an input file, so the MSVC and the clang (CI) builds get the same "Details" tab in Explorer -
 product, publisher, description, version - instead of an anonymous DLL (antivirus heuristics score unknown DLLs worse).
 
-The version comes from DS2_VERSION, else a release tag in GITHUB_REF_NAME (vX.Y.Z, the CI tag build), else 0.0.0.
+The version comes from DS2_VERSION, else a release tag in GITHUB_REF_NAME (vX.Y.Z or vX.Y.Z-betaN, the CI tag build), else 0.0.0.
+A beta is X.Y.Z.N with the prerelease flag set: mods/news/news_ui.cpp reads both, so a beta knows that X.Y.Z itself is newer.
 """
 import os, re, struct
 
@@ -20,12 +21,18 @@ DESCRIPTIONS = {
 
 
 def version():
+    """(four numbers, the version as text, whether it is a beta)."""
     v = os.environ.get('DS2_VERSION', '')
     if not v:
         ref = os.environ.get('GITHUB_REF_NAME', '')
-        v = ref if re.fullmatch(r'v?\d+(\.\d+){1,3}', ref) else '0.0.0'
-    nums = [int(x) for x in v.lstrip('v').split('.')][:4]
-    return nums + [0] * (4 - len(nums)), v.lstrip('v')
+        v = ref if re.fullmatch(r'v?\d+(\.\d+){1,3}|v?\d+\.\d+\.\d+-beta[1-9]\d*', ref) else '0.0.0'
+    text = v.lstrip('v')
+    numbers, _, beta = text.partition('-beta')
+    nums = [int(x) for x in numbers.split('.')][:4]
+    nums += [0] * (4 - len(nums))
+    if beta:
+        nums[3] = int(beta)
+    return nums, text, bool(beta)
 
 
 def _block(key, value=b'', wtype=1, value_len=None, children=b''):
@@ -47,10 +54,10 @@ def _string(key, text):
 
 
 def res_bytes(name):
-    nums, text = version()
+    nums, text, beta = version()
     ms = (nums[0] << 16) | nums[1]
     ls = (nums[2] << 16) | nums[3]
-    fixed = struct.pack('<13I', 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 0, 0x00040004, 2, 0, 0, 0)   # VOS_NT_WINDOWS32, VFT_DLL
+    fixed = struct.pack('<13I', 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 2 if beta else 0, 0x00040004, 2, 0, 0, 0)   # VS_FF_PRERELEASE, VOS_NT_WINDOWS32, VFT_DLL
     strings = b''.join(_string(k, v) for k, v in (
         ('CompanyName', COMPANY), ('FileDescription', DESCRIPTIONS.get(name, PRODUCT + ': ' + name)), ('FileVersion', text),
         ('InternalName', name), ('LegalCopyright', COPYRIGHT), ('OriginalFilename', name + '.asi'), ('ProductName', PRODUCT),

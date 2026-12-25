@@ -37,10 +37,14 @@
 // Everything is found by byte signatures, so both exes are handled by the same code. DS2ModLoader.log lists the mods,
 // their files, cross-mod overrides and what the engine mounted.
 #include "../common/plugin.h"
-#include "gltf_mods.h"   // glTF files in mods: converted into a cache mounted above the mod's loose files
-#include "datapatch.h"   // datapatch.txt in a mod: edits of the game's own files, built at start-up (bestiary fix)
+#include "../bestiary/bestiary.h"
+#include "../portraits/models/art.h"
+#include "../gltf/linear_dds.h"
+#include "../gltf/gltf_mods.h"   // glTF files in mods: converted into a cache mounted above the mod's loose files
+#include "../datapatch/datapatch.h"   // datapatch.txt in a mod: edits of the game's own files, built at start-up (bestiary fix)
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cwctype>
 #include <map>
 #include <set>
@@ -84,6 +88,7 @@ SetRoot_t g_setRoot;
 bool g_looseFiles = true;
 
 std::map<void*, int> g_tankMod;   // TankFileMgr object -> mod index (last successful open of that object)
+std::map<void*, std::wstring> g_artTanks;
 std::set<void*> g_masters;        // MasterFileMgrs that already have our loose-file managers
 
 // --- priorities ----------------------------------------------------------------------------------------------------
@@ -836,6 +841,7 @@ void* __fastcall HookExpand(void* config, void* edx, void* out, const wchar_t* i
 // 2. Opening a tank: note mod tanks; a mod file that is not a tank is refused quietly (ERROR_BAD_FORMAT is the error
 // the engine does not report).
 bool __fastcall HookTankOpen(void* tank, void* edx, const char* path, int report, int verify) {
+    g_artTanks.erase(tank);
     int mod = ModOfPath(path);
     if (mod >= 0 && !ValidTank(path)) {
         ds2::log().Write("skipped %s: not a DSg2Tank archive, or its index is damaged", path);
@@ -844,6 +850,13 @@ bool __fastcall HookTankOpen(void* tank, void* edx, const char* path, int report
         return false;
     }
     bool ok = g_tankOpen(tank, edx, path, report, verify);
+    if (ok && path) {
+        const char* leaf = std::strrchr(path, '\\');
+        leaf = leaf ? leaf + 1 : path;
+        if (mod >= 0 || !_stricmp(leaf, "patch.ds2res") || !_stricmp(leaf, "xpatch.ds2res") ||
+            !_stricmp(leaf, "objects.ds2res") || !_stricmp(leaf, "xobjects.ds2res"))
+            g_artTanks[tank] = Widen(path, CP_ACP);
+    }
     if (mod >= 0) {
         ds2::log().Detail("opened %s (%s): %s", path, U8(g_mods[mod].name).c_str(), ok ? "ok" : "FAILED");
         if (ok) {
@@ -868,6 +881,7 @@ void AddLooseFolders(void* master, void* edx) {
             return;
         }
         g_addFileMgr(master, edx, mgr, 0, prio, nullptr);
+        portrait::AddArtLayer(Widen(folder, CP_ACP), prio, true);
         ds2::log().Detail("mounted %s of %s (priority 0x%08X)", what, U8(m.name).c_str(), prio);
     };
     for (size_t i = 0; i < g_mods.size(); ++i) {
@@ -890,6 +904,8 @@ DWORD __fastcall HookAddFileMgr(void* master, void* edx, void* mgr, int owned, i
                          U8(g_mods[it->second].name).c_str(), header, mine);
         priority = mine;
     }
+    auto art = g_artTanks.find(mgr);
+    if (!prefix && art != g_artTanks.end()) portrait::AddArtLayer(art->second, priority, false);
     return g_addFileMgr(master, edx, mgr, owned, priority, prefix);
 }
 
@@ -953,23 +969,17 @@ std::wstring Absolute(const std::wstring& base, const std::wstring& folder) {
     return out;
 }
 
-// The included pack Mods\BestiaryFix is switched from DS2Revival.ini [Bestiary] (the Revival page's "Bestiary" category): Enabled=0 skips
-// its datapatch.txt, and each key below overrides the "section|NAME|" line of that name in the file (a key the settings file lacks changes
-// nothing: the pack's own value stays). FixAll=1 (the default) turns every correction on and the single keys of the corrections are not
-// read; FixAll=0 lets each of them decide. A key that is not a correction (BossSpotsOfferNewBosses, an opt-in gameplay change) is not part
-// of FixAll: it is always read from its own key. The one place that maps a setting to a section of the pack's recipe.
-// def = the setting's default in DS2Revival.ini (tools/test_settings_ini.py reads this table as the default of each read).
-// fix = the key is one of the corrections that FixAll covers.
-const wchar_t* const kBestiaryPack = L"BestiaryFix";
-const struct { const char* key; const char* section; bool def; bool fix; } kBestiaryKeys[] = {
-    {"ColossalSangor", "mistake-sangor-off-by-one", true, true},         {"WarlockLeader", "mistake-warlock-leader", true, true},
-    {"WoundedTalon", "mistake-talon-wounded", true, true},               {"FrailShardWraith", "mistake-wraith-generator", true, true},
-    {"CrossbowmanCaptain", "mistake-captain-placed", true, true},        {"ShortEntriesOneKill", "approved-one-kill-short-entries", true, true},
-    {"SandReaperVariants", "approved-sand-reaper-variants", true, true}, {"OpeningEntries", "fix-opening-entries", true, true},
-    {"BossSpotsOfferNewBosses", "choice-boss-pool-swap", false, false},
-};
+// The included pack Mods\QuestFixes (R41: companions get the quest skill points they missed) has one section, switched by DS2Revival.ini [Fixes] CompanionQuestSkillPoints.
+const wchar_t* const kQuestFixesPack = L"QuestFixes";
 
 }  // namespace
+
+// [Fixes] CompanionQuestSkillPoints is not answered: it edits a script of the game, at start-up.
+#pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
+extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
+    if (!section || !key || !value) return 0;
+    return bestiary::ApplyLive(section, key);
+}
 
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -982,6 +992,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         ds2::log().Write("[ModLoader] Enabled=0 - off");
         return TRUE;
     }
+    const bool linearDds = linear_dds::Install(plugin.exe);
     g_looseFiles = ini.Bool("ModLoader", "LooseFiles", true);
     char folderA[MAX_PATH];
     ini.String("ModLoader", "Folder", "Mods", folderA, sizeof(folderA));
@@ -989,6 +1000,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (folder.empty()) folder = L"Mods";
     std::wstring exeDir = ExeDirW();
     g_bwRun = plugin.exe == ds2::Exe::BrokenWorld;
+    portrait::InitArtLayers(exeDir, g_bwRun ? Widen(plugin.baseDir, CP_ACP) : exeDir, g_bwRun);
     std::wstring ownRoot = Absolute(exeDir, folder);
     if (g_bwRun && plugin.baseDir[0] && ini.Bool("ModLoader", "BaseGameMods", true) && ds2::LooksLikeDs2Folder(plugin.baseDir)) {
         std::wstring baseRoot = Absolute(Widen(plugin.baseDir, CP_ACP), folder);
@@ -1013,11 +1025,13 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         for (const Mod& m : g_mods) info.push_back({m.name, m.dir, m.modsFolder});
         std::vector<std::wstring> res = {exeDir + L"\\Resources"};
         if (plugin.baseDir[0]) res.push_back(Widen(plugin.baseDir, CP_ACP) + L"\\Resources");
-        std::vector<std::string> caches = gltfmods::Prepare(info, res, g_otherGameMods);
+        std::vector<std::vector<std::wstring>> surfaces;
+        std::vector<std::string> caches = gltfmods::Prepare(info, res, g_otherGameMods, linearDds, &surfaces);
         for (size_t i = 0; i < g_mods.size() && i < caches.size(); ++i) {
             g_mods[i].gltfCache = caches[i];
             if (g_bwRun && g_mods[i].protect && !caches[i].empty() && !g_bwFiles.empty())   // the same default for converted files
                 g_mods[i].gltfCache = FilteredFolder(g_mods[i], Widen(caches[i], CP_ACP), L"gltf");
+            gltfmods::RegisterSurfaces(g_mods[i].gltfCache, surfaces[i]);
         }
     }
     if (g_looseFiles && ini.Bool("ModLoader", "DataPatch", true)) {   // datapatch.txt: edits of the game's own files (datapatch.cpp)
@@ -1025,26 +1039,15 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         for (Mod& m : g_mods) {
             if (!m.patch) continue;
             std::vector<datapatch::SectionSwitch> switches;
-            if (!_wcsicmp(m.name.c_str(), kBestiaryPack)) {
-                if (!ini.Bool("Bestiary", "Enabled", true)) {
-                    ds2::log().Write("%s: [Bestiary] Enabled=0 - the pack's data patches are not applied", U8(m.name).c_str());
-                    continue;
-                }
-                const bool fixAll = ini.Bool("Bestiary", "FixAll", true);
-                ds2::log().Write("%s: [Bestiary] FixAll=%d - %s", U8(m.name).c_str(), fixAll ? 1 : 0,
-                                 fixAll ? "every correction is on (their single keys are not read)" : "each correction follows its own key");
-                for (const auto& k : kBestiaryKeys) {
-                    if (fixAll && k.fix) {
-                        switches.push_back({k.section, true, "FixAll"});
-                        continue;
-                    }
-                    const int v = ini.Int("Bestiary", k.key, -1);   // -1 = the file has no such line: the pack's own value stays
-                    if (v >= 0) switches.push_back({k.section, v != 0, "DS2Revival.ini"});
-                }
+            if (!bestiary::Settings(ini, m.name, m.dir, U8(m.name), switches)) continue;
+            if (!_wcsicmp(m.name.c_str(), kQuestFixesPack)) {   // [Fixes] CompanionQuestSkillPoints = the one section of Mods\QuestFixes
+                const bool on = ini.Bool("Fixes", "CompanionQuestSkillPoints", true);
+                ds2::log().Write("%s: [Fixes] CompanionQuestSkillPoints=%d", U8(m.name).c_str(), on ? 1 : 0);
+                switches.push_back({"fix-companion-skill-points", on, "DS2Revival.ini"});
             }
             m.patchCache = datapatch::Prepare(m.name, m.dir, m.root, exeDir, baseDir, g_bwRun, switches);
         }
-        datapatch::InstallKillAliases();
+        bestiary::InstallKillAliases(datapatch::GameTanks(exeDir, baseDir, g_bwRun));
     }
     if (g_bwRun) {
         if (g_skipTotal > kSkipLogCap) ds2::log().Write("(%d more skipped files not listed)", g_skipTotal - kSkipLogCap);
