@@ -44,6 +44,10 @@ ds2::VtableHook g_setHook(10, reinterpret_cast<void*>(HookSetCursorProperties));
 ds2::VtableHook g_showHook(12, reinterpret_cast<void*>(HookShowCursor));
 
 int g_setting = 0;        // [Display] CursorScale: 0 = auto, else 1..4
+bool g_ds1 = false;       // [Display] DS1Cursor: the ordinary arrow is replaced by a sword pointer drawn here (see SwordShade); live
+bool g_replaced = false;  // the game's cursor is the arrow, and g_src holds the sword instead
+bool g_refresh = false;   // DS1Cursor changed on the settings page: the next frame builds the pointer again
+bool g_swordOnDevice = false;   // Direct3D holds the sword as its own cursor (it must be given the arrow back when the sword is switched off)
 int g_deviceMode = -1;    // enlarged surface to Direct3D too: -1 = in exclusive fullscreen only, 0 = never, 1 = always (DS2_CURSOR_DEVICE, tests)
 bool g_active = false;    // hooks installed
 bool g_exclusive = false; // the device the game last created is an exclusive-fullscreen one
@@ -53,7 +57,7 @@ struct Source {
     bool valid = false;
     UINT w = 0, h = 0, hotX = 0, hotY = 0;
     DWORD px[kMaxSrc * kMaxSrc];
-} g_src;
+} g_src, g_game;   // what is shown; the game's own picture as it was read
 IDirect3DDevice9* g_dev = nullptr;   // the device the game last set the cursor on
 bool g_shown = false;                // the game's last ShowCursor
 int g_factor = 0;                    // the factor in use (0 = nothing applied yet)
@@ -114,6 +118,67 @@ bool ReadSource(IDirect3DSurface9* s, UINT hotX, UINT hotY) {
     g_src.hotY = hotY;
     g_src.valid = true;
     return true;
+}
+
+// ---- [Display] DS1Cursor: a sword pointer in the style of Dungeon Siege 1 --------------------------------------------------------
+// Our own drawing, made here from a few shapes (nothing is copied from either game, and no DS1 file is read): a blade pointing up and left with
+// its tip on the hotspot (0,0), a gold cross-guard, a leather grip and a pommel, outlined in dark. It stands in for the game's ordinary arrow only;
+// the other pointers (attack, pick up, talk, ...) keep their own pictures, so the sword never hides what the pointer means.
+// The picture runs along the diagonal: u = (x + y) / 2 is the distance from the tip, v = (x - y) / 2 the distance from the blade's centre line.
+DWORD SwordShade(float u, float v) {
+    const float av = v < 0 ? -v : v;
+    if (u >= 0.0f && u < 17.5f) {   // blade: a point that widens to 2.6 over the first 7, then straight
+        const float half = u < 7.0f ? 2.6f * (u + 0.6f) / 7.6f : 2.6f;
+        if (av > half) return 0;
+        if (av < 0.55f) return 0xFFFFFFFF;                 // the ridge down the middle
+        return v < 0 ? 0xFFDDE5EE : 0xFF9AA7B6;            // lit side, shaded side
+    }
+    if (u >= 17.5f && u < 19.7f) return av <= 6.4f ? ((av > 5.0f) ? 0xFFE6C34A : 0xFFC49A2A) : 0;   // cross-guard
+    if (u >= 19.7f && u < 25.0f) return av <= 1.35f ? 0xFF7A4A24 : 0;                                 // grip
+    if (u >= 25.0f && u < 27.8f) return (av * av + (u - 26.4f) * (u - 26.4f)) <= 3.3f * 3.3f ? 0xFFE6C34A : 0;   // pommel
+    return 0;
+}
+
+void MakeSword(DWORD* out, UINT w, UINT h) {
+    DWORD fill[32 * 32] = {};
+    for (UINT y = 0; y < h && y < 32; ++y)
+        for (UINT x = 0; x < w && x < 32; ++x)
+            fill[y * 32 + x] = SwordShade((x + y) * 0.5f, (static_cast<float>(x) - static_cast<float>(y)) * 0.5f);
+    for (UINT y = 0; y < h; ++y) {
+        for (UINT x = 0; x < w; ++x) {
+            DWORD p = x < 32 && y < 32 ? fill[y * 32 + x] : 0;
+            if (!p) {   // a transparent pixel beside a drawn one becomes the dark outline
+                const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+                for (int i = 0; i < 4 && !p; ++i) {
+                    const int nx = static_cast<int>(x) + dx[i], ny = static_cast<int>(y) + dy[i];
+                    if (nx >= 0 && ny >= 0 && nx < 32 && ny < 32 && fill[ny * 32 + nx]) p = 0xFF141018;
+                }
+            }
+            out[y * w + x] = p;
+        }
+    }
+}
+
+DWORD PixelHash(const DWORD* px, UINT n) {   // FNV-1a over the pixels: tells the game's pointers apart in the log
+    DWORD h = 2166136261u;
+    for (UINT i = 0; i < n; ++i) {
+        for (int b = 0; b < 4; ++b) {
+            h ^= (px[i] >> (b * 8)) & 0xFF;
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+int g_hashLogs = 0;
+DWORD g_hashSeen[40];
+
+// The game's ordinary arrow, told by the hash of its picture. Measured on the Steam game with the log line in HookSetCursorProperties:
+// the arrow of the front end (2D5DD98B) and of the world (812A43B7). The game sets other pictures with the same hotspot (the arrow with a
+// red "cannot go there" circle, 0D4B2FB6, over ground it cannot reach; a third, C84063B4, seen once, not identified): those keep their own look,
+// so the sword never hides what the pointer means. Hashes of pictures are not copies of them.
+bool IsPlainArrow(DWORD hash, UINT w, UINT h, UINT hotX, UINT hotY) {
+    return w == 32 && h == 32 && hotX == 9 && hotY == 6 && (hash == 0x2D5DD98Bu || hash == 0x812A43B7u);
 }
 
 // Pixel (row, col) of the source enlarged by k; transparent outside it.
@@ -214,18 +279,30 @@ void Set(IDirect3DDevice9* dev, int k, IDirect3DSurface9* game, const char* why)
             if (game) setProps(dev, g_src.hotX, g_src.hotY, game);
             g_devW = g_devH = 0;
         }
-    } else if (game) {
+    } else if (game && !g_replaced) {
         setProps(dev, g_src.hotX, g_src.hotY, game);
-    } else if (g_deviceMode != 0 && g_exclusive) {   // back to factor 1 without the game's surface: from the kept bitmap
+    } else if (g_replaced) {   // DS1Cursor at factor 1: the sword is the device cursor too
+        UINT w = 0, h = 0;
+        HRESULT hr = S_OK;
+        IDirect3DSurface9* surf = MakeSurface(dev, 1, &w, &h, &hr);
+        if (surf) {
+            setProps(dev, g_src.hotX, g_src.hotY, surf);
+            surf->Release();
+            g_swordOnDevice = true;
+        } else if (game) {
+            setProps(dev, g_src.hotX, g_src.hotY, game);
+        }
+    } else if (g_swordOnDevice || (g_deviceMode != 0 && g_exclusive)) {   // back to factor 1 without the game's surface: from the kept bitmap
         UINT w = 0, h = 0;
         HRESULT hr = S_OK;
         if (IDirect3DSurface9* surf = MakeSurface(dev, 1, &w, &h, &hr)) {
             setProps(dev, g_src.hotX, g_src.hotY, surf);
             surf->Release();
+            g_swordOnDevice = false;
         }
     }
     // The Windows cursor.
-    if (k == 1) {   // the game's own size: none of ours, the game's device cursor shows
+    if (k == 1 && !g_replaced) {   // the game's own size: none of ours, the game's device cursor shows
         const bool had = g_cursor != nullptr;
         if (g_cursorOwned && g_cursor) DestroyCursor(g_cursor);
         g_cursor = nullptr;
@@ -245,9 +322,34 @@ void Set(IDirect3DDevice9* dev, int k, IDirect3DSurface9* game, const char* why)
     LogApplied(why, k);
 }
 
+// g_src from g_game: the game's picture, or the sword in place of its ordinary arrow.
+void ChoosePicture() {
+    g_src = g_game;
+    g_replaced = false;
+    if (!g_ds1) return;
+    const DWORD hash = PixelHash(g_src.px, g_src.w * g_src.h);
+    const bool arrow = IsPlainArrow(hash, g_src.w, g_src.h, g_src.hotX, g_src.hotY);
+    if (g_hashLogs < 40) {   // which pictures the game sets (the evidence for IsPlainArrow)
+        bool seen = false;
+        for (int i = 0; i < g_hashLogs; ++i) seen = seen || g_hashSeen[i] == hash;
+        if (!seen) {
+            g_hashSeen[g_hashLogs++] = hash;
+            ds2::log().Detail("cursor: the game set a %ux%u pointer, hotspot %u,%u, picture %08lX%s", g_src.w, g_src.h, g_src.hotX, g_src.hotY,
+                              static_cast<unsigned long>(hash), arrow ? " (the ordinary arrow: replaced by the sword)" : "");
+        }
+    }
+    if (arrow) {
+        MakeSword(g_src.px, g_src.w, g_src.h);
+        g_src.hotX = g_src.hotY = 0;
+        g_replaced = true;
+    }
+}
+
 HRESULT STDMETHODCALLTYPE HookSetCursorProperties(IDirect3DDevice9* dev, UINT x, UINT y, IDirect3DSurface9* s) {
     if (!ReadSource(s, x, y)) return g_setHook.Original<SetCursorProperties_t>(dev)(dev, x, y, s);   // not readable: the game's cursor as it is
     g_dev = dev;
+    g_game = g_src;
+    ChoosePicture();
     Set(dev, Factor(), s, "game set its cursor");
     return D3D_OK;
 }
@@ -294,12 +396,17 @@ bool Wanted(const ds2::Ini& ini) {
     g_setting = _stricmp(v, "auto") == 0 ? 0 : std::atoi(v);
     if (g_setting < 0) g_setting = 0;
     if (g_setting > kMaxFactor) g_setting = kMaxFactor;
+    g_ds1 = ini.Bool("Display", "DS1Cursor", false);
     char env[16];
     if (GetEnvironmentVariableA("DS2_CURSOR_DEVICE", env, sizeof(env)) > 0) g_deviceMode = std::atoi(env) != 0 ? 1 : 0;   // tests
-    ds2::log().Write("cursor: CursorScale=%s%s", g_setting ? v : "auto",
-                     g_deviceMode == 1 ? " (test: enlarged device cursor in every Mode)" : g_deviceMode == 0 ? " (test: no device cursor)" : "");
-    return g_setting != 1;   // 1 = the game's own cursor: nothing to hook
+    ds2::log().Write("cursor: CursorScale=%s%s%s", g_setting ? v : "auto",
+                     g_deviceMode == 1 ? " (test: enlarged device cursor in every Mode)" : g_deviceMode == 0 ? " (test: no device cursor)" : "",
+                     g_ds1 ? ", DS1Cursor=1 (sword pointer)" : "");
+    return g_ds1 || g_setting != 1;   // 1 = the game's own cursor: nothing to hook (unless the sword replaces it)
 }
+
+// True when [Display] DS1Cursor asks for the sword pointer: the hooks are wanted whatever CursorScale says (display.cpp).
+bool Ds1Wanted() { return g_ds1; }
 
 // [Display] CursorScale changed while the game runs (DS2ApplyLiveSetting in camera.cpp): Factor() reads g_setting at every frame and every
 // ShowCursor, and the cursor is rebuilt when the factor differs. -1 when the cursor hooks were not put on a device (the setting was 1 at
@@ -311,6 +418,13 @@ int ApplyLive(const char* v) {
     if (s > kMaxFactor) s = kMaxFactor;
     g_setting = s;
     ds2::log().Write("cursor: CursorScale changed live to %s", s ? v : "auto");
+    return 1;
+}
+
+// [Display] DS1Cursor changed while the game runs: the next frame builds the pointer again from the game's own picture.
+int ApplyLiveDs1(bool on) {
+    if (!g_active) return -1;
+    if (g_ds1 != on) g_ds1 = on, g_refresh = true;
     return 1;
 }
 
@@ -335,7 +449,13 @@ void Frame(IDirect3DDevice9* dev) {
     }
     if (!g_src.valid || dev != g_dev) return;
     const int k = Factor();
-    if (k != g_factor) Set(dev, k, nullptr, "interface scale changed");
+    if (g_refresh) {
+        g_refresh = false;
+        ChoosePicture();
+        Set(dev, k, nullptr, g_ds1 ? "DS1Cursor switched on" : "DS1Cursor switched off");
+    } else if (k != g_factor) {
+        Set(dev, k, nullptr, "interface scale changed");
+    }
 }
 
 // WM_SETCURSOR over the client area: true if the Windows cursor was set here.

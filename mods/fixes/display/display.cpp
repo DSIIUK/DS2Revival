@@ -56,6 +56,14 @@ void UnbindInterface();
 float InterfaceScale();
 }  // namespace widescreen::hud
 
+namespace widescreen::loadfit {   // loadfit.cpp
+bool Setup(const ds2::Ini& ini);
+bool Wanted();
+void SetReady(bool ready);
+bool BeforePresent(IDirect3DDevice9* d, bool bw);
+void AfterPresent(IDirect3DDevice9* d);
+}
+
 namespace widescreen::winrobust {
 void NoteDevice(IDirect3DDevice9*, const D3DPRESENT_PARAMETERS*, bool);
 }  // namespace widescreen::winrobust
@@ -64,6 +72,11 @@ namespace widescreen::radarfilter {
 bool Wanted(const ds2::Ini& ini);
 bool Register(const ds2::d3dhub::Api* hub);
 }  // namespace widescreen::radarfilter
+
+namespace widescreen::lootbeams {
+bool Wanted(const ds2::Ini& ini);
+bool Register(const ds2::d3dhub::Api* hub);
+}  // namespace widescreen::lootbeams
 
 namespace widescreen::bwbackdrop {
 bool Setup(const char* value);
@@ -98,6 +111,7 @@ bool Install();
 
 namespace widescreen::cursor {   // cursor.cpp: the pointer at the interface's size ([Display] CursorScale)
 bool Wanted(const ds2::Ini& ini);
+bool Ds1Wanted();
 void DeviceCreated(IDirect3DDevice9* dev, bool windowed);
 void Frame(IDirect3DDevice9* dev);
 bool OnSetCursor();
@@ -262,7 +276,7 @@ void UpdateMonitor(HWND h) {
     char sim[24];
     int sw = 0, sh = 0;
     if (GetEnvironmentVariableA("DS2_MONITOR_SIZE", sim, sizeof(sim)) > 0 && sscanf_s(sim, "%dx%d", &sw, &sh) == 2 && sw >= 640 && sh >= 480 &&
-        sw <= g_mon.right - g_mon.left && sh <= g_mon.bottom - g_mon.top) {
+        ((sw <= g_mon.right - g_mon.left && sh <= g_mon.bottom - g_mon.top) || GetEnvironmentVariableA("DS2_MONITOR_SIZE_LARGER", sim, 2) > 0)) {   // (_LARGER=1: a monitor bigger than the real one, for 4K captures on a smaller PC)
         g_mon.right = g_mon.left + sw;
         g_mon.bottom = g_mon.top + sh;
     }
@@ -417,7 +431,18 @@ void PerfFrame() {
 }
 
 // Present into the destination rectangle (the hub's Present stage: it has patched the renderer's three Present calls).
+HRESULT DisplayPresentMain(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present);
+bool g_hudOn = false;   // the HUD scale hooks are installed (hud::DeviceCreated etc. only then)
+// [Display] LoadingFit in every Mode (and with HudScale off): the HUD layer's own Present path (g_hudOn) handles the loading frame itself;
+// otherwise it is done here, around the whole Present.
 HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
+    const bool fit = !g_hudOn && dev != g_bigDevice && widescreen::loadfit::BeforePresent(dev, ds2::ExeKind() == ds2::Exe::BrokenWorld);
+    HRESULT hr = DisplayPresentMain(dev, present);
+    if (fit) widescreen::loadfit::AfterPresent(dev);
+    return hr;
+}
+
+HRESULT DisplayPresentMain(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
     g_stickyW = g_stickyH = 0;
     g_lastDevice = dev;
     void* device = dev;
@@ -474,7 +499,6 @@ HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
 }
 
 // ---- the hub's device events (mods/common/d3dhub.h installs the Direct3D hooks once for all plugins) ------------------
-bool g_hudOn = false;   // the HUD scale hooks are installed (hud::DeviceCreated etc. only then)
 const ds2::d3dhub::Api* g_hub = nullptr;
 
 // A monitor-sized back buffer when wanted; the game's own parameter block keeps the size it asked for (it reads it back).
@@ -1798,6 +1822,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     widescreen::hud::SetWideMenus(g_wideMenus);
     bool menus = borderless && (g_menuScale != MenuScale::Smooth || g_bars != MenuBars::Black || g_flip);
     bool hud = (hudMode || ini.Bool("HudDev", "HudTestWindowed", false)) && (widescreen::hud::Wanted(ini) || g_wideMenus);   // (Wanted reads HudScale; the wide front end needs the layer too)
+    const bool loadFit = widescreen::loadfit::Setup(ini);   // [Display] LoadingFit: needs the Present stage in every Mode
     bool photo = widescreen::photo::Wanted();
     // The mouse pointer at the interface's size (cursor.cpp). The hooks are needed where the interface can be larger than the game's own
     // size: an explicit CursorScale of 2 or more in any Mode, and auto where the menus or the HUD are enlarged (borderless, fullscreen, the
@@ -1807,8 +1832,10 @@ void InstallDisplay(const ds2::Ini& ini) {
     ini.String("Display", "CursorScale", "auto", cursorScale, sizeof(cursorScale));
     const bool cursorAuto = _stricmp(cursorScale, "auto") == 0;
     const bool cursorOn = cursorWanted &&
-                          (cursorAuto ? (borderless || fullscreen || g_winMenus || hud) : std::atoi(cursorScale) >= 2);
+                          (widescreen::cursor::Ds1Wanted() ||   // DS1Cursor: the sword replaces the arrow whatever the size setting says
+                           (cursorAuto ? (borderless || fullscreen || g_winMenus || hud) : std::atoi(cursorScale) >= 2));
     g_cursorOn = cursorOn;
+    const bool lootBeams = widescreen::lootbeams::Wanted(ini);   // [Display] LootBeams (lootbeams.cpp), off by default
     g_frameHud = hud;
     // The dim behind the pause / defeat menus covers the whole interface in every Mode and at every HudScale (dimfix.cpp: an event hook
     // on the game's interface activation, no per-frame work)
@@ -1820,7 +1847,7 @@ void InstallDisplay(const ds2::Ini& ini) {
     // A window can hold one flip swap chain: replacing the device needs the old one gone, and something (the owner's PC, 86 threads) keeps it
     // alive, so CreateDeviceEx is refused with 0x80070005 at the first world and the fallback device shows a black world.
     if (flipModel) reuseDevice = true;
-    if (menus || hud || photo || borderless || reuseDevice || shellSync || radarFilter || g_winMenus || flipModel || cursorOn) {
+    if (menus || hud || photo || borderless || reuseDevice || shellSync || radarFilter || g_winMenus || flipModel || cursorOn || lootBeams || loadFit) {
         const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Widescreen");
         g_hub = hub;
         if (hub) {
@@ -1853,10 +1880,12 @@ void InstallDisplay(const ds2::Ini& ini) {
                 cb.ResetFailed = OnResetFailed;
             }
             if (borderless || hud || cursorOn) cb.Frame = OnFrame;
-            if (borderless || hud || g_winMenus) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
-            DWORD haveMain = (hud || borderless || reuseDevice || g_winMenus || cursorOn) ? hub->Register(&cb) : 0;   // photo mode registers its own below
+            if (borderless || hud || g_winMenus || loadFit) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite
+            DWORD haveMain = (hud || borderless || reuseDevice || g_winMenus || cursorOn || loadFit) ? hub->Register(&cb) : 0;   // photo mode registers its own below
+            widescreen::loadfit::SetReady(cb.Present && (haveMain & ds2::d3dhub::kHavePresent));   // from here on the settings page can switch it
             if (hud) g_hudOn = InstallHud(hub, haveMain);
             if (radarFilter) widescreen::radarfilter::Register(hub);
+            widescreen::lootbeams::Register(hub);   // always: off costs one test per frame, and the settings page can switch the beams on at once
             if (shellSync) {
                 ds2::d3dhub::Callbacks ss;
                 ss.name = "DS2Widescreen window-mode UI shell sync";

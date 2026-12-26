@@ -7,8 +7,9 @@
 //     separate alpha blending: alpha accumulates as coverage, colour as premultiplied colour) for the parts of
 //     the interface pass (sub_4783cf / BW sub_480348, after the 3D world) that are laid out by the UI shell:
 //     UIShell::Draw (sub_7481c0 / BW sub_74cae0) up to Present, and the Tab overlay map (the radar call, +0x19). The round
-//     corner radar is not drawn into the layer: see "the radar at native resolution" below. The names
-//     and health bars above heads, drawn in between from the 3D view, stay on the back buffer at full size;
+//     corner radar is not drawn into the layer: see "the radar at native resolution" below. The names and the health and
+//     mana bars at the party are windows of the shell too, placed from the 3D view: see HookLabelProject. Only the players'
+//     names in multiplayer (UIGame::DrawMultiplayerLabels, sub_477bf9) are drawn in between, on the back buffer at full size;
 //   - our Present (display.cpp) composites that layer over the back buffer S times larger, blended "one, inverse
 //     source alpha". Whole-number scales use nearest-neighbour (crisp pixels, no smoothing). Other scales use
 //     "sharp bilinear" ([Display] HudFilter=sharp): the layer is first enlarged by ceil(S) with nearest-neighbour
@@ -17,7 +18,7 @@
 //   - UIShell mouse moves (sub_745000 / BW sub_749950, thiscall(x, y): position at +0x90/+0x94 and the UI's hit
 //     testing) get the position divided by the scale. World picking does not go through the UI shell.
 // The 3D view does not depend on the UI shell's size (tested: re-laying the UI out leaves the camera alone). The
-// hardware cursor and the names/health bars above heads stay at their native size.
+// hardware cursor stays at its native size.
 #include "../common/hdfeatures.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
@@ -50,6 +51,15 @@ void EndLoading();
 }
 bool InWorldNow();   // display.cpp
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);   // display.cpp (WideMenus)
+namespace loadfit {   // loadfit.cpp: [Display] LoadingFit / LoadingFilter (the loading screen at the screen's size)
+bool Setup(const ds2::Ini& ini);
+bool Wanted();
+int ApplyLive(const char* key, const char* value);
+void Release();
+bool Draw(IDirect3DDevice9* d, IDirect3DSurface9* bb, const D3DSURFACE_DESC& bd, int panelW, int panelH);
+bool BeforePresent(IDirect3DDevice9* d, bool bw);
+void AfterPresent(IDirect3DDevice9* d);
+}
 namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
 bool Wanted(const ds2::Ini& ini);
 int Mode(int override_);
@@ -141,6 +151,7 @@ void ClearDims();   // (WideMenus, below)
 
 void ReleaseLayer() {
     ClearDims();
+    widescreen::loadfit::Release();
     if (g_loadCopy) g_loadCopy->Release(), g_loadCopy = nullptr;
     g_loadScaled = false;
     if (g_savedTarget) g_savedTarget->Release(), g_savedTarget = nullptr;
@@ -700,6 +711,10 @@ void __fastcall HookDraw(void* shell, void* edx) {
 // (+0x78/+0x7c), which HudScale has made N times smaller. Unscaled projections land outside it: the labels are hidden or
 // pile up at the edge (the game's collision avoidance pushes them into view). The projection call there gets its result
 // divided by N, so the label is placed where the item is on the scaled interface.
+// Five other callers of the projection place shell windows the same way, so they get the same correction (R51: Klim's health and
+// mana bars N times too far from the top left corner): the bars at the party (UIPartyManager::DrawStatusBars), the names of party
+// members and followers, UIMenuManager::SetWindowToSiegePos and the text box over things in the world. The seventh caller, the
+// players' names in multiplayer (UIGame::DrawMultiplayerLabels), draws its text itself before the shell, at full size: left alone.
 using Project_t = float*(__fastcall*)(float* pos, void* edx, float* out);
 Project_t g_project;
 
@@ -1405,6 +1420,8 @@ bool InstallBwPortraitShift();   // portrait.cpp
 // The scale the interface is drawn at now, or is about to be drawn at (the world has been entered, its first frame not yet: the pointer
 // must not flicker small meanwhile) (1 = none: the front end, or HudScale off); the mouse pointer follows it (cursor.cpp).
 float InterfaceScale() { return g_active || g_pending ? g_scale : 1.0f; }
+// The game's world-to-screen call of the item labels, unscaled (null while HookLabelProject is not installed: the call site still has it).
+void* LabelProjection() { return reinterpret_cast<void*>(g_project); }
 
 
 void InstallDrawHooks(IDirect3DDevice9* dev);
@@ -1455,6 +1472,34 @@ bool Wanted(const ds2::Ini& ini) {
     return !(g_setting > 0.0f && g_setting < 1.001f);   // 1 (or less) = off
 }
 
+// Every call of the projection in the game's code except the item labels' own and the players' names (kPlayerNames: the bytes before
+// that call, the same in both exes). Both exes have five and one; with another count nothing is changed.
+int RedirectProjections(DWORD labelSite, DWORD target) {
+    const IMAGE_NT_HEADERS32* nt = ds2::ExeHeaders();
+    const IMAGE_SECTION_HEADER* text = IMAGE_FIRST_SECTION(nt);
+    const DWORD base = nt->OptionalHeader.ImageBase + text->VirtualAddress;
+    const BYTE* code = reinterpret_cast<const BYTE*>(base);
+    static constexpr BYTE kPlayerNames[10] = {0x8D, 0x85, 0x34, 0xFF, 0xFF, 0xFF, 0x50, 0x8D, 0x4D, 0x84};
+    DWORD sites[5];
+    int n = 0, players = 0;
+    for (DWORD i = 0; i + 5 <= text->Misc.VirtualSize; ++i) {
+        if (code[i] != 0xE8 || base + i == labelSite) continue;
+        LONG rel;
+        std::memcpy(&rel, code + i + 1, 4);
+        if (base + i + 5 + static_cast<DWORD>(rel) != target) continue;
+        if (i >= sizeof(kPlayerNames) && !std::memcmp(code + i - sizeof(kPlayerNames), kPlayerNames, sizeof(kPlayerNames))) {
+            ++players;
+            continue;
+        }
+        if (n < 5) sites[n] = base + i;
+        ++n;
+    }
+    if (players != 1) return -1;
+    if (n == 5)
+        for (DWORD site : sites) ds2::RedirectCall(site, target, reinterpret_cast<DWORD>(&HookLabelProject), "hud: position of a bar or name at the party");
+    return n;
+}
+
 // The HUD scale hooks. The world-finished point (ApplyScale, the layer around the radar) and the Present composite are the
 // shared hub's (display.cpp registers WorldFinished / BindInterface / Present); call this only when the hub has installed
 // them. False = not installed (the callbacks do nothing without the shell hooks).
@@ -1490,6 +1535,9 @@ bool Install() {
         DWORD psite = proj + 26, ptarget = psite + 5 + *reinterpret_cast<const LONG*>(psite + 1);
         g_project = reinterpret_cast<Project_t>(ptarget);
         ds2::RedirectCall(psite, ptarget, reinterpret_cast<DWORD>(&HookLabelProject), "hud: item label projection (scaled interface)");
+        const int others = RedirectProjections(psite, ptarget);
+        ds2::log().Write(others == 5 ? "hud: bars and names at the party follow the interface scale (%d calls)"
+                                     : "SKIP hud: %d other projection calls found instead of 5, bars and names at the party keep full-screen positions", others);
     }
     for (int i = 0; i < 3; ++i) {
         const BYTE* code = reinterpret_cast<const BYTE*>(found[i]);
@@ -1663,6 +1711,7 @@ void ScaleLoadingFrame(IDirect3DDevice9* dev) {
 
 void AfterPresent(IDirect3DDevice9* dev) {
     bwbackdrop::Restore(dev);
+    widescreen::loadfit::AfterPresent(dev);
     if (!g_loadScaled || !g_loadCopy || dev != g_device) return;
     g_loadScaled = false;
     IDirect3DSurface9* bb = nullptr;
@@ -1745,8 +1794,10 @@ void BeforePresent(IDirect3DDevice9* dev) {
     if (!loading) bwbackdrop::EndLoading();
     const bool bw = ds2::ExeKind() == ds2::Exe::BrokenWorld;
     if (!loading || dev != g_device || (!g_nativeShell && !g_pending) ||
-        !bwbackdrop::Loading(dev, bw ? 1024 : 800, bw ? 768 : 600, g_nativeShell))
-        ScaleLoadingFrame(dev);
+        !bwbackdrop::Loading(dev, bw ? 1024 : 800, bw ? 768 : 600, g_nativeShell)) {
+        // [Display] LoadingFit: any HudScale (the panel is the game's 800x600 in the middle either way); not for the front-end device's corner panel
+        if (!(dev == g_device && !g_nativeShell && !g_savedTarget && widescreen::loadfit::BeforePresent(dev, bw))) ScaleLoadingFrame(dev);   // (BeforePresent checks the loading state itself)
+    }
     if (g_relayout && g_active && g_shell) {   // the layer failed: full-size interface, unscaled mouse
         ds2::log().Detail("hud: interface back to %dx%d", g_fullW, g_fullH);
         g_active = false;
@@ -1879,6 +1930,7 @@ int ApplyLive(const char* key, const char* value) {
         ds2::log().Write("hud: HudTextLocalized changed live to %s%s", value, ok ? "" : " (the HD text hooks did not install)");
         return ok ? 1 : -1;
     }
+    if (!_stricmp(key, "LoadingFit") || !_stricmp(key, "LoadingFilter")) return widescreen::loadfit::ApplyLive(key, value);
     if (!_stricmp(key, "HudFilter")) {
         if (!g_installed) return -1;
         g_filter = _stricmp(value, "smooth") == 0 ? Filter::Smooth : _stricmp(value, "point") == 0 ? Filter::Point : Filter::Sharp;

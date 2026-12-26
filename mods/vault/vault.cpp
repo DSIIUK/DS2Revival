@@ -85,6 +85,8 @@ DWORD g_streamVersion = 0;        // what the party writer sets (Steam 0x3e, Bro
 ThisPtr_t g_getScreenStash, g_getInventory, g_getGoid;
 ThisInt_t g_mouseX, g_mouseY, g_getWidth, g_getHeight, g_getPosX, g_getPosY;
 ThisBool_t g_lbutton, g_getVisible;
+ThisBool_t g_itemActive;              // UIShell::GetItemActive: an item is attached to the cursor
+ThisInt_t g_activeItemId;             // UIShell::GetActiveItemId: that item's goid
 Find_t g_find;
 Create_t g_create;
 SetRect_t g_setRect;
@@ -331,6 +333,14 @@ int CountChildren(void* inv) {
 // items alive).
 DWORD GoidOf(void* go) { return reinterpret_cast<DWORD>(g_getGoid(go)); }
 
+// The goid of the item attached to the cursor (the player picked it up and has not dropped it yet), 0 when none. Measured: the held item is still
+// a member of its owner's inventory (ListItems lists it, the grid still has its cell), the UI shell only keeps its window on the pointer.
+DWORD HeldGoid() {
+    void* shell = g_shell ? g_shell() : nullptr;
+    if (!shell || !g_itemActive || !g_activeItemId || !g_itemActive(shell)) return 0;
+    return static_cast<DWORD>(g_activeItemId(shell));
+}
+
 // SMarkForDeletion only marks; the game removes the Go (and takes it out of its owner's inventory) in a later commit. Run that commit now, so
 // that the inventory, a read of the next page and a save made right afterwards see the deletions done (stage 3a measured 6 stale items otherwise).
 void CommitDeletions() {
@@ -407,9 +417,29 @@ bool Deserialize(void* stash, const std::vector<unsigned char>& blob, void* inv 
     return ok && !g_readFaulted;
 }
 
+// The gridbox keeps its entries (one per item on the grid: cell rectangle ... goid at +0x18) in a vector at +0x3abe4 .. +0x3abe8, 0x2c bytes each
+// (read from the clear function, Steam 0x77b690, which hands every entry's item window to the UI and frees the vector).
+constexpr int kGridEntriesBegin = 0x3abe4, kGridEntriesEnd = 0x3abe8, kGridEntrySize = 0x2c, kGridEntryGoid = 0x18;
+
+// Empty the grid of a page that is being switched away. The item the player holds on the cursor is not part of the page: the clear would hand its
+// window back to the UI and the cursor would lose it, so its entry is taken out of the vector first (the item stays in its owner's inventory and on the
+// cursor; the page switch leaves it alone and the player drops it on the page that is shown next).
 void ResetGrid(char* inv) {
     void* grid = *reinterpret_cast<void**>(inv + kInvGrid);
-    if (grid) g_gridClear(grid);
+    if (!grid) return;
+    const DWORD held = HeldGoid();
+    if (held) {
+        BYTE*& b = *reinterpret_cast<BYTE**>(static_cast<char*>(grid) + kGridEntriesBegin);
+        BYTE*& e = *reinterpret_cast<BYTE**>(static_cast<char*>(grid) + kGridEntriesEnd);
+        for (BYTE* p = b; b && p + kGridEntrySize <= e; p += kGridEntrySize)
+            if (*reinterpret_cast<DWORD*>(p + kGridEntryGoid) == held) {
+                std::memmove(p, p + kGridEntrySize, static_cast<size_t>(e - p - kGridEntrySize));
+                e -= kGridEntrySize;
+                ds2::log().Detail("InventoryPages: the item on the cursor (goid %08lX) stays on the cursor through the page change", static_cast<unsigned long>(held));
+                break;
+            }
+    }
+    g_gridClear(grid);
 }
 
 void ClearRecords(char* inv) {
@@ -731,10 +761,29 @@ std::string PTok(DWORD key) {
 
 GoXfer_t CompXfer(void* inv) { return reinterpret_cast<GoXfer_t>((*reinterpret_cast<void***>(inv))[5]); }
 
-std::vector<void*> PackItems(void* inv) {               // carried and not worn
+std::vector<void*> AllPackItems(void* inv) {            // carried and not worn
     std::vector<void*> out;
     for (void* it : Items(inv))
         if (static_cast<DWORD>(g_getEquipped(inv, it)) == kEquipNone) out.push_back(it);
+    return out;
+}
+
+// The carried item the player holds on the cursor, if it is one of this inventory's: a page switch leaves it alone (it is not written into the
+// stored page, not deleted, and stays in the hero's inventory and on the cursor), so the player can drop it on the page that is shown next.
+DWORD HeldCarried(void* inv) {
+    const DWORD h = HeldGoid();
+    if (!h) return 0;
+    for (void* it : AllPackItems(inv))
+        if (GoidOf(it) == h) return h;
+    return 0;
+}
+
+std::vector<void*> PackItems(void* inv) {               // carried and not worn, without the item on the cursor
+    std::vector<void*> out = AllPackItems(inv);
+    const DWORD held = out.empty() ? 0 : HeldCarried(inv);
+    if (held)
+        for (size_t i = 0; i < out.size(); ++i)
+            if (GoidOf(out[i]) == held) { out.erase(out.begin() + i); break; }
     return out;
 }
 
@@ -759,7 +808,7 @@ struct Rd {
     void str() { const DWORD l = u32(); if (!ok || l > n - i) { ok = false; return; } i += l; }
 };
 struct InvHdr { bool grid = false; size_t sizeOff = 0; DWORD count = 0; };
-struct PkItem { size_t b = 0, e = 0; DWORD loc = 0, slot = 0, kids = 0; bool zero = false; size_t cellOff = 0; int cellKind = 0; DWORD cl = 0, ct = 0; size_t tplB = 0, tplLen = 0; };   // cellKind 1 = has_item (left, top), 2 = page entry; cellOff = the has_item byte   // kids: this record + the records nested in it (what a load creates)
+struct PkItem { size_t b = 0, e = 0; DWORD loc = 0, slot = 0, kids = 0, goid = 0; bool zero = false; size_t cellOff = 0; int cellKind = 0; DWORD cl = 0, ct = 0; size_t tplB = 0, tplLen = 0; };   // cellKind 1 = has_item (left, top), 2 = page entry; cellOff = the has_item byte   // kids: this record + the records nested in it (what a load creates)
 
 bool ParseHeader(Rd& r, bool skin, InvHdr& h, bool stash = false) {
     h.grid = r.u8() != 0;
@@ -783,7 +832,7 @@ bool ParseItems(Rd& r, bool grid, DWORD count, int depth, std::vector<PkItem>* t
         if (!r.u8()) { it.zero = true; it.e = r.i; if (top) top->push_back(it); continue; }   // can_save_in_inventory = 0: nothing follows
         it.kids = 1;
         { const size_t t0 = r.i; r.str(); it.tplB = t0 + 4; it.tplLen = r.i - t0 - 4; }
-        r.str(); r.u32();                                // variation, goid
+        r.str(); it.goid = r.u32();                      // variation, goid
         it.loc = r.u32(); it.slot = r.u32();
         r.u32(); r.u32(); r.u32();                       // gold value, item level, potion amount
         if (r.u8()) {                                    // has_magic
@@ -846,13 +895,14 @@ bool PackCapture(void* inv, std::vector<unsigned char>& hdr, std::vector<unsigne
     page.push_back(h.grid ? 1 : 0);
     kept = 0;
     DWORD total = 0, packKids = 0;
+    const DWORD held = HeldCarried(inv);                 // the item on the cursor is not part of the page (it counts as one of the hero's children)
     for (const PkItem& it : items) {
         total += it.kids;
-        if (!it.zero && it.loc == 16 && it.slot == kEquipNone) { ++kept; packKids += it.kids; }
+        if (!it.zero && it.loc == 16 && it.slot == kEquipNone && !(held && it.goid == held)) { ++kept; packKids += it.kids; }
     }
     for (int b = 0; b < 4; ++b) page.push_back(static_cast<unsigned char>(kept >> (8 * b)));
     for (const PkItem& it : items)
-        if (!it.zero && it.loc == 16 && it.slot == kEquipNone) page.insert(page.end(), s.begin() + it.b, s.begin() + it.e);
+        if (!it.zero && it.loc == 16 && it.slot == kEquipNone && !(held && it.goid == held)) page.insert(page.end(), s.begin() + it.b, s.begin() + it.e);
     if (info) { info->total = total; info->packKids = packKids; }
     return true;
 }
@@ -2865,6 +2915,8 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     g_getInvH = Export<ThisInt_t>("?GetInventoryHeight@GoGui@@QBEHXZ");
     g_getGui = Export<ThisPtr_t>("?GetGui@Go@@QAEPAVGoGui@@XZ");
     g_getSelChar = Export<ThisPtr_t>("?GetSelectedCharacter@UIPartyManager@@QAEPBUGoid_@@XZ");
+    g_itemActive = Export<ThisBool_t>("?GetItemActive@UIShell@@QAE_NXZ");
+    g_activeItemId = Export<ThisInt_t>("?GetActiveItemId@UIShell@@QAEHXZ");
     const DWORD getString = reinterpret_cast<DWORD>(Export<void*>("?FUBI_RENAME_GetString@Config@@QBE?AV?$gpbstring@D@@PBD0@Z"));
     const DWORD saveAll = reinterpret_cast<DWORD>(Export<void*>("?SaveAll@GameSave@@QAE_NXZ"));
     if (!g_shell || !g_uim || !g_server || !g_getInventory || !g_mouseX || !g_mouseY || !g_lbutton || !g_find || !g_create ||

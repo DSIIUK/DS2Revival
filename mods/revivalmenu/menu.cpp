@@ -623,10 +623,14 @@ void OnFrame() {
 
 }  // namespace revmenu
 
-// DS2RevivalUI's answer to the settings page (mods/options asks every plugin): the one row of it that another part applies.
+namespace options { int ApplyOwn(const char* section, const char* key, const char* value); }   // mods/options/page.cpp
+
+// DS2RevivalUI's answer to the settings page (mods/options asks every plugin): the rows this plugin carries out itself.
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
-    if (!section || !key || !value || _stricmp(section, "RevivalUI") != 0 || _stricmp(key, "MainMenu") != 0) return 0;
+    if (!section || !key || !value) return 0;
+    if (const int own = options::ApplyOwn(section, key, value)) return own;   // page.cpp
+    if (_stricmp(section, "RevivalUI") != 0 || _stricmp(key, "MainMenu") != 0) return 0;
     const int r = revmenu::Apply(std::atoi(value) != 0);
     ds2::log().Write("revmenu: MainMenu=%s -> %s", value, r == 1 ? "applied" : "at the next start");
     return r;

@@ -52,7 +52,8 @@ namespace widescreen {
 bool WideMenusOn();   // display.cpp: [Display] WideMenus (spike)
 }
 
-namespace widescreen::cursor { int ApplyLive(const char* value); }   // cursor.cpp: [Display] CursorScale
+namespace widescreen::cursor { int ApplyLive(const char* value); int ApplyLiveDs1(bool on); }   // cursor.cpp: [Display] CursorScale, DS1Cursor
+namespace widescreen::lootbeams { int ApplyLive(const char* value); }   // lootbeams.cpp: [Display] LootBeams
 
 namespace widescreen::viewdist {   // viewdist.cpp: [Camera] ViewDistance, a passive frustum around the party
 void Configure(const ds2::Ini& ini);
@@ -670,6 +671,8 @@ extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* ke
         }
         if (_stricmp(key, "MaxFps") == 0) return widescreen::ApplyLiveMaxFps(value);
         if (_stricmp(key, "CursorScale") == 0) return widescreen::cursor::ApplyLive(value);
+        if (_stricmp(key, "DS1Cursor") == 0) return widescreen::cursor::ApplyLiveDs1(std::atoi(value) != 0);
+        if (_stricmp(key, "LootBeams") == 0) return widescreen::lootbeams::ApplyLive(value);
         if (_stricmp(key, "HdFeatures") == 0) widescreen::hud::ApplyLive(key, value);   // the portraits here, the menus below
         if (int r = widescreen::ApplyLiveDisplay(key, value)) return r;
         return widescreen::hud::ApplyLive(key, value);

@@ -37,6 +37,9 @@ std::string EffectiveValue(const Row& r);
 std::string CustomBoxFor(const std::string& value);
 std::string ShownNow(const Row& r);
 void LoadRowValue(Row& r);
+void NearestPosition(Row& r, const std::string& text);   // a number row: put the slider on the position nearest to text; offGrid when text is between two
+std::string NumberBoxText(const Row& r);                  // what the number box beside the slider holds for the row now ("Default" for an optional row left at its default)
+const char* UnitWord(const char* unit);                   // the short unit shown after the box ("s", "m", "deg"; empty for a plain number)
 std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool narrowThird = false, size_t limit = kHelpChars);
 // As if the player had picked this value on the page (unsaved until OK). False = the row has no such value; nothing changes then.
 bool StageValue(Row& r, const std::string& value);
