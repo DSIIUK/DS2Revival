@@ -18,6 +18,7 @@
 #include "hdpack.h"
 #include "language.h"
 #include "numpos.h"
+#include "editbox.h"
 #include "../common/vtable_hook.h"
 #include <algorithm>
 #include <cmath>
@@ -322,6 +323,7 @@ using EditGet_t = void(__thiscall*)(const void* edit, void* gpbstring);
 using EditSet_t = void(__thiscall*)(void* edit, const void* gpbstring);
 EditGet_t g_editGet;
 EditSet_t g_editSet;
+bool g_editGuard;   // without the guard a text wider than its box crashes the game (editbox.h): no number boxes then
 int FpsRowIndex() {
     static int idx = -2;
     if (idx == -2) { idx = -1; for (size_t i = 0; i < g_rows.size(); ++i) if (g_rows[i].ref == "Display.MaxFps") idx = static_cast<int>(i); }
@@ -471,6 +473,32 @@ void NbApplyAllow() {
         if (!s.nbEdit) continue;
         const bool want = s.nbOn && !s.nbGrey && (g_nbFocus == SlotIndex(s) || (g_nbFocus < 0 && g_padFocusedWin == s.nbEdit));   // allowed only while typed in (or pad-focused): the caret shows on that box alone
         if (getAllow(s.nbEdit) != want) NbAllow(s, want);
+    }
+}
+
+// The boxes are laid out 48 units wide; the text they hold can be wider in this game's font ("Default" is, in Broken World, and a translation of it
+// may be). They grow to the left, over the slider's track, by at most `most` units: the track stays long enough to drag.
+void FitNumberBoxes(int most) {
+    Slot& a = g_slots[0];
+    if (!a.nbEdit) return;
+    std::string widest;
+    int need = 0;
+    auto take = [&](const std::string& t) { const int w = EditTextWidth(a.nbEdit, t.c_str()); if (w > need) { need = w; widest = t; } };
+    for (const Row& r : g_rows) {
+        if (r.g->kind != gen::kNumber) continue;
+        if (r.g->optional) take(T("Default"));
+        for (const Choice& c : r.choices) take(c.value);
+    }
+    const int have = a.nbR - 3 - (a.nbL + 6), extra = std::clamp(need + 3 - have, 0, most);
+    ds2::log().Write("revivalui: number boxes: the widest text '%s' needs %d units, the box has %d: %d wider", widest.c_str(), need, have, extra);
+    if (extra <= 0) return;
+    for (Slot& s : g_slots) {
+        if (!s.nbEdit) continue;
+        s.nbL -= extra;
+        // All positions are read first: a slider takes its arrows along when its own rectangle changes.
+        struct Move { void* w; int dl, dr, x, y, cx, cy; } moves[] = {{s.slider, 0, -extra, 0, 0, 0, 0}, {s.sl, 0, 0, 0, 0, 0, 0}, {s.sr, -extra, -extra, 0, 0, 0, 0}, {s.nbFrame, -extra, 0, 0, 0, 0, 0}, {s.nbEdit, -extra, 0, 0, 0, 0, 0}};
+        for (Move& m : moves) { m.x = g_getPosX(m.w); m.y = g_getPosY(m.w); m.cx = g_getW(m.w); m.cy = g_getH(m.w); }
+        for (const Move& m : moves) g_setRect(m.w, m.x + m.dl, m.x + m.cx + m.dr, m.y, m.y + m.cy, false);
     }
 }
 
@@ -749,7 +777,7 @@ void BuildPage(void* shell) {
         }
         y += pitch;
     }
-    if (g_editGet && g_editSet) {   // the number boxes: an unrestricted edit box of the stock multiplayer forms in a stock inner frame, one per slot
+    if (g_editGet && g_editSet && g_editGuard) {   // the number boxes: an unrestricted edit box of the stock multiplayer forms in a stock inner frame, one per slot
         static auto setMax = Export<void(__thiscall*)(void*, int)>("?SetMaxStringSize@UIEditBox@@QAEXH@Z");
         static auto setPerm = Export<void(__thiscall*)(void*, bool)>("?SetPermanentFocus@UIEditBox@@QAEX_N@Z");
         int made = 0, widened = 0;
@@ -771,13 +799,15 @@ void BuildPage(void* shell) {
                 unsigned* lo = reinterpret_cast<unsigned*>(b + 0x1A4);
                 unsigned* hi = reinterpret_cast<unsigned*>(b + 0x1A8);
                 if (!IsBadWritePtr(b + 0x1A4, 8) && *lo == 48 && *hi == 57) { *lo = 0x20; *hi = 0x7E; ++widened; }
-            }            NbShow(s, false);
+            }
+            NbShow(s, false);
             ++made;
         }
+        FitNumberBoxes(P(22));   // the track is 70 units long; the stock one has 52
         g_nbFull = made > 0 && widened == made;
         ds2::log().Write("revivalui: number boxes made for %d of %d slots; %s", made, kSlots, g_nbFull ? "every printable character can be typed (point, minus)" : "the box limits were not as expected: digits only");
     } else {
-        ds2::log().Write("revivalui: number boxes not made (edit box accessors missing): the sliders stay alone");
+        ds2::log().Write("revivalui: number boxes not made (edit box accessors or the scroll guard missing): the sliders stay alone");
     }
     {   // the Frame rate limit text box: the stock gold-amount edit box (digits only) in a stock inner frame; both optional (no box = the list alone, its Custom button is skipped)
         constexpr const char* kGold = "ui:interfaces:backend:gold_transfer:gold_transfer:";
@@ -1385,7 +1415,7 @@ void TestCommands(void* shell) {
         OnNotify("", s.slider && s.row >= 0 && gen::kRows[s.row].kind == gen::kNumber ? s.slider : s.btn, shell);
     } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category; "cat N" = category N (0-based)
         int n = -1;
-        if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { g_cat = n; g_page = 0; RefreshPage(); }
+        if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
         else OnNotify("", g_catNext, shell);
     } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
         OnNotify("", g_act[cmd[3] - '0'], shell);
@@ -1874,6 +1904,7 @@ bool Init(const char* iniPath) {
     }
     g_strCtor = reinterpret_cast<StrCtor_t>(ctor);
     g_strDtor = reinterpret_cast<StrDtor_t>(dtor);
+    g_editGuard = GuardEditBoxScroll();
     return true;
 }
 

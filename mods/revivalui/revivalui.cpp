@@ -31,7 +31,15 @@ void OnFrame(IDirect3DDevice9* dev) {
             if (g_prevProc) g_wnd = cp.hFocusWindow;
         }
     }
-    if (g_wnd && !g_posted) { g_posted = true; PostMessageA(g_wnd, kWm, 0, 0); }
+    // Not for every frame: at 200 fps and more, posting and reading the message was 1 to 2% of the game's thread. 140 times a second is plenty for a menu.
+    static LARGE_INTEGER freq, last;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!g_wnd || g_posted || now.QuadPart - last.QuadPart < freq.QuadPart / 140) return;
+    last = now;
+    g_posted = true;
+    PostMessageA(g_wnd, kWm, 0, 0);
 }
 
 }  // namespace

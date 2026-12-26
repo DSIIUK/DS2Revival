@@ -68,6 +68,10 @@ public:
     // - the game is much faster than the screen (a frame took under 70% of a refresh): the frame is not shown and the game goes straight on, as in exclusive
     //   fullscreen when the screen cannot show every frame. Waiting here instead ties the game to the queue (60 Hz: 91-107 frames per second, 1% low 31,
     //   against 416 and 271 with the skip; exclusive 412). The back buffer of a skipped frame is simply drawn over.
+    // - much faster than the screen, too: one frame per refresh is sent, the last one that is still in time by a schedule at the screen's rate (DS2_FLIP_PACE: the
+    //   schedule's step in percent of a refresh, 0 = every frame is sent). A frame sent takes a back buffer until the screen has moved on, and when the
+    //   graphics card is the limit nothing says "queue full": the driver waits for a free buffer and the game with it, seven frames of 5 ms and one of 16,
+    //   20 times a second (RTX 4070, 4K, 60 Hz: 160 frames per second, 1% low 60; with the schedule 198 and 125-160; docs/analysis/fps-profiling.md).
     // - otherwise (MaxFps=refresh, a slow scene) a skip would cost a whole refresh: a wait for the vertical blank up to kWaitMs, then one blocking Present
     //   (60 Hz, MaxFps=refresh: 7.8 ms to the screen with the wait, 14 ms with skips; Broken World's displayed 1% low 44 with skips).
     // DS2_FLIP_PRESENT (tests): 0 = the device's blocking Present, 1 = always wait, 2 = FORCEIMMEDIATE blocking, 3 = FORCEIMMEDIATE + DONOTWAIT, 4 = always skip, 5 = the above.
@@ -85,7 +89,7 @@ public:
             char v[8];
             return !(GetEnvironmentVariableA("DS2_FLIP_IDLE", v, sizeof(v)) > 0 && atoi(v) == 0);
         }();
-        const bool idle = m_rendered == 0;
+        const bool idle = m_rendered == 0 && !m_held;   // (a frame held back below is still in the back buffer: the next Present may send it)
         m_rendered = 0;
         if (idle && skipIdle) {
             ++g_presentIdle;
@@ -104,12 +108,27 @@ public:
         if (mode == 0) return m_dev->Present(a, b, c, d);
         const DWORD t0 = GetTickCount();
         const bool fast = FasterThanScreen();
+        static const int pace = [] {
+            char v[8];
+            return GetEnvironmentVariableA("DS2_FLIP_PACE", v, sizeof(v)) > 0 ? atoi(v) : 100;
+        }();
+        const double step = pace / 100.0 / m_refresh;   // seconds
+        const bool paced = pace > 0 && m_frameTime * m_refresh < 0.6;   // (just above the refresh rate every frame counts: held-back ones cost 4% of the refreshes)
+        if (mode == 5 && fast && paced && m_now + m_frameTime < m_due) {   // the next frame will still be in time
+            ++g_presentSkips;
+            NotShown();
+            m_held = true;
+            return D3D_OK;
+        }
         HRESULT hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
         if (mode == 5 && hr == D3DERR_WASSTILLDRAWING && fast) {
             ++g_presentSkips;
             NotShown();
+            m_held = true;
             return D3D_OK;
         }
+        m_held = false;
+        m_due = (m_due + step > m_now ? m_due : m_now) + step;
         int waits = 0;
         while (hr == D3DERR_WASSTILLDRAWING && GetTickCount() - t0 < kWaitMs) {
             m_dev->WaitForVBlank(0);
@@ -139,8 +158,12 @@ public:
         }
         const double seconds = static_cast<double>(now.QuadPart - m_lastPresent) / freq.QuadPart;
         m_lastPresent = now.QuadPart;
+        m_now = static_cast<double>(now.QuadPart) / freq.QuadPart;
+        m_frameTime += ((seconds < 0.1 ? seconds : 0.1) - m_frameTime) / 8;
         return seconds < 0.7 / m_refresh;
     }
+    bool m_held = false;   // the last frame drawn was not sent
+    double m_now = 0, m_due = 0, m_frameTime = 0;   // seconds: this call of Present, when the next frame is due on the screen, smoothed time between two calls
     unsigned m_frames = 0, m_refresh = 60;
     LONGLONG m_lastPresent = 0;
     static inline long g_presentWaits = 0, g_presentFallbacks = 0, g_presentSkips = 0, g_presentIdle = 0;

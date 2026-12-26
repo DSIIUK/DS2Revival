@@ -2761,3 +2761,16 @@
 ; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
 ; 0 = no tab (the Options menu stays the game's own).
 ; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; Character animation: the game blends the bones of every visible character into its mesh on the CPU every frame (about 10% of the main thread).
+; 1 = the loop that adds up the bone weights runs with SSE (same results, bit for bit).
+; 0 = the game's own code.
+
+; Character lighting: the game lights the vertices of every visible character on the CPU every frame, four at a time (about 4-7% of the main thread).
+; 1 = eight at a time with AVX2, the same operations in the same order (same results, bit for bit).
+; 0 = the game's own code.
+; Needs a CPU and Windows with AVX2, otherwise the game's own code runs.
+
+; The game draws every letter of its text by itself: item names on the ground, tooltips, chat, dialogs.
+; 1 = a whole line at once: the same picture, less CPU per frame when there is a lot of text.
+; 0 = the game's own way.

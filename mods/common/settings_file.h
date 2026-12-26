@@ -176,7 +176,7 @@ inline bool IsGpuKey(const std::string& lowerKey) {
 // [Settings] Version (absent = 1, a file from 1.2.x). On the first start with a newer plugin a value equal to an old default
 // becomes the new default (once; the version line is then raised), any other value is the player's and stays.
 // kSettingsVersion must equal Version= in mods/common/DS2Revival.ini (tools/test_settings_ini.py checks it).
-constexpr int kSettingsVersion = 12;   // 12: SkipDeviceLock on; 11: the RTX Remix profile is taken out; its [Graphics] keys are removed once (RemoveRemixProfile); 10: hero inventory pages off by default (InventoryPages 9 -> 1; items on extra pages move to the Storage Vault); 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
+constexpr int kSettingsVersion = 13;   // 13: FastSkinning and FastLighting on; 12: SkipDeviceLock on; 11: the RTX Remix profile is taken out; its [Graphics] keys are removed once (RemoveRemixProfile); 10: hero inventory pages off by default (InventoryPages 9 -> 1; items on extra pages move to the Storage Vault); 9: SSAO radius / strength 2.5 / 4.5 -> 1.0 / 6.0 (the smudge around characters); 8: the keys 1.5.3 wrote by mistake are removed once (RemoveStock153); 7: SSAO on (2.5 / 4.5); 6: comments refreshed (credits, 1.5.0 wording); 5: FlipModel on; 4: HudRender native; 3: the comments of an older file are refreshed once (RefreshComments); 2: changed defaults
 struct ChangedDefault {
     const char *section, *key, *oldValues, *newValue;
     int version;           // the settings version that introduced this default
@@ -193,6 +193,8 @@ constexpr ChangedDefault kChangedDefaults[] = {
     {"Graphics", "SSAORadius", "2.5", "1.0", 9, "v1.5.7"},                               // 2.5 darkened walls and floor around characters (a dark smudge)
     {"Graphics", "SSAOIntensity", "4.5", "6.0", 9, "v1.5.7"},                            // stronger in the smaller radius: corners stay as visible
     {"Fixes", "SkipDeviceLock", "0", "1", 12, "v1.6.3"},                                 // no global Direct3D lock: more frames per second where the processor is the limit
+    {"Fixes", "FastSkinning", "0", "1", 13, "v1.6.3"},                                   // the same vertices bit for bit, 4-8% more frames per second with FastLighting (fps-profiling.md)
+    {"Fixes", "FastLighting", "0", "1", 13, "v1.6.3"},
     {"Fixes", "InventoryPages", "9", "1", 10, "v1.6.0"},                                 // hero inventory pages are off by default again (items on pages 2+ move to the Storage Vault)
 };
 

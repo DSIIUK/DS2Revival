@@ -6,6 +6,7 @@
 void InstallInputFixes(const ds2::Ini& ini);
 void InstallSafeVertexUpload();
 void InstallConfigCache();
+void InstallTextBatch();                         // textbatch.cpp
 void InstallMinSpecFix();
 void InstallDormantAnimations(const ds2::Ini& ini);
 int ApplyDormantDelay(const char* value);
@@ -62,6 +63,7 @@ void SwitchedMorden(bool on) { if (on) ResetRebellionMorden(); }
 // Switched at once while the game runs (common/livefeature.h); the rest of the settings have their own function (below).
 ds2::LiveFeature g_safeUpload("Fixes", "SafeVertexUpload", InstallSafeVertexUpload);
 ds2::LiveFeature g_configCache("Fixes", "ConfigReadCache", InstallConfigCache);
+ds2::LiveFeature g_textBatch("Fixes", "BatchText", InstallTextBatch);
 ds2::LiveFeature g_levelUpRevive("Fixes", "LevelUpRevive", InstallLevelUpRevive);
 ds2::LiveFeature g_radarSave("Fixes", "SafeRadarSave", InstallRadarSave);
 ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
@@ -85,6 +87,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallLargeMesh(plugin.exe);
     g_safeUpload.Start(ini.Bool("Fixes", "SafeVertexUpload", true));
     g_configCache.Start(ini.Bool("Fixes", "ConfigReadCache", true));
+    g_textBatch.Start(ini.Bool("Fixes", "BatchText", true));
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true)) InstallMinSpecFix();
     // Steam v2.3: on by default (proven in single player and multiplayer). Broken World has the same code (found by the same
     // signatures) but its wake/rebuild was not demonstrated yet: off by default there, [Fixes] DormantAnimations=1 turns it on.
@@ -99,8 +102,8 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
     g_radarSave.Start(ini.Bool("Fixes", "SafeRadarSave", true));
-    g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", false));
-    g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", false));
+    g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", true));
+    g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", true));
     InstallKeepRunningInBackground(ini);   // opt-in (default off)
     InstallSessionLog(ini, plugin.exe);
     InstallCrashNote();

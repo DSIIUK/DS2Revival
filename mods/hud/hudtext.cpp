@@ -33,7 +33,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -130,10 +132,12 @@ Face FaceOf(void* font) {
 // [0x203 + c] (atlas pixels, c = the character's byte), atlas size at [0x303], [0x304].
 const int* F(void* font) { return static_cast<const int*>(font); }
 
+struct Job;
 struct Atlas {
     IDirect3DTexture9* tex = nullptr;
     UINT w = 0, h = 0;
     bool failed = false;
+    std::shared_ptr<Job> job;   // set while a worker thread makes the pixels; the game's own text is drawn until they are there
 };
 std::map<std::pair<void*, int>, Atlas> g_atlases;   // (the game's atlas texture, mode)
 
@@ -443,16 +447,33 @@ hudatlas::TtfFace* TtfFor(int which) {
     return g_ttf[which];
 }
 
-bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, int mode, Atlas& out) {
-    const double t0 = Ms();
+// The making of an atlas takes 50 to 700 ms (every glyph of the TrueType is drawn large and fitted), far too long for a frame: the game's thread only copies
+// the game's atlas (Start) and makes the texture (Finish); the pixels are made by a worker thread, one atlas after another. Only that thread touches
+// g_ttf, and the settings it reads are set once, before the first draw.
+struct Job {
     SourceBuf sb;
-    if (!MakeSource(font, orig, sb)) return false;
-    const UINT W = static_cast<UINT>(sb.s.w * K), H = static_cast<UINT>(sb.s.h * K);
-    if (W > 4096 || H > 4096) return false;
+    int K = 0, mode = 0;
+    Face face = Face::Other;
+    std::string name;
     std::vector<uint32_t> dst;
-    const Face face = FaceOf(font);
-    const char* how = kModeName[mode];
+    const char* how = "";
     std::string fbInfo;   // Village: the cells that stayed b1 because the file has no glyph for them
+    double ms = 0;
+    bool ok = false;
+    volatile LONG done = 0;
+};
+SRWLOCK g_jobLock = SRWLOCK_INIT;
+std::deque<std::shared_ptr<Job>> g_jobs;
+HANDLE g_jobEvent = nullptr;
+
+bool Make(Job& j) {
+    SourceBuf& sb = j.sb;
+    const int K = j.K, mode = j.mode;
+    const Face face = j.face;
+    std::vector<uint32_t>& dst = j.dst;
+    const char*& how = j.how;
+    std::string& fbInfo = j.fbInfo;
+    how = kModeName[mode];
     bool ok = false;
     switch (mode) {
     case kWin:
@@ -519,8 +540,62 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
         ok = hudatlas::BuildB1(sb.s, K, hudatlas::Upscale::Xbrz, dst);
         break;
     }
-    if (!ok) return false;
+    return ok;
+}
 
+DWORD WINAPI Worker(LPVOID) {
+    for (;;) {
+        std::shared_ptr<Job> j;
+        AcquireSRWLockExclusive(&g_jobLock);
+        if (!g_jobs.empty()) {
+            j = g_jobs.front();
+            g_jobs.pop_front();
+        }
+        ReleaseSRWLockExclusive(&g_jobLock);
+        if (!j) {
+            WaitForSingleObject(g_jobEvent, INFINITE);
+            continue;
+        }
+        if (j.use_count() > 1) {   // (1: the device went away meanwhile, nobody waits for this one)
+            const double t0 = Ms();
+            try {
+                j->ok = Make(*j);
+            } catch (const std::exception&) {   // out of memory: that font's text stays the game's
+                j->ok = false;
+            }
+            j->ms = Ms() - t0;
+        }
+        InterlockedExchange(&j->done, 1);
+    }
+}
+
+std::shared_ptr<Job> Start(void* font, IDirect3DTexture9* orig, int K, int mode) {
+    auto j = std::make_shared<Job>();
+    if (!MakeSource(font, orig, j->sb) || j->sb.s.w * K > 4096 || j->sb.s.h * K > 4096) return nullptr;
+    j->K = K, j->mode = mode, j->face = FaceOf(font);
+    auto nm = g_fontNames.find(font);
+    j->name = nm != g_fontNames.end() ? nm->second : "?";
+    if (!g_jobEvent) {
+        g_jobEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        HANDLE t = g_jobEvent ? CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr) : nullptr;
+        if (!t) {
+            ds2::log().Write("hudtext: no worker thread (error %lu)", GetLastError());
+            return nullptr;
+        }
+        CloseHandle(t);
+    }
+    AcquireSRWLockExclusive(&g_jobLock);
+    g_jobs.push_back(j);
+    ReleaseSRWLockExclusive(&g_jobLock);
+    SetEvent(g_jobEvent);
+    return j;
+}
+
+bool Finish(IDirect3DDevice9* dev, const Job& j, Atlas& out) {
+    if (!j.ok) return false;
+    const double t0 = Ms();
+    const hudatlas::Source& src = j.sb.s;
+    const UINT W = static_cast<UINT>(src.w * j.K), H = static_cast<UINT>(src.h * j.K);
     IDirect3DTexture9* tex = nullptr;
     const HRESULT hrNew = dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr);
     if (FAILED(hrNew) || !tex) {
@@ -534,16 +609,15 @@ bool Build(void* font, IDirect3DDevice9* dev, IDirect3DTexture9* orig, int K, in
         tex->Release();
         return false;
     }
-    for (UINT y = 0; y < H; ++y) std::memcpy(static_cast<BYTE*>(lr2.pBits) + y * lr2.Pitch, &dst[static_cast<size_t>(y) * W], W * 4);
+    for (UINT y = 0; y < H; ++y) std::memcpy(static_cast<BYTE*>(lr2.pBits) + y * lr2.Pitch, &j.dst[static_cast<size_t>(y) * W], W * 4);
     tex->UnlockRect(0);
     out.tex = tex;
     out.w = W;
     out.h = H;
     g_buildMs += Ms() - t0;
     g_atlasMB += W * H * 4 / 1048576.0;
-    auto nm = g_fontNames.find(font);
-    ds2::log().Write("hudtext: atlas %s %dx%d -> %ux%u (K=%d, mode %s via %s, cell %d) in %.1f ms, %.1f MB%s", nm != g_fontNames.end() ? nm->second.c_str() : "?",
-                     sb.s.w, sb.s.h, W, H, K, kModeName[mode], how, sb.s.cellH, Ms() - t0, W * H * 4 / 1048576.0, fbInfo.c_str());
+    ds2::log().Write("hudtext: atlas %s %dx%d -> %ux%u (K=%d, mode %s via %s, cell %d) in %.1f ms on the worker thread + %.1f ms, %.1f MB%s", j.name.c_str(),
+                     src.w, src.h, W, H, j.K, kModeName[j.mode], j.how, src.cellH, j.ms, Ms() - t0, W * H * 4 / 1048576.0, j.fbInfo.c_str());
     return true;
 }
 
@@ -672,7 +746,8 @@ IDirect3DBaseTexture9* SwapImpl(IDirect3DDevice9* dev, float scale, int mode) {
                 ds2::log().Write("hudtext: FlipModel: texture %p is a default-pool twin; reading the atlas from the game's own texture %p", static_cast<void*>(cur), static_cast<void*>(sh));
                 src = sh;
             }
-            if (!Build(g_font, dev, src, K, mode, a)) {
+            a.job = Start(g_font, src, K, mode);
+            if (!a.job) {
                 a.failed = true;
                 ds2::log().Write("hudtext: no atlas for texture %p (mode %s, K=%d): that font's text is drawn by the game", static_cast<void*>(cur), kModeName[mode], K);
             }
@@ -680,6 +755,14 @@ IDirect3DBaseTexture9* SwapImpl(IDirect3DDevice9* dev, float scale, int mode) {
             a.failed = true;
         }
         it = g_atlases.emplace(key, a).first;
+    }
+    if (it->second.job && it->second.job->done) {
+        const std::shared_ptr<Job> job = std::move(it->second.job);
+        it->second.job.reset();
+        if (!Finish(dev, *job, it->second)) {
+            it->second.failed = true;
+            ds2::log().Write("hudtext: no atlas for %s (mode %s, K=%d): that font's text is drawn by the game", job->name.c_str(), kModeName[job->mode], job->K);
+        }
     }
     if (it->second.failed || !it->second.tex) {
         cur->Release();

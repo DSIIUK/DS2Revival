@@ -1,4 +1,4 @@
-// DS2Fixes: AVX2 directional vertex lighting ([Fixes] FastLighting = 1, default off).
+// DS2Fixes: AVX2 directional vertex lighting ([Fixes] FastLighting = 1, default on since 1.6.3).
 //
 // The game's lighting routine for character meshes (docs/analysis/main-thread-profile.md: 3.7-7.4% of the main thread) is an SSE2 loop that
 // lights four vertices per step (a dot product of the light direction with each vertex normal, a scale, a clamp, and an integer colour

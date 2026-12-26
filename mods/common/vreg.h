@@ -58,12 +58,24 @@ using RegSetValueExA_t = LSTATUS(WINAPI*)(HKEY, LPCSTR, DWORD, DWORD, const BYTE
 
 constexpr int kRealSlots = 16;
 
+// The keys the exe asked for and that do not exist, remembered for a second: the game looks for its settings in the registry again and again (a party member's
+// "recon_controls" in every frame, through several paths; Steam and Broken World), and opening a missing key costs 1 to 2% of a frame.
+struct Missing {
+    HKEY root;
+    REGSAM sam;
+    LSTATUS status;
+    DWORD tick;
+    char sub[160];
+};
+
 struct State {
     Server serve = nullptr;
     Backfill backfill = nullptr;
     CRITICAL_SECTION lock = {};                  // guards realHandle / realKind (initialised by Install)
     HKEY realHandle[kRealSlots] = {};            // real handles of the two keys, tracked only while a Backfill is installed
     HKEY realKind[kRealSlots] = {};
+    Missing missing[8] = {};
+    int nextMissing = 0;
     bool ds2 = false, bw = false;   // which keys this plugin fakes
     RegOpenKeyExA_t openEx = nullptr;
     RegOpenKeyA_t open = nullptr;
@@ -124,8 +136,51 @@ inline LSTATUS Fake(LSTATUS r, HKEY root, LPCSTR sub, PHKEY out) {
     return ERROR_SUCCESS;
 }
 
+inline bool IsMissing(HKEY root, LPCSTR sub, REGSAM sam, LSTATUS* status) {
+    State& st = state();
+    const DWORD now = GetTickCount();
+    bool hit = false;
+    EnterCriticalSection(&st.lock);
+    for (const Missing& m : st.missing)
+        if (m.sub[0] && m.root == root && m.sam == sam && now - m.tick < 1000 && std::strcmp(m.sub, sub) == 0) {
+            *status = m.status;
+            hit = true;
+            break;
+        }
+    LeaveCriticalSection(&st.lock);
+    return hit;
+}
+
+inline void NoteMissing(HKEY root, LPCSTR sub, REGSAM sam, LSTATUS status) {
+    State& st = state();
+    EnterCriticalSection(&st.lock);
+    Missing* m = nullptr;
+    for (Missing& x : st.missing)
+        if (x.root == root && x.sam == sam && std::strcmp(x.sub, sub) == 0) m = &x;
+    if (!m) m = &st.missing[st.nextMissing++ & 7];
+    *m = {root, sam, status, GetTickCount(), ""};
+    strcpy_s(m->sub, sub);
+    LeaveCriticalSection(&st.lock);
+}
+
+// The exe writes to the registry: whatever it created is seen by its next read.
+inline void ForgetMissing() {
+    State& st = state();
+    EnterCriticalSection(&st.lock);
+    for (Missing& m : st.missing) m.sub[0] = 0;
+    LeaveCriticalSection(&st.lock);
+}
+
 inline LSTATUS WINAPI OpenEx(HKEY root, LPCSTR sub, DWORD opt, REGSAM sam, PHKEY out) {
-    return Fake(state().openEx(root, sub, opt, sam, out), root, sub, out);
+    const bool keep = sub && *sub && out && std::strlen(sub) < sizeof(Missing::sub);
+    LSTATUS r = ERROR_SUCCESS;
+    if (!keep || !IsMissing(root, sub, sam, &r)) {
+        r = state().openEx(root, sub, opt, sam, out);
+        if (keep && (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND)) NoteMissing(root, sub, sam, r);
+    } else {
+        *out = nullptr;
+    }
+    return Fake(r, root, sub, out);
 }
 
 inline LSTATUS WINAPI Open(HKEY root, LPCSTR sub, PHKEY out) {   // the older API (Broken World imports it)
@@ -164,6 +219,7 @@ inline LSTATUS WINAPI SetValue(HKEY key, LPCSTR name, DWORD res, DWORD type, con
         if (log().detail()) log().Write("vreg: CrossKey write (%lu bytes, type %lu) kept under HKCU\\Software\\DS2Revival\\%s: %ld", size, type, vname, static_cast<long>(r));
         return r;
     }
+    ForgetMissing();
     LSTATUS r = state().set ? state().set(key, name, res, type, data, size) : ERROR_INVALID_HANDLE;
     if (key == kBwKey && log().detail()) log().Write("vreg: RegSetValueExA(Broken World key, '%s', %lu bytes) -> %ld", name ? name : "", size, static_cast<long>(r));
     return r;

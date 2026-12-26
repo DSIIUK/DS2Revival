@@ -1,4 +1,4 @@
-// DS2Fixes: faster character skinning ([Fixes] FastSkinning = 1, default off).
+// DS2Fixes: faster character skinning ([Fixes] FastSkinning = 1, default on since 1.6.3).
 //
 // The main-thread profile (docs/analysis/main-thread-profile.md, skinning-plan.md) puts the game's CPU skinning (the deformer that blends the
 // bones of every visible character into its vertices every frame) at 9-11% of the main thread. Its hot part is the loop that walks one bone's

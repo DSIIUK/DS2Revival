@@ -26,9 +26,8 @@
 #include <d3d9.h>
 #include <atomic>
 #include <cstdlib>
-#include <tlhelp32.h>
+#include <cstring>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace ds2::d3dhub::flip {
@@ -48,6 +47,8 @@ inline int EnvInt(const char* name, int fallback) {
 
 // {5F1B6C0A-6D1E-4C0B-9A52-3D8E7F2B4A11}: the private data of a shadow texture holds its default-pool twin.
 inline const GUID kTwin = {0x5f1b6c0a, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
+// {5F1B6C0C-6D1E-4C0B-9A52-3D8E7F2B4A11}: the shadow's private data that tells us when the shadow is destroyed (Marker below).
+inline const GUID kMarker = {0x5f1b6c0c, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
 // {5F1B6C0B-6D1E-4C0B-9A52-3D8E7F2B4A11}: the private data of a twin holds the raw pointer of its shadow (no reference: the shadow owns the twin). What
 // a plugin finds with IDirect3DDevice9::GetTexture is the twin (default pool, not lockable); to read the pixels it needs the shadow, the object the game
 // made. The pointer is valid while the game still holds the shadow, so a reader checks it against what the game itself holds (hudtext.cpp copies this GUID).
@@ -127,14 +128,15 @@ inline ds2::VtableHook g_hSurfLock(kSurf_LockRect, reinterpret_cast<void*>(HookS
 inline ds2::VtableHook g_hSurfUnlock(kSurf_UnlockRect, reinterpret_cast<void*>(HookSurfUnlockRect));
 inline ds2::VtableHook g_hSurfDc(kSurf_GetDC, reinterpret_cast<void*>(HookSurfGetDC));
 
-// The shadow textures alive (a quick "is this one of ours" before the private-data check; a stale pointer only costs that check) and
-// the ones with unsent changes. A dirty entry holds a reference to both textures until it is sent.
+// The shadow textures alive with their twins (the twin pointer has no reference: the shadow's private data holds the twin, and Marker takes the entry out
+// when the shadow goes) and the ones with unsent changes. A dirty entry holds a reference to both textures until it is sent.
 struct Pending {
     IDirect3DBaseTexture9* shadow;
     IDirect3DBaseTexture9* twin;
     int failures;
 };
-inline std::unordered_set<const void*> g_shadows;
+inline std::unordered_map<const void*, IDirect3DBaseTexture9*> g_shadows;
+inline std::atomic<unsigned> g_shadowEpoch{1};   // every change of g_shadows (under g_lock): what Shown() remembers is valid for one value of it
 inline std::vector<Pending> g_dirty;
 inline std::atomic<LONG> g_dirtyCount{0};   // g_dirty.size(), for the check before every draw (the render thread does not take g_lock when nothing is dirty)
 // Who holds a lock on a shadow right now (any level, any surface of it): the game's loader thread fills textures while the main thread draws. The
@@ -216,6 +218,71 @@ inline bool IsShadow(IDirect3DBaseTexture9* tex) {
     return g_shadows.count(tex) != 0;
 }
 
+inline void ForgetShadow(const void* tex) {
+    Guard g;
+    if (g_shadows.erase(tex)) g_shadowEpoch.fetch_add(1, std::memory_order_release);
+}
+
+// Kept in a shadow's private data: Direct3D releases it while it destroys the shadow, before the address can belong to another object.
+class Marker final : public IUnknown {
+public:
+    explicit Marker(const void* shadow) : m_shadow(shadow) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (riid != __uuidof(IUnknown)) return E_NOINTERFACE;
+        *out = this;
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const LONG n = InterlockedDecrement(&m_ref);
+        if (n == 0) {
+            ForgetShadow(m_shadow);
+            delete this;
+        }
+        return static_cast<ULONG>(n);
+    }
+
+private:
+    const void* m_shadow;
+    LONG m_ref = 1;
+};
+
+// What is bound for `tex`: its twin, or itself when it is no shadow. Asked for every SetTexture (500 to 1,300 per frame), so the drawing thread keeps the last
+// answers in a small table that is emptied whenever g_shadows changes; asking the runtime for the private data each time cost 1 to 4% of a frame.
+inline DWORD g_drawThread = 0;   // the thread that presents (Frame)
+struct ShownEntry {
+    IDirect3DBaseTexture9 *tex, *shown;
+};
+inline ShownEntry g_shown[512];
+inline unsigned g_shownEpoch = 0;
+inline IDirect3DBaseTexture9* Shown(IDirect3DBaseTexture9* tex) {
+    if (!tex || !g_lockReady) return tex;
+    const bool mine = GetCurrentThreadId() == g_drawThread;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(tex);
+    ShownEntry& e = g_shown[((a >> 4) ^ (a >> 13)) & 511];
+    unsigned epoch = 0;
+    if (mine) {
+        epoch = g_shadowEpoch.load(std::memory_order_acquire);
+        if (epoch != g_shownEpoch) {
+            std::memset(g_shown, 0, sizeof(g_shown));
+            g_shownEpoch = epoch;
+        } else if (e.tex == tex) {
+            return e.shown;
+        }
+    }
+    IDirect3DBaseTexture9* shown = tex;
+    {
+        Guard g;
+        auto it = g_shadows.find(tex);
+        if (it != g_shadows.end()) shown = it->second;
+    }
+    if (mine) e = {tex, shown};
+    return shown;
+}
+
 // A lock on a shadow is about to be asked for (BeginLock), failed (AbortLock) or was released (EndLock: true = it was the last one and something may
 // have been written). The runtime is asked only after BeginLock returned, so a flush never sees "unlocked" for a lock that is in progress.
 inline void BeginLock(IDirect3DBaseTexture9* tex, bool writes) {
@@ -254,8 +321,7 @@ inline void MarkDirty(IDirect3DBaseTexture9* shadow) {
     }
     IDirect3DBaseTexture9* twin = TwinOf(shadow);   // (a runtime call: not under our lock)
     if (!twin) {   // a stale entry (the address was reused by another object)
-        Guard g;
-        g_shadows.erase(shadow);
+        ForgetShadow(shadow);
         return;
     }
     shadow->AddRef();
@@ -405,8 +471,16 @@ inline HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w
     InstallTextureHooks(shadow);
     {
         Guard g;
-        g_shadows.insert(shadow);
+        g_shadows[shadow] = twin;
+        g_shadowEpoch.fetch_add(1, std::memory_order_release);
     }
+    Marker* marker = new Marker(shadow);
+    if (FAILED(shadow->SetPrivateData(kMarker, static_cast<IUnknown*>(marker), sizeof(IUnknown*), D3DSPD_IUNKNOWN))) {   // (never seen) no way to know when it goes
+        marker->Release();
+        shadow->Release();
+        return D3DERR_OUTOFVIDEOMEMORY;
+    }
+    marker->Release();   // (the private data holds it now)
     *out = shadow;
     return D3D_OK;
 }
@@ -465,17 +539,7 @@ inline HRESULT SetTextureLogged(IDirect3DDevice9* dev, DWORD stage, IDirect3DBas
 }
 
 inline HRESULT STDMETHODCALLTYPE HookSetTexture(IDirect3DDevice9* dev, DWORD stage, IDirect3DBaseTexture9* tex) {
-    auto orig = g_hSetTexture.Original<SetTexture_t>(dev);
-    if (tex && g_lockReady && IsShadow(tex)) {
-        if (IDirect3DBaseTexture9* twin = TwinOf(tex)) {
-            HRESULT hr = SetTextureLogged(dev, stage, tex, twin, orig);
-            twin->Release();
-            return hr;
-        }
-        Guard g;
-        g_shadows.erase(tex);
-    }
-    return SetTextureLogged(dev, stage, tex, tex, orig);
+    return SetTextureLogged(dev, stage, tex, Shown(tex), g_hSetTexture.Original<SetTexture_t>(dev));
 }
 
 inline HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE type, UINT start, UINT count) {
@@ -829,49 +893,25 @@ inline HRESULT Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
     return hr;
 }
 
-// Threads of this process and free address space (MB): a long session must not grow either (the periodic line below; the game is a 32-bit process).
-inline void ProcessState(int* threads, unsigned* freeMb) {
-    *threads = 0;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        THREADENTRY32 te{sizeof(te)};
-        const DWORD pid = GetCurrentProcessId();
-        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
-            if (te.th32OwnerProcessID == pid) ++*threads;
-        CloseHandle(snap);
-    }
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    SIZE_T freeBytes = 0;
-    MEMORY_BASIC_INFORMATION mbi;
-    for (auto at = static_cast<const BYTE*>(si.lpMinimumApplicationAddress); at < static_cast<const BYTE*>(si.lpMaximumApplicationAddress);) {
-        if (!VirtualQuery(at, &mbi, sizeof(mbi))) break;
-        if (mbi.State == MEM_FREE) freeBytes += mbi.RegionSize;
-        at = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
-    }
-    *freeMb = static_cast<unsigned>(freeBytes >> 20);
-}
-
 // Once per frame: the hooks back in place on the runtime's texture and surface classes, a periodic line with the texture sends.
 inline void Frame(IDirect3DDevice9* dev) {
     if (!IsFlipDevice(dev)) return;
+    impl::g_drawThread = GetCurrentThreadId();
     impl::InstallDeviceHooks(dev);
     if (!impl::g_sample) dev->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &impl::g_sample, nullptr);   // (after a reused device)
     if (impl::g_sample) impl::InstallTextureHooks(impl::g_sample);
-    // One line per 3600 frames: the texture sends and what Flush cost (DS2_FLIP_STATS=1 every 600 frames).
+    // One line per 3600 frames: the texture sends and what Flush cost (DS2_FLIP_STATS=1 every 600 frames). Counters only: threads and address space take
+    // 20 to 100 ms to read, a hitch every 3600 frames until 1.6.3; the session log reads them on a thread of its own (mods/diagnostics/sessionlog.cpp).
     impl::Stats& s = impl::g_stats;
     static const int every = impl::EnvInt("DS2_FLIP_STATS", 0) ? 600 : 3600;
     if (++s.frames % every) return;
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     const double ms = (s.flushTicks - s.lastTicks) * 1000.0 / f.QuadPart;
-    int threads;
-    unsigned freeMb;
-    ProcessState(&threads, &freeMb);
     ds2::log().Detail("flip: last %d frames: %d texture sends in %d flush points, flush %.3f ms per frame (%.1f us per send), %d textures made, longest dirty list %d; "
-                      "%d threads, %u MB free address space; Present: %ld VBlank waits, %ld blocking fallbacks, %ld skipped, %ld without drawing (not sent); locks: %d overlapped, %d flushes met a locked shadow, %d unlocks sent",
+                      "Present: %ld VBlank waits, %ld blocking fallbacks, %ld skipped, %ld without drawing (not sent); locks: %d overlapped, %d flushes met a locked shadow, %d unlocks sent",
                       every, s.sent - s.lastSent, s.drawsFlushed - s.lastFlushes, ms / every, s.sent > s.lastSent ? ms * 1000.0 / (s.sent - s.lastSent) : 0.0,
-                      s.textures, s.maxDirty, threads, freeMb, ProxyDevice::g_presentWaits, ProxyDevice::g_presentFallbacks, ProxyDevice::g_presentSkips, ProxyDevice::g_presentIdle, s.overlapLocks, s.metLocked, s.writeUnlocks);
+                      s.textures, s.maxDirty, ProxyDevice::g_presentWaits, ProxyDevice::g_presentFallbacks, ProxyDevice::g_presentSkips, ProxyDevice::g_presentIdle, s.overlapLocks, s.metLocked, s.writeUnlocks);
     s.lastSent = s.sent, s.lastFlushes = s.drawsFlushed, s.lastTicks = s.flushTicks;
 }
 
@@ -885,6 +925,7 @@ inline void Forget() {
         dirty.swap(impl::g_dirty);
         impl::g_dirtyCount.store(0, std::memory_order_relaxed);
         impl::g_shadows.clear();
+        impl::g_shadowEpoch.fetch_add(1, std::memory_order_release);
         impl::g_lockState.clear();
     }
     for (const impl::Pending& p : dirty) {

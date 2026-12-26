@@ -1,47 +1,35 @@
-# DS2 Revival {tag} · Faster by default, loot beams, damage per second and a full-height loading screen
+# DS2 Revival {tag} · The Camera page no longer crashes, and more frames per second
 
-This is a test build, and this page lists what changed since [v1.6.2]({repo_url}/releases/tag/v1.6.2). To go back, turn off **Skip the graphics device lock** (see below), then extract v1.6.2 over it. Please report problems, and mention whether **Skip the graphics device lock** was on.
+**If you have v1.6.3-beta1, please update.** That build crashes in both games as soon as you open **Options → Revival → Camera**. This one fixes it.
+
+This is a test build, and this page lists what changed since [v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
 
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
-**The optional HD artwork is the same as in v1.6.2.** If you already have it, there is nothing to download again. Otherwise extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. Its pictures are made new to match the originals, not upscaled. The v1.6.2 page explains [what HD means here]({repo_url}/releases/tag/v1.6.2).
+**The optional HD artwork is the same as in v1.6.2 and v1.6.3-beta1.** If you already have it, there is nothing to download again. Otherwise extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. Its pictures are made new to match the originals, not upscaled. The v1.6.2 page explains [what HD means here]({repo_url}/releases/tag/v1.6.2).
 
 On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-## Please test this first
-
-**Skip the graphics device lock is now on by default.** The game takes a lock around every graphics call, and this removes it. It gives more frames per second when the processor is the limit. On an RTX 4070 at 4K, with anti-aliasing and contact shadows off, we measured 13% more in Dungeon Siege II and 33% more in Broken World. With the default image settings the graphics card is the limit there, and the gain was 1 to 3%. On a PC with an RX 7900 XTX it was about a quarter.
-
-Both games ran for up to 23 minutes at a time with it, without a crash or a wrong texture, on one AMD and one NVIDIA card in Windows. A player with it and one without can play together. We have not tested these, so reports are most useful from:
-
-- Linux and Steam Deck
-- the Steam or Discord overlay
-- Intel graphics
-- long games over the internet
-
-If textures look wrong or the game freezes, turn it off under **Options → Revival → Performance** and restart.
-
-## New options, off by default
-
-All of these are under **Options → Revival** and work without a restart, in both games.
-
-- **Light beams on valuable items** (Interface). A column of light stands on items on the ground: gold for unique, green for set and pale yellow for rare. Choose **Unique and set** or **Rare, set, unique**.
-- **Damage per second on weapons** (Interface). Adds a line to weapon tooltips: the damage divided by the weapon's attack time. Use it to compare weapons of the same kind.
-- **Loading screen size** (Interface). Enlarges the loading picture to the full height of your screen, with black or a dark blur beside it.
-- **Sword mouse pointer** (Interface). A pointer in the style of Dungeon Siege 1.
-- **Pause during conversations** (Game fixes). In single player, the game waits while the reply choices are open. Multiplayer is never paused.
-- **Keep running in background** (Window). The game continues when you switch to another window, instead of stopping.
-- **Community Server button** (Multiplayer). The button that says GameSpy says Community Server. It always led to the revived server.
-
 ## Fixed
 
-- **Health and mana bars at your characters.** With an interface size above 1.0, the bars you switch on with U were drawn to the lower right of the characters. The names of party members and followers were off in the same way. They are in the right place now, in both games. Thanks to Klim for the report.
+- **The Camera page of the settings no longer crashes the game.** The new number boxes were slightly too narrow for the word "Default", and the game crashes when a short text does not fit its box. The boxes now fit their text, and a text that is too wide can no longer crash the game. We opened every settings page in both games, from the main menu and while playing. Thanks to Finoderi and Klim for the reports.
+- **Two short stutters of our own are gone.** The game stopped for up to a tenth of a second about every 3,600 frames, and for up to 0.8 seconds when a text size appeared for the first time.
+- **No more uneven motion without a frame limit.** In borderless mode with the frame rate limit off, the picture stuttered when the graphics card was the limit. In one Broken World scene at 4K the frame rate went from 160 to 198.
 
-## Improved
+## Faster
 
-- **Type a number in the settings.** Every number setting has a box beside its slider, and the sliders have finer steps.
-- **An item on the cursor stays in your hand** when you change the inventory page. You can carry items from one page to another.
-- **Better crash reports.** When the game stops with an error, the DS2 Revival log now says what went wrong and where. We saw one crash in the Broken World multiplayer lobby and could not make it happen again. If it happens to you, please send us `scripts\logs\DS2Revival.log` from the game folder.
+We measured the same scenes on two PCs and removed what slowed both down. On an RTX 4070 PC without a frame limit, the typical gain over beta 1 was 14% with anti-aliasing and contact shadows off, and 13% with the default image settings at 4K. It ranged from nothing to 31%, depending on the scene. With the default frame limit you notice it where the game used to fall below your screen's refresh rate.
+
+- **A line of text is drawn at once** instead of letter by letter. With 60 item names on the ground that gave 20% more frames per second. The switch is **Draw text a line at a time**.
+- **Faster character animation** and **Faster character lighting** are now on by default. The results are identical to the game's own. If your settings file still has the old default for them, it is changed once.
+
+All three switches are under **Options → Revival → Performance**.
+
+## Please test
+
+Reports are most useful from Linux and Steam Deck, with the Steam or Discord overlay, on Intel graphics, with a translated game and from long games over the internet. If something looks wrong or the game freezes, please mention whether **Skip the graphics device lock** was on, and send us `scripts\logs\DS2Revival.log` from the game folder.
+
+**Still in this build from beta 1:** the graphics device lock is skipped by default, light beams on valuable items, damage per second on weapons, the full-height loading screen, the sword pointer, a pause during conversations, running in the background, the Community Server button, number boxes in the settings, and bars and names at your characters with a larger interface. See the [v1.6.3-beta1 page]({repo_url}/releases/tag/v1.6.3-beta1).
 
 ## If Windows blocks the plugins
 
