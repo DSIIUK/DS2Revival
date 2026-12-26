@@ -103,7 +103,7 @@ bool Usable(Dev* dev) {
         InterlockedExchange(&g_dirty, 1);
         return false;
     }
-    if (InterlockedExchange(&g_dirty, 0)) Drop();
+    if (g_dirty && InterlockedExchange(&g_dirty, 0)) Drop();   // (the plain read first: this runs several thousand times a frame)
     if (g_s.dev != dev) {
         Drop();
         g_s.dev = dev;

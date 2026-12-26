@@ -476,7 +476,7 @@ void NbApplyAllow() {
     }
 }
 
-// The boxes are laid out 48 units wide; the text they hold can be wider in this game's font ("Default" is, in Broken World, and a translation of it
+// The boxes are laid out 48 units wide; the text they hold can be wider in this game's font ("Default" is, 41 of 39 units in both games, and a translation of it
 // may be). They grow to the left, over the slider's track, by at most `most` units: the track stays long enough to drag.
 void FitNumberBoxes(int most) {
     Slot& a = g_slots[0];

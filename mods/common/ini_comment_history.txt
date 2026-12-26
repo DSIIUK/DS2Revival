@@ -2774,3 +2774,18 @@
 ; The game draws every letter of its text by itself: item names on the ground, tooltips, chat, dialogs.
 ; 1 = a whole line at once: the same picture, less CPU per frame when there is a lot of text.
 ; 0 = the game's own way.
+
+; Size of the shadow pictures in pixels (the game uses 256).
+; game = leave it; 512, 1024, 2048 or 4096 = sharper.
+
+; Broken World draws the ground of many areas with an effect that makes it shine, piece by piece.
+; Around every piece the game saves the settings of the graphics card and puts them all back, often more than 200 times a frame.
+; 1 = only what the effect really changed is put back: the same picture, 4 to 9% less CPU per frame in such areas.
+; Everywhere else nothing changes.
+; 0 = the game's own way.
+
+; Broken World draws the ground of many areas with an effect that makes it shine, piece by piece.
+; Around every piece the game saves the settings of the graphics card and puts them all back, often more than 200 times a frame.
+; 1 = only what the effect really changed is put back: the same picture, 4 to 9% less CPU per frame in such areas.
+; Everywhere else, and in the original game, nothing changes.
+; 0 = the game's own way.

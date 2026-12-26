@@ -17,6 +17,8 @@ void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
 void InstallHideFirstWorldFrame();               // firstframe.cpp
 void InstallRadarDots();                         // radardots.cpp
 void InstallStateFilter();                       // statefilter.cpp
+void InstallStateCalls();                        // statecalls.cpp
+int ApplySkipRepeatedStates(bool on);
 void InstallTextureFill();                       // texfill.cpp
 void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
 void InstallSessionLog(const ds2::Ini& ini, ds2::Exe exe);               // sessionlog.cpp
@@ -97,6 +99,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
     if (ini.Bool("Fixes", "RadarDots", true)) InstallRadarDots();
     if (ini.Bool("Fixes", "SkipRepeatedBinds", false)) InstallStateFilter();
+    if (ini.Bool("Fixes", "SkipRepeatedStates", true)) InstallStateCalls();
     // (the environment variable is the benchmarks' switch for the same thing)
     if (ini.Bool("Fixes", "SkipDeviceLock", true) || GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0)) InstallTextureFill();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
@@ -144,6 +147,11 @@ int ApplyFix(const char* key, const char* value) {
     if (!_stricmp(key, "HideFirstWorldFrame")) return ApplyHideFirstWorldFrame(on);
     if (!_stricmp(key, "RadarDots")) return ApplyRadarDots(on);
     if (!_stricmp(key, "SkipRepeatedBinds")) return ApplySkipRepeatedBinds(on);
+    if (!_stricmp(key, "SkipRepeatedStates")) {
+        int r = 0;
+        ds2::live::InstallNow([&] { r = ApplySkipRepeatedStates(on); });
+        return r;
+    }
     if (!_stricmp(key, "NoGlobalKeyboardHook")) return ApplyNoGlobalKeyboardHook(on);
     if (!_stricmp(key, "QuietCursor")) return ApplyQuietCursor(on);
     if (!_stricmp(key, "SteadyCameraDrag")) return ApplySteadyCameraDrag(ini, on);
