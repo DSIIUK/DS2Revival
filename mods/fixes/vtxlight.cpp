@@ -97,9 +97,13 @@ inline void Block8(const float* nrm, BYTE* out, __m256 light, __m256 scale, __m2
     const __m256i t1b = _mm256_add_epi32(t1, _mm256_and_si256(kB, _mm256_srli_epi32(t1, 8)));
     const __m256i u1 = _mm256_and_si256(kB, _mm256_srli_epi32(t1b, 8));
     const BYTE* oc = out + 12;
-    DWORD oldc[8];
-    for (int i = 0; i < 8; ++i) std::memcpy(&oldc[i], oc + 24 * i, 4);
-    const __m256i old = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(oldc));
+    // (put together in registers: eight small writes to memory read back as one block make the processor wait, a quarter of this function)
+    const auto four = [](const BYTE* p) {
+        int c[4];
+        for (int i = 0; i < 4; ++i) std::memcpy(&c[i], p + 24 * i, 4);
+        return _mm_unpacklo_epi64(_mm_unpacklo_epi32(_mm_cvtsi32_si128(c[0]), _mm_cvtsi32_si128(c[1])), _mm_unpacklo_epi32(_mm_cvtsi32_si128(c[2]), _mm_cvtsi32_si128(c[3])));
+    };
+    const __m256i old = _mm256_inserti128_si256(_mm256_castsi128_si256(four(oc)), four(oc + 96), 1);
     const __m256i r1 = _mm256_add_epi32(u1, _mm256_and_si256(old, kB));   // the vertex colour's red and blue
     const __m256i o1 = _mm256_and_si256(old, kOld);
     const __m256i t2b = _mm256_add_epi32(t2, _mm256_and_si256(kF, _mm256_srli_epi32(t2, 8)));

@@ -52,6 +52,7 @@ int ApplyLivePages(bool stash, int n);                                   // vaul
 void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
 void InstallAzuniteArcherHero(const ds2::Ini& ini);                       // azunitearcher.cpp
 void InstallFastSkinning();                      // skinning.cpp
+void InstallSafeLocks();                         // readlock.cpp
 void InstallFastLighting();                      // vtxlight.cpp
 void InstallWeaponDps();                                                   // weapondps.cpp
 
@@ -72,6 +73,7 @@ ds2::LiveFeature g_radarSave("Fixes", "SafeRadarSave", InstallRadarSave);
 ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
 ds2::LiveFeature g_weaponDps("Fixes", "WeaponDps", InstallWeaponDps);
 ds2::LiveFeature g_fastLighting("Fixes", "FastLighting", InstallFastLighting);
+ds2::LiveFeature g_safeLocks("Fixes", "SafeLocks", InstallSafeLocks);
 ds2::LiveFeature g_saveStrings("Fixes", "FixSaveStringGrowth", InstallSaveStringFix, SwitchSaveStringFix);
 ds2::LiveFeature g_morden("Fixes", "FixRebellionMorden", InstallMorden, SwitchedMorden);
 
@@ -109,6 +111,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_radarSave.Start(ini.Bool("Fixes", "SafeRadarSave", true));
     g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", true));
     g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", true));
+    g_safeLocks.Start(ini.Bool("Fixes", "SafeLocks", true));
     InstallKeepRunningInBackground(ini);   // opt-in (default off)
     InstallSessionLog(ini, plugin.exe);
     InstallCrashNote();

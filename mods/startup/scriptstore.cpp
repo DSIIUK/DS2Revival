@@ -30,8 +30,11 @@
 // player's own game files and is never part of a download.
 #include "../common/plugin.h"
 #include "../fixes/rel32.h"
+#include "store.h"
+
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,43 +43,7 @@ namespace {
 
 using fixes::Rel32Target;
 
-struct Hash {
-    DWORD w[4];
-    bool operator==(const Hash& o) const { return !std::memcmp(w, o.w, sizeof(w)); }
-};
-struct HashOf {
-    size_t operator()(const Hash& h) const { return h.w[0]; }
-};
-
-DWORD Rotl(DWORD v, int n) { return (v << n) | (v >> (32 - n)); }
-DWORD Mix(DWORD h) {
-    h ^= h >> 16, h *= 0x85ebca6b, h ^= h >> 13, h *= 0xc2b2ae35;
-    return h ^ (h >> 16);
-}
-// MurmurHash3 x86_128 (Austin Appleby, public domain); `seed` chains several pieces.
-Hash HashBytes(const void* data, size_t size, const Hash& seed = {}) {
-    constexpr DWORD c1 = 0x239b961b, c2 = 0xab0e9789, c3 = 0x38b34ae5, c4 = 0xa1e38b93;
-    DWORD a = seed.w[0], b = seed.w[1], c = seed.w[2], d = seed.w[3];
-    const BYTE* p = static_cast<const BYTE*>(data);
-    const size_t blocks = size / 16;
-    for (size_t i = 0; i < blocks; ++i, p += 16) {
-        DWORD k[4];
-        std::memcpy(k, p, 16);
-        a ^= Rotl(k[0] * c1, 15) * c2, a = (Rotl(a, 19) + b) * 5 + 0x561ccd1b;
-        b ^= Rotl(k[1] * c2, 16) * c3, b = (Rotl(b, 17) + c) * 5 + 0x0bcaa747;
-        c ^= Rotl(k[2] * c3, 17) * c4, c = (Rotl(c, 15) + d) * 5 + 0x96cd1c35;
-        d ^= Rotl(k[3] * c4, 18) * c1, d = (Rotl(d, 13) + a) * 5 + 0x32ac3b17;
-    }
-    DWORD k[4] = {};
-    std::memcpy(k, p, size & 15);
-    d ^= Rotl(k[3] * c4, 18) * c1, c ^= Rotl(k[2] * c3, 17) * c4, b ^= Rotl(k[1] * c2, 16) * c3, a ^= Rotl(k[0] * c1, 15) * c2;
-    const DWORD n = static_cast<DWORD>(size);
-    a ^= n, b ^= n, c ^= n, d ^= n;
-    a += b + c + d, b += a, c += a, d += a;
-    a = Mix(a), b = Mix(b), c = Mix(c), d = Mix(d);
-    a += b + c + d, b += a, c += a, d += a;
-    return {{a, b, c, d}};
-}
+using namespace startup;
 
 // ---- The engine --------------------------------------------------------------------------------------------------------------------------
 struct ImageHeader {   // Skrit::Raw::Header
@@ -230,38 +197,6 @@ bool Salt(Hash& out) {
     return true;
 }
 
-bool WritableDir(const std::string& dir) {
-    CreateDirectoryA(dir.c_str(), nullptr);
-    char probe[32];
-    std::snprintf(probe, sizeof(probe), "\\probe%lu.tmp", GetCurrentProcessId());
-    HANDLE f = CreateFileA((dir + probe).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    CloseHandle(f);
-    return true;
-}
-
-std::string StorePath() {
-    char dir[MAX_PATH];
-    HMODULE self = nullptr;
-    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(&StorePath), &self);
-    const DWORD n = GetModuleFileNameA(self, dir, MAX_PATH);
-    if (!n || n >= MAX_PATH) return std::string();
-    std::string d(dir, static_cast<size_t>(std::strrchr(dir, '\\') - dir));
-    d += "\\cache";
-    if (!WritableDir(d)) {
-        char local[MAX_PATH];
-        const DWORD k = GetEnvironmentVariableA("LOCALAPPDATA", local, MAX_PATH);
-        if (!k || k >= MAX_PATH) return std::string();
-        d = std::string(local) + "\\DS2Revival";
-        CreateDirectoryA(d.c_str(), nullptr);
-        d += "\\cache";
-        if (!WritableDir(d)) return std::string();
-    }
-    char name[48];
-    std::snprintf(name, sizeof(name), "\\scripts-%08lx.bin", ds2::ExeTimestamp());
-    return d + name;
-}
-
 // The whole file, if it fits this game, these plugins and its own check sum.
 void ReadStore() {
     HANDLE f = CreateFileA(g_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -321,7 +256,7 @@ void Prepare() {
         g_off = true;
         return;
     }
-    g_path = StorePath();
+    g_path = CacheFile("scripts");
     if (g_path.empty()) {
         g_off = true;
         ds2::log().Write("scripts: no folder to keep compiled scripts in - they are compiled at every start");
@@ -550,15 +485,14 @@ bool __fastcall CompileHook(BYTE* compiler, void* edx, const char* name, const c
 }
 
 // ---- Writing -----------------------------------------------------------------------------------------------------------------------------
-DWORD WINAPI WriteStore(LPVOID param) {
-    std::vector<Entry*>* list = static_cast<std::vector<Entry*>*>(param);
+void WriteList(const std::vector<Entry*>& list) {
     const LONGLONG t0 = Now();
     std::string out(sizeof(FileHeader), '\0');
     size_t bytes = 0;
-    for (const Entry* e : *list) bytes += e->packed + 128;
+    for (const Entry* e : list) bytes += e->packed + 128;
     out.reserve(bytes + sizeof(FileHeader));
     DWORD count = 0;
-    for (const Entry* e : *list) {
+    for (const Entry* e : list) {
         if (bytes > kMaxFile / 2 && !e->used) continue;   // many mods later: only what this run needed
         const FileEntry fe = {e->key, e->before, e->after, e->size, e->packed, static_cast<DWORD>(e->includes.size())};
         out.append(reinterpret_cast<const char*>(&fe), sizeof(fe));
@@ -573,7 +507,6 @@ DWORD WINAPI WriteStore(LPVOID param) {
         out.append((4 - (e->packed & 3)) & 3, '\0');
         ++count;
     }
-    delete list;
     FileHeader h = {};
     std::memcpy(h.magic, kMagic, sizeof(kMagic));
     h.salt = g_salt, h.count = count, h.bytes = static_cast<DWORD>(out.size() - sizeof(h));
@@ -593,6 +526,15 @@ DWORD WINAPI WriteStore(LPVOID param) {
     }
     if (ok) ds2::log().Detail("scripts: %lu compiled scripts kept for the next start (%lu KB, %.0f ms on a worker thread)", count, static_cast<DWORD>(out.size() / 1024), MsSince(t0));
     else ds2::log().Write("scripts: the compiled scripts could not be written to %s (error %lu)", g_path.c_str(), GetLastError());
+}
+
+DWORD WINAPI WriteStore(LPVOID param) {
+    const std::unique_ptr<std::vector<Entry*>> list(static_cast<std::vector<Entry*>*>(param));
+    try {
+        WriteList(*list);
+    } catch (const std::exception& e) {   // up to 11 MB in one piece: on a PC that is out of memory this thread gives up, not the game
+        ds2::log().Write("scripts: no memory to keep the compiled scripts for the next start (%s)", e.what());
+    }
     InterlockedExchange(&g_writing, 0);
     return 0;
 }
@@ -617,7 +559,7 @@ DWORD Dword(DWORD a) { return *reinterpret_cast<const DWORD*>(a); }
 void ScriptStoreFrame() {
     if (!g_firstNew || g_writing) return;
     const DWORD now = GetTickCount();
-    if (now - g_lastNew < 3000 && now - g_firstNew < 20000) return;
+    if (static_cast<int>(now - g_lastNew) < 3000 && static_cast<int>(now - g_firstNew) < 20000) return;   // (signed: "| 1" can put them one tick ahead)
     g_firstNew = 0;
     std::vector<Entry*>* list = new std::vector<Entry*>;
     AcquireSRWLockShared(&g_lock);

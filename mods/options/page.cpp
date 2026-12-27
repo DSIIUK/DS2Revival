@@ -1867,6 +1867,12 @@ void OnFrame(HWND window) {
     __try { Tick(); } __except (PassAv(GetExceptionCode())) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
 }
 
+bool Asleep() {
+    void* shell = Shell();
+    if (g_failed || g_testHook) return false;
+    return shell && g_tab && !g_pageUp && g_optionsName && !g_ifaceVisible(shell, g_optionsName->p()) && !g_findIface(shell, "main_menu");
+}
+
 // The rows this plugin carries out itself (DS2ApplyLiveSetting in mods/revivalmenu/menu.cpp). The labels of the provider screen are set when that
 // screen is built, which is after this; a pause of ours is lifted by the next frame's ConversationPause.
 int ApplyOwn(const char* section, const char* key, const char* value) {

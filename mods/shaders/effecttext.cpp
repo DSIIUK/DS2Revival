@@ -10,7 +10,9 @@ gfx::effecttext::Patch_t g_patches[4];
 int g_n = 0;
 
 int __fastcall HookLoadEffect(void* self, void* edx, const char* source, unsigned length, void* third) {
-    if (source && length > 100 && length < (1u << 20) && !IsBadReadPtr(source, length))
+    // (No IsBadReadPtr here: the engine fills a file's pages when they are first touched, in its own exception filter, and that check would catch the
+    // fault first and call a good text bad.)
+    if (source && length > 100 && length < (1u << 20))
         for (int i = 0; i < g_n; ++i) {
             const std::string patched = g_patches[i](source, length);
             if (patched.empty()) continue;
@@ -38,12 +40,12 @@ bool Add(Patch_t patch) {
     // (Steam 0x5323c0, Broken World 0x532210: the same code with D3DX linked in statically).
     const DWORD fn = ds2::FindUnique("55 8B EC 81 EC 4C 03 00 00 53 56 57 8B F1 68 98 00 00 00 89 75 E4 E8 ?? ?? ?? ?? 83 C4 04 85 C0 74 0B 8B C8 E8 ?? ?? ?? ?? 8B D8 EB 02 33 DB 8B 06");
     if (!fn) {
-        ds2::log().Write("SKIP effects: the engine's effect loader was not found, the game's own glow and shadow blur stay");
+        ds2::log().Write("SKIP effects: the engine's effect loader was not found, the game's own glow, water and shadow blur stay");
         return false;
     }
     static const BYTE expect[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x4C, 0x03, 0x00, 0x00};
     ds2::live::InstallNow([fn] {   // (also in the middle of a game: a setting switched on there; the hook then stays, the patchers look at their settings)
-        g_loadEffect = reinterpret_cast<LoadEffect_t>(ds2::Detour(fn, expect, sizeof(expect), reinterpret_cast<void*>(HookLoadEffect), "effects: loader (finer glow, clean shadows)"));
+        g_loadEffect = reinterpret_cast<LoadEffect_t>(ds2::Detour(fn, expect, sizeof(expect), reinterpret_cast<void*>(HookLoadEffect), "effects: loader (finer glow, clearer water, clean shadows)"));
     });
     return g_loadEffect != nullptr;
 }

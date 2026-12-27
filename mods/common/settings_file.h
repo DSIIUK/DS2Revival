@@ -163,7 +163,7 @@ inline bool SameValue(const std::string& a, const std::string& b) {
 // The GPU options that moved from [Display] to [Graphics] (a graphics plugin is split off from the display one).
 // The plugin reads [Graphics] first and falls back to [Display].
 constexpr const char* kGpuKeys[] = {"antialiasing", "hdlighting", "menuantialiasing", "sharpen", "ssao", "ssaoradius", "ssaointensity", "anisotropy",
-                                    "texturelodbias", "shaders", "shadowsize", "portraitfix", "finerglow", "cleanshadows"};
+                                    "texturelodbias", "shaders", "shadowsize", "portraitfix", "finerglow", "cleanshadows", "finerwater"};
 inline bool IsGpuKey(const std::string& lowerKey) {
     for (const char* k : kGpuKeys) if (lowerKey == k) return true;
     return false;

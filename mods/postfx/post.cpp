@@ -156,6 +156,15 @@ ds2::VtableHook g_dpuHook(83, reinterpret_cast<void*>(HookDrawPrimitiveUP));
 ds2::VtableHook g_dipuHook(84, reinterpret_cast<void*>(HookDrawIndexedPrimitiveUP));
 
 
+// Contact shadows under smoke and spells: veil.h.
+bool g_veilWanted = true;      // (tests: the live key [Graphics] SSAOVeil, not in the ini)
+bool g_inEffect = false;       // the game draws an effect (the two calls in RenderScene), or everything behind the world pass
+struct {
+    bool target = false;       // the multisampled target has the alpha channel
+    bool on = false;           // an effect was drawn in this frame
+    int draws = 0;             // since the first effect
+} g_veil;
+
 // Size-dependent (default pool) resources: before a reset and when the back buffer size changes.
 namespace radiance { void ReleaseResources(); }
 void ReleaseTargets() {
@@ -182,6 +191,7 @@ void ReleaseMs(bool unbind) {
     Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth), Release(g_twinRt);
     g_ms.samples = 0;
     g_msDepth = DepthSource::None;
+    g_veil = {};
     g_rtMs = false;
     g_dsDefault = false;
     g_phase = Phase::Idle;
@@ -318,8 +328,12 @@ bool CreateShared(IDirect3DDevice9* dev) {
     return true;
 }
 
+D3DFORMAT g_colorFormat = D3DFMT_UNKNOWN;
+
 bool CreateTargets(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT colorFormat) {
-    if (g_state && g_w == w && g_h == h) return true;
+    // (the working copy keeps the alpha of the world's target: veil.h)
+    if (colorFormat == D3DFMT_X8R8G8B8 && g_veil.target) colorFormat = D3DFMT_A8R8G8B8;
+    if (g_state && g_w == w && g_h == h && g_colorFormat == colorFormat) return true;
     ReleaseTargets();
     HRESULT hr;
     if (FAILED(hr = dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, colorFormat, D3DPOOL_DEFAULT, &g_color, nullptr)) ||
@@ -328,7 +342,7 @@ bool CreateTargets(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT colorFormat)
         FAILED(hr = g_color->GetSurfaceLevel(0, &g_colorS)) || FAILED(hr = g_edges->GetSurfaceLevel(0, &g_edgesS)) ||
         FAILED(hr = g_blend->GetSurfaceLevel(0, &g_blendS)) || FAILED(hr = dev->CreateStateBlock(D3DSBT_ALL, &g_state)))
         return Fail("render targets", hr), false;
-    g_w = w, g_h = h;
+    g_w = w, g_h = h, g_colorFormat = colorFormat;
     ds2::log().Write("post: %s at %ux%u", g_enabled ? "SMAA 1x" : g_msaa ? "MSAA resolve (SMAA until MSAA is active)" : "no anti-aliasing", w, h);
     if (g_sharpen > 0) ds2::log().Write("post: sharpening %.2f", g_sharpen);
     return true;
@@ -375,6 +389,7 @@ void Pass(IDirect3DDevice9* dev, IDirect3DSurface9* target, bool clear, IDirect3
 }
 
 #include "radiance.h"
+#include "veil.h"
 
 // ---- MSAA: the multisampled twins of the back buffer and depth ----------------------------------------------------------------
 // Highest supported sample count not above `want` for both formats (0 = none).
@@ -472,7 +487,16 @@ bool EnsureMs(IDirect3DDevice9* dev) {
         return MsFail("is not supported by the graphics card for this format", D3DERR_NOTAVAILABLE);
     }
     auto type = ssaa::requested ? D3DMULTISAMPLE_NONE : static_cast<D3DMULTISAMPLE_TYPE>(n);
-    hr = dev->CreateRenderTarget(bd.Width * scale, bd.Height * scale, bd.Format, type, 0, FALSE, &g_ms.rt, nullptr);
+    g_veil = {};
+    if (g_veilWanted && (g_ssao == Ssao::On || g_ssao == Ssao::Lit) && bd.Format == D3DFMT_X8R8G8B8 && VeilFormats(dev) &&
+        (ssaa::requested || SupportedSamples(dev, D3DFMT_A8R8G8B8, dsFormat, n) == n) &&
+        SUCCEEDED(dev->CreateRenderTarget(bd.Width * scale, bd.Height * scale, D3DFMT_A8R8G8B8, type, 0, FALSE, &g_ms.rt, nullptr))) {
+        // Some drivers may refuse to resolve into a picture without alpha: tried once here.
+        g_veil.target = SUCCEEDED(dev->StretchRect(g_ms.rt, nullptr, bb, nullptr, ssaa::requested ? D3DTEXF_LINEAR : D3DTEXF_NONE));
+        if (!g_veil.target) Release(g_ms.rt);
+        ds2::log().Write("post: contact shadows under effects: %s", g_veil.target ? "on (the world's target has an alpha channel)" : "not on this graphics card");
+    }
+    hr = g_ms.rt ? D3D_OK : dev->CreateRenderTarget(bd.Width * scale, bd.Height * scale, bd.Format, type, 0, FALSE, &g_ms.rt, nullptr);
     if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width * scale, dd.Height * scale, dsFormat, type, 0, FALSE, &g_ms.ds, nullptr);
     if (SUCCEEDED(hr) && ssaa::requested) {
         // Validate the driver's linear downsample path without displaying an uninitialized target.
@@ -524,6 +548,7 @@ void LeaveMs(IDirect3DDevice9* dev, bool resolveToBackBuffer) {
         g_msFailed = true;
         ds2::log().Write("post: world resolve failed, using SMAA until reset");
     }
+    VeilTarget(dev, false);
     SwapTargets(dev, g_ms.bb, g_ms.depth);
     g_rtMs = false;
 }
@@ -708,6 +733,7 @@ HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index
     else if (g_phase != Phase::World && surface == g_ms.rt) surface = g_ms.bb;     // ...and a reference taken during the world phase
     HRESULT hr = real(dev, 0, surface);
     if (SUCCEEDED(hr)) {
+        if (g_rtMs != (surface == g_ms.rt)) VeilTarget(dev, !g_rtMs);
         g_rtMs = surface == g_ms.rt;
         if (g_dsDefault) {   // the default depth follows the target's sample count
             g_internal = true;
@@ -775,6 +801,7 @@ struct KeepDepth {
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
     KeepDepth keep(dev);
     BeforeFadedDraw(dev);
+    VeilDraw(dev);
     if (g_menuArmed) g_menuPending = true;
     auto real = g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev);
     HRESULT hr;
@@ -790,6 +817,7 @@ HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRI
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride) {
     KeepDepth keep(dev);
     BeforeFadedDraw(dev);
+    VeilDraw(dev);
     if (g_menuArmed) g_menuPending = true;
     auto real = g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev);
     HRESULT hr;
@@ -805,6 +833,7 @@ HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DP
 HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count) {
     KeepDepth keep(dev);
     BeforeFadedDraw(dev);
+    VeilDraw(dev);
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
@@ -823,6 +852,7 @@ HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVET
 HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride) {
     KeepDepth keep(dev);
     BeforeFadedDraw(dev);
+    VeilDraw(dev);
     if (g_menuArmed && g_menuPending && dev == g_device) {
         g_menuArmed = g_menuPending = false;
         gfx::post::MenuAa(dev);
@@ -860,6 +890,7 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
             g_rtMs = true;
             g_dsDefault = true;
             g_phase = Phase::World;
+            VeilStart(dev);
             if (!g_msLogged) {
                 g_msLogged = true;
                 if (ssaa::requested) {
@@ -885,6 +916,7 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
             scaled.push_back({r.x1 * 2, r.y1 * 2, r.x2 * 2, r.y2 * 2});
         }
     }
+    if (g_veil.target && g_rtMs && dev == g_worldDev) color |= 0xFF000000;   // (veil.h: nothing covers the surfaces yet)
     HRESULT hr = g_clearHook.Original<Clear_t>(dev)(dev, count, scaled.empty() ? rects : scaled.data(), flags, color, z, stencil);
     if ((flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) && TwinActive(dev)) TwinClear(dev, count, rects, flags, z, stencil);
     return hr;
@@ -951,6 +983,7 @@ void Configure() {
            : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : _stricmp(v, "debug-zpack") == 0 ? Ssao::DebugZPack : Ssao::Off;
     if (g_msaa && g_ssao != Ssao::Off) InstallFadeWatch();
+    if (g_msaa && g_ssao != Ssao::Off) InstallVeil();
 }
 
 }  // namespace
@@ -992,6 +1025,11 @@ int ApplyLive(const char* key, const char* value) {
         else g_text.lighting = std::atoi(value) != 0;
         g_reconfigure = true;
         ds2::log().Write("post: %s changed live to %s (from the next frame)", key, value);
+        return 1;
+    }
+    if (!_stricmp(key, "SSAOVeil")) {   // (tests; not in the ini)
+        g_veilWanted = std::atoi(value) != 0;
+        g_reconfigure = true;
         return 1;
     }
     if (!_stricmp(key, "Sharpen")) {
@@ -1090,6 +1128,7 @@ void Reconfigure(IDirect3DDevice9* dev) {
 void Frame(IDirect3DDevice9* dev) {
     if (dev == g_worldDev) radiance::BeginFrame();
     g_worldPass = true;   // the next frame's world follows
+    g_inEffect = false;
     g_depthTaken = false;
     if (MsaaWanted()) {
         InstallMsHooks(dev);
@@ -1103,7 +1142,7 @@ void Frame(IDirect3DDevice9* dev) {
 }
 
 // The 3D world is finished and the interface not drawn yet: anti-alias the back buffer.
-void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc);
+void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc, bool veil);
 
 // The anti-aliasing / sharpening passes: `src` (the multisampled target, or the back buffer itself) is copied to the working texture,
 // the result is drawn into the back buffer `bb` (the target of the last pass; `ms` = src is the multisampled target: the passes need the
@@ -1165,6 +1204,7 @@ void MenuAa(IDirect3DDevice9* dev) {
 void WorldDone(IDirect3DDevice9* dev) {
     if (!dev || dev != g_device) return;
     g_worldPass = false;   // (the interface pass follows: its screen-space draws are left as they are)
+    g_inEffect = false;
     g_worldDev = dev;   // a device that runs the interface pass is a world device (not the front end)
     g_menuArmed = g_menuPending = false;
     // MSAA: the world was drawn into the multisampled twins. From here on, the real back buffer and depth are the game's again.
@@ -1207,11 +1247,19 @@ void WorldDone(IDirect3DDevice9* dev) {
                     LeaveMs(dev, true);
                     ms = false;
                 }
-                if (depth) RunSsao(dev, target, d);
+                // (the target of this frame still holds the world after it has been left)
+                const bool veil = g_veil.on && multisampled | supersampled && SUCCEEDED(dev->StretchRect(g_ms.rt, nullptr, g_colorS, nullptr, supersampled ? D3DTEXF_LINEAR : D3DTEXF_NONE));
+                if (depth) RunSsao(dev, target, d, veil);
             }
             target->Release();
         }
     }
+    if (g_veil.target) {
+        static int frames = 0, draws = 0;
+        draws += g_veil.draws;
+        if (++frames == 300) ds2::log().Detail("post: contact shadows under effects: %d draws a frame from the first effect on", draws / frames);
+    }
+    g_veil.on = false, g_veil.draws = 0;
     g_depthTaken = false;
     g_twinDraws = g_twinClears = 0;
     g_twinTicks = 0;
@@ -1253,7 +1301,8 @@ namespace gfx::post {
 
 // SSAO on the finished world: occlusion from the INTZ depth, two depth-aware blur passes, then multiplied into
 // the back buffer (blend zero, source colour). The depth texture is unbound as depth while it is sampled.
-void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc) {
+// veil: g_color is a copy of the world whose alpha says how much of the surface an effect leaves visible (veil.h).
+void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC& desc, bool veil) {
     D3DMATRIX p{};
     if (FAILED(dev->GetTransform(D3DTS_PROJECTION, &p)) || p._34 == 0.0f) return;   // not a perspective view
     // Where the world is fogged out: the game's fog (read from the device now, before our passes change it) or, without
@@ -1307,7 +1356,9 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
     // The extra colour copy uses the existing post target. Fall back to contact shadows on failure.
     D3DMATRIX view{};
     const bool lit = g_ssao == Ssao::Lit && SUCCEEDED(dev->GetTransform(D3DTS_VIEW, &view)) &&
-                     SUCCEEDED(dev->StretchRect(bb, nullptr, g_colorS, nullptr, D3DTEXF_NONE));
+                     (veil || SUCCEEDED(dev->StretchRect(bb, nullptr, g_colorS, nullptr, D3DTEXF_NONE)));
+    const float cover[4] = {veil ? 1.0f : 0.0f, 0, 0, 0};
+    dev->SetPixelShaderConstantF(10, cover, 1);
     if (lit) dev->SetPixelShaderConstantF(6, &view._11, 3);
     const float fade[4] = {fogStart, fogEnd, farZ, lit ? 1.0f : 0.0f};
     dev->SetPixelShaderConstantF(5, fade, 1);
@@ -1335,6 +1386,7 @@ void RunSsao(IDirect3DDevice9* dev, IDirect3DSurface9* bb, const D3DSURFACE_DESC
         dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
         dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
         dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+        if (veil) Sampler(dev, 0, g_color, D3DTEXF_POINT);
         Pass(dev, bb, false, g_fullVS, g_applyPS);
     } else {
         Pass(dev, bb, false, g_fullVS, g_debugPS);

@@ -30,10 +30,16 @@
 
 bool InstallScriptStore();                  // scriptstore.cpp
 void ScriptStoreFrame();
+void InstallEffectStore();                       // effectstore.cpp
+void EffectStoreFrame();
+void InstallCubeMaps();                          // cubemaps.cpp
 void LogScriptStore(const char* when);
 void ScriptStoreMenu();
 void InstallFileMaps();                     // filemaps.cpp
 void LogFileMaps(const char* when);
+void InstallContentIndex();                      // contentindex.cpp
+void InstallLoadingPause();                      // loadingpause.cpp
+void LogContentIndex();
 void InstallAvailableCheck();               // availablecheck.cpp
 void ScriptStoreAnyOrder(bool on);
 bool ScriptStoreGameOrder();
@@ -257,12 +263,14 @@ bool g_store, g_menuSeen;
 
 void OnFrame(IDirect3DDevice9*) {
     if (g_store) ScriptStoreFrame();
+    EffectStoreFrame();
     if (g_menuDone || GetCurrentThreadId() != g_mainThread || !InMenu()) return;
     if (!g_menuSeen) {
         g_menuSeen = true;
         ScriptStoreMenu();
         if (g_store) LogScriptStore("before the main menu");
         LogFileMaps("before the main menu");
+        LogContentIndex();
     }
     const LONGLONG t0 = Now();
     while (g_next < g_effects.size()) {
@@ -333,6 +341,10 @@ void InstallFastStart() {
     g_getState = reinterpret_cast<GetState_t>(GetProcAddress(exe, "?GetCurrentState@WorldState@@QBE?AW4eWorldState@@XZ"));
     InstallFileMaps();
     InstallAvailableCheck();
+    InstallContentIndex();
+    InstallLoadingPause();
+    InstallEffectStore();
+    InstallCubeMaps();
     g_store = InstallScriptStore();
     if (!ScriptStoreGameOrder()) InstallEffects();
 }

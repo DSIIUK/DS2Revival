@@ -370,6 +370,19 @@ inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk);
 // IDirect3D9::CreateDevice and IDirect3DDevice9::Reset (the ds2dev harness hooks the same slots; see vtable_hook.h)
 inline ds2::VtableHook g_createDeviceHook(16, reinterpret_cast<void*>(HookCreateDevice));
 inline ds2::VtableHook g_resetHook(16, reinterpret_cast<void*>(HookReset));
+
+// IDirect3D9::GetAdapterModeCount. At its start the game lists the display modes with `for (n = 0; n < GetAdapterModeCount(...); ++n)`, and Direct3D
+// asks the driver for the whole list at every call: 187 modes of a 3440x1440 screen, 1.1 ms each, 0.25 s in all. The answer is kept for a moment.
+using GetAdapterModeCount_t = UINT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DFORMAT);
+inline UINT STDMETHODCALLTYPE HookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT format);
+inline ds2::VtableHook g_modeCountHook(6, reinterpret_cast<void*>(HookGetAdapterModeCount));
+inline UINT STDMETHODCALLTYPE HookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT format) {
+    static thread_local struct { IDirect3D9* d3d; UINT adapter; D3DFORMAT format; DWORD tick; UINT count; } last;
+    const DWORD now = GetTickCount();
+    if (last.d3d != d3d || last.adapter != adapter || last.format != format || now - last.tick > 200)
+        last = {d3d, adapter, format, now, g_modeCountHook.Original<GetAdapterModeCount_t>(d3d)(d3d, adapter, format)};
+    return last.count;
+}
 inline Direct3DCreate9_t g_Direct3DCreate9 = nullptr;
 inline Radar_t g_radar = nullptr;
 inline bool g_haveDevice = false, g_havePresent = false, g_haveWorld = false;
@@ -609,7 +622,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
 inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = flip::Wanted() ? flip::CreateD3D() : nullptr;   // FlipModel: a Direct3D 9Ex object
     if (!d3d) d3d = g_Direct3DCreate9(sdk);
-    if (d3d) g_createDeviceHook.Install(d3d);
+    if (d3d) g_createDeviceHook.Install(d3d), g_modeCountHook.Install(d3d);
     return d3d;
 }
 

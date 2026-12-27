@@ -22,6 +22,10 @@ namespace glow {
 void Install(const ds2::Ini& ini);
 int ApplyLive(const char* key, const char* value);
 }
+namespace water {
+void Install(const ds2::Ini& ini);
+int ApplyLive(const char* key, const char* value);
+}
 namespace post {
 int ApplyLive(const char* key, const char* value);
 void Read(const ds2::Ini& ini);
@@ -62,6 +66,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);   // [Graphics]; older files keep the keys in [Display] (read as the fallback)
     gfx::glow::Install(ini);   // code patch too (FinerGlow)
+    gfx::water::Install(ini);   // the same (FinerWater)
     gfx::tweaks::Configure(ini);   // the code patches (Shaders, PortraitFix, the shadows) and the sampler settings
     gfx::post::Read(ini);
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Graphics");
@@ -94,6 +99,7 @@ extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* ke
     if (_stricmp(section, "Graphics") != 0) return 0;
     int r = gfx::tweaks::ApplyPatchLive(key, value);   // code patches: no Direct3D needed
     if (r == 0) r = gfx::glow::ApplyLive(key, value);
+    if (r == 0) r = gfx::water::ApplyLive(key, value);
     if (r != 0) return r;
     r = gfx::post::ApplyLive(key, value);
     if (r == 0) r = gfx::tweaks::ApplyLive(key, value);

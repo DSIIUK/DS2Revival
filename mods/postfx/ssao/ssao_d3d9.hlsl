@@ -108,6 +108,7 @@ sampler2D localMap : register(s3);  // bins, reduced lights, then irradiance
 sampler2D mirrorMap : register(s4); // resolved world, then reflected colour
 sampler2D glowMap : register(s5);
 sampler2D sceneDepth : register(s6);
+float4 veil : register(c10);  // x: 1 = the alpha of the scene copy is the share of the surface that an effect leaves visible
 float4 mood : register(c9); // DS2 fog colour, auxiliary field available
 static const float2 grid = float2(384,216);
 
@@ -272,14 +273,17 @@ float4 ReflectPS(float2 uv:TEXCOORD0):COLOR {
 
 float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
     float4 field=tex2Dlod(aoTex,float4(uv,0,0));
-    if(fogFade.w<.5) return float4(field.rrr,1);
     float4 scene=tex2Dlod(depthTex,float4(uv,0,0));
+    // Smoke, a spell or a name in front of the surface: the shadow belongs to what is behind it (mods/postfx/veil.h).
+    float seen=veil.x>.5 ? scene.a : 1;
+    field.r=lerp(1,field.r,seen);
+    if(fogFade.w<.5) return float4(field.rrr,1);
     float3 c=scene.rgb;
     float3 key=field.b*float3(.61,.44,.25);
     float3 sky=field.a*float3(.035,.095,.20);
     float luma=dot(mood.rgb,float3(.299,.587,.114));
     float3 climate=lerp(1,clamp(mood.rgb/max(luma,.07),.55,1.55),.62);
-    float3 gain=(key*climate+sky*lerp(1,climate,.5))*(.59+.88*luma)*field.r*field.r;
+    float3 gain=(key*climate+sky*lerp(1,climate,.5))*(.59+.88*luma)*field.r*field.r*seen;
     float3 result=c*field.r+c*(1-c)*gain;
     [branch] if(mood.a>.5) {
         float z=ViewZ(tex2Dlod(sceneDepth,float4(uv,0,0)).r);
