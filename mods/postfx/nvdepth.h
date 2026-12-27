@@ -18,6 +18,8 @@ inline Resource_t g_register = nullptr, g_unregister = nullptr;
 inline StretchRectEx_t g_stretch = nullptr;
 inline IDirect3DSurface9* g_from = nullptr;   // registered with the driver while set (no references held: Release() comes before theirs)
 inline IDirect3DTexture9* g_to = nullptr;
+inline IDirect3DDevice9* g_real = nullptr;    // Direct3D's own device (no reference held either)
+inline const char* g_why = "";               // why the copy is not used, for the log
 
 inline bool Load() {
     static bool tried = false;
@@ -35,7 +37,8 @@ inline bool Load() {
 }
 
 // The driver looks inside the objects it is given. With a replacement d3d9.dll in the game folder (DXVK, ReShade, RTX Remix) they are not
-// Microsoft's: true only when the object's code is in the d3d9.dll of the Windows folder. (QueryInterface: a method nobody here hooks.)
+// Microsoft's: true only when the code of the device that made them is in the d3d9.dll of the Windows folder. (Its QueryInterface: a method nobody here
+// hooks. That of textures and surfaces is hooked by [Fixes] SkipDeviceLock.)
 inline bool Native(IUnknown* object) {
     HMODULE module = nullptr;
     const auto code = static_cast<LPCWSTR>((*reinterpret_cast<void***>(object))[0]);
@@ -50,19 +53,30 @@ inline bool Native(IUnknown* object) {
 inline void Release() {
     if (g_from) g_unregister(g_from);
     if (g_to) g_unregister(g_to);
-    g_from = nullptr, g_to = nullptr;
+    g_from = nullptr, g_to = nullptr, g_real = nullptr;
 }
 
-inline bool Use(IDirect3DDevice9* dev, IDirect3DSurface9* from, IDirect3DTexture9* to) {
+// The device the game and we draw with can be our own wrapper (borderless with FlipModel=1, the default: mods/common/d3dproxy.h), which the driver must
+// not be given. A surface always names the device that really made it. v1.6.2 to v1.6.3-beta5 tested the wrapper and the hooked surfaces themselves, so
+// the copy was never used in the default window mode (R60).
+inline bool Use(IDirect3DSurface9* from, IDirect3DTexture9* to) {
     Release();
-    if (!from || !to || !Native(dev) || !Native(from) || !Native(to) || !Load()) return false;
+    const auto no = [](const char* why) { return g_why = why, false; };
+    IDirect3DDevice9 *real = nullptr, *other = nullptr;
+    if (from) from->GetDevice(&real);
+    if (to) to->GetDevice(&other);
+    if (real) real->Release();   // (it lives as long as its surfaces)
+    if (other) other->Release();
+    if (!real || real != other || !Native(real)) return no("Direct3D is not Windows' own");
+    if (!Load()) return no("nvapi.dll does not offer it");
+    g_real = real;
     if (g_register(from) == 0) g_from = from;
     if (g_register(to) == 0) g_to = to;
     if (g_from && g_to) return true;
     Release();
-    return false;
+    return no("the driver does not take the depth buffer");
 }
 
-inline int Copy(IDirect3DDevice9* dev) { return g_stretch(dev, g_from, nullptr, g_to, nullptr, D3DTEXF_POINT); }
+inline int Copy() { return g_stretch(g_real, g_from, nullptr, g_to, nullptr, D3DTEXF_POINT); }
 
 }  // namespace nvdepth

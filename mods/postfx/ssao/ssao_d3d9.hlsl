@@ -40,6 +40,17 @@ static const float2 kDirs[12] = {
 // while the camera moves. The pattern repeats every 90 degrees, so the angles cover just that.
 static const float kTile[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
+// The view distance of one pixel out of each step x step block, for the samples around a pixel: they lie dozens of pixels apart, and in the full depth
+// buffer every one of them is a cache miss.
+sampler2D farTex : register(s2);
+float4 farGrid : register(c19);   // step, 1/step, 1/width and 1/height of the small map
+
+float4 FarPS(float2 uv : TEXCOORD0) : COLOR {
+    float2 texel = floor(uv / farGrid.zw) * farGrid.x + floor(farGrid.x * 0.5);
+    float d = tex2Dlod(depthTex, float4((texel + 0.5) * rtMetrics.xy, 0, 0)).r;
+    return d < 0.99999 ? ViewZ(d) : 1e6;
+}
+
 float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;
     if (d >= 0.99999) return float4(1, 1, 0, 0);                 // nothing drawn (far plane)
@@ -58,18 +69,23 @@ float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     float2 screenRadius = params.x * proj.xy / p.z * 0.5;        // radius in uv units at this depth
     float occlusion = 0;
     float2 cell = floor(frac(uv * rtMetrics.zw / 4) * 4);
-    float jitter = (kTile[cell.y * 4 + cell.x] + 0.5) / 16 * 1.5707963;
+    float tile = kTile[cell.y * 4 + cell.x];
+    float jitter = (tile + 0.5) / 16 * 1.5707963;
     float2x2 rot = float2x2(cos(jitter), -sin(jitter), sin(jitter), cos(jitter));
     for (int i = 0; i < 12; ++i) {
-        float scale = (i % 3 + 1) / 3.0;                         // three rings
+        // Three rings, each a third of the radius wide: where in its ring a sample lies differs from pixel to pixel of the tile and among the four of a
+        // ring. On three fixed circles everything small and upright stood in three visible circles of shadow.
+        float scale = (i % 3 + 0.5 + frac(tile * 0.4375 + i / 3 * 0.25 + 0.03125)) / 3.0;
         float2 suv = uv + mul(rot, kDirs[i]) * screenRadius * scale * float2(1, -1);
-        float sd = tex2Dlod(depthTex, float4(suv, 0, 0)).r;
-        float3 s = ViewPos(suv) - p;
+        float2 cellAt = floor(suv * rtMetrics.zw * farGrid.y);
+        float sz = tex2Dlod(farTex, float4((cellAt + 0.5) * farGrid.zw, 0, 0)).r;
+        suv = (cellAt * farGrid.x + floor(farGrid.x * 0.5) + 0.5) * rtMetrics.xy;   // the pixel this distance belongs to
+        float3 s = float3((suv.x * 2 - 1) * sz / proj.x, (1 - suv.y * 2) * sz / proj.y, sz) - p;
         float dist = length(s);
         float ao = max(dot(n, s / max(dist, 1e-4)) - params.z, 0) * saturate(1 - dist / params.x);
         // Empty pixels (sky, beyond the far plane) occlude nothing: read as a surface at the far plane they would shade the ground along the horizon in a
         // dark band. Nor does anything outside the screen: its depth is not known, and the border's depth in its place shades the screen's edges.
-        bool known = sd < 0.99999 && all(abs(suv - 0.5) <= 0.5);
+        bool known = sz < 1e5 && all(abs(suv - 0.5) <= 0.5);
         occlusion += known ? ao : 0;
     }
     occlusion = saturate(occlusion / 12 * params.y);
@@ -88,7 +104,7 @@ float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     return float4(1 - occlusion, ViewZ(d) / 128, lobes);
 }
 
-float4 BlurPS(float2 uv : TEXCOORD0) : COLOR {
+float4 Blur(float2 uv) {
     float4 c = tex2Dlod(aoTex, float4(uv, 0, 0));
     float3 sum = c.rba;
     float wsum = 1;
@@ -101,6 +117,17 @@ float4 BlurPS(float2 uv : TEXCOORD0) : COLOR {
     }
     return float4(sum.x / wsum, c.g, sum.yz / wsum);
 }
+float4 BlurPS(float2 uv : TEXCOORD0) : COLOR { return Blur(uv); }
+
+// The second blur and the shadow's last step in one: what is left of the shadow behind smoke, a spell or a name (mods/postfx/veil.h; the picture's alpha is the
+// share of the surface that can still be seen). DarkenPS multiplies it into the picture (blend state).
+sampler2D pictureTex : register(s2);
+float4 BlurSeenPS(float2 uv : TEXCOORD0) : COLOR {
+    float4 c = Blur(uv);
+    c.r = lerp(1, c.r, tex2Dlod(pictureTex, float4(uv, 0, 0)).a);
+    return c;
+}
+float4 DarkenPS(float2 uv : TEXCOORD0) : COLOR { return float4(tex2Dlod(aoTex, float4(uv, 0, 0)).rrr, 1); }
 
 // The small material field is in view space. Empty pixels have z=0.
 sampler2D materialMap : register(s2);

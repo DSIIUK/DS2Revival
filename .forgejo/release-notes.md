@@ -1,6 +1,6 @@
-# DS2 Revival {tag} · Clearer water, no contact shadows over smoke, and two fixes for beta 4
+# DS2 Revival {tag} · Contact shadows that cost far less, above all on NVIDIA cards
 
-This is a test build, and this page lists what changed since [v1.6.3-beta4]({repo_url}/releases/tag/v1.6.3-beta4). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
+This is a test build, and this page lists what changed since [v1.6.3-beta5]({repo_url}/releases/tag/v1.6.3-beta5). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
 
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
@@ -8,31 +8,23 @@ This is a test build, and this page lists what changed since [v1.6.3-beta4]({rep
 
 On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-## Fixed
+## Faster
 
-- **No more crash when Windows runs out of memory.** Since beta 4 the mod keeps the game's compiled scripts for the next start. If Windows had no memory left while they were being written, the game stopped. We saw this once on our own PC. The mod now skips the writing and the game goes on.
-- **The first start after an update writes far less.** Beta 4 wrote the kept scripts about 40 times in two seconds, now it is once or twice.
-- **Contact shadows no longer show through smoke, spells and names.** The dark edges in corners and under objects were drawn on top of everything in front of them. This works with the default anti-aliasing. With `AntiAliasing=off` or `smaa` they still show through.
+We measured these in one scene per game on an RTX 4070 at 4K, with the default settings and no frame limit, and compared them with beta 5. With a frame limit, the graphics card simply has less to do.
+
+- **NVIDIA cards: more than twice the frame rate where the graphics card is the limit.** Dungeon Siege II went from about 150 to 350 frames per second, and Broken World from about 140 to 385. To know where the contact shadows belong, the mod drew the whole world a second time. v1.6.2 announced a faster method for NVIDIA cards, but it never worked in the default window mode. That was our mistake, and it works now.
+- **NVIDIA cards with DXVK** no longer draw the world twice either. Both games now draw more than 300 frames per second, about three times as many as before. The mod tests the new method on your card first and keeps the old one if the test fails.
+- **Contact shadows are cheaper on every card.** The calculation itself takes about a third less time on our AMD card (RX 7900 XTX, 3440x1440). The effect on the frame rate is much smaller there, because AMD cards never drew the world twice.
 
 ## Better picture
 
-- **Clearer water and ice** (on by default). What you see below the surface is drawn at twice the width and height, so stones and plants under water are no longer a smear. Waves and colours stay the same. We could not measure a cost. To go back, set **Water and ice detail** under **Options → Revival → Image quality** to **The game's own**.
-
-## Faster
-
-- **Compiled shaders are kept too**, next to the scripts in `scripts\cache`. Together with a faster way to load the reflections on water, this saves about 0.15 seconds at the start and again when you load a game.
-- **A shorter start.** On our test PC the main menu came about 0.5 seconds earlier in Dungeon Siege II and 0.7 seconds earlier in Broken World than with beta 4.
-- **Faster character animation, second step.** It saves another 4% of the processor's work per frame in a fight, and the result is identical to the game's own.
-
-## Safer loading
-
-- **Safer loading thread** (Game fixes, on by default). The game loads textures and objects in the background and guards its lists with a lock. That lock has a very small gap, in which the game can read a list while it is being changed. The mod closes it. We found this in the game's code. We do not know whether it caused any crash that a player reported.
+- **Contact shadows without rings.** Characters and barrels stood in faint circles of shadow. The shadow is even now, and just as strong as before.
 
 ## Please test
 
-We tested this in both games on Windows, in single player and multiplayer, on one AMD and one NVIDIA card. Reports help most about the first start after switching the PC on, games on a hard disk, translated games, Intel graphics and the Steam Deck. If a game does not start, set `FastStart=0` in `DS2Revival.ini` and tell us whether that helps. If water or smoke looks wrong, please send a screenshot and tell us which graphics card you have. Please send us `scripts\logs\DS2Revival.log` from the game folder with your report.
+We ran both games on an RTX 4070 through several regions and back to the main menu, and Dungeon Siege II also with DXVK. We also played both games in multiplayer between two copies on one PC, and tried both briefly on Linux with an AMD card. Dungeon Siege II ran on Intel graphics for the first time, but only with DXVK in Windows. Reports help most from **Intel graphics without DXVK** and from **Linux with an NVIDIA card**, because we have tested neither. If shadows look wrong or flicker, please send a screenshot, tell us which graphics card you have, and send us `scripts\logs\DS2Revival.log` from the game folder. Until then you can turn off **Options → Revival → Image quality → Contact shadows**.
 
-**Still in this build from the earlier test builds:** the game starts three times as fast, optional cleaner shadows, the preset HD UI and steady motion on PCs that have been on for days ([v1.6.3-beta4]({repo_url}/releases/tag/v1.6.3-beta4)). Faster ground in Broken World and inventory pages that keep every item ([v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3)). The fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
+**Still in this build from the earlier test builds:** clearer water and ice, no contact shadows over smoke, a shorter start and two fixes for beta 4 ([v1.6.3-beta5]({repo_url}/releases/tag/v1.6.3-beta5)). The game starts three times as fast, optional cleaner shadows, the preset HD UI and steady motion on PCs that have been on for days ([v1.6.3-beta4]({repo_url}/releases/tag/v1.6.3-beta4)). Faster ground in Broken World and inventory pages that keep every item ([v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3)). The fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
 
 ## If Windows blocks the plugins
 

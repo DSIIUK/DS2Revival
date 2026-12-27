@@ -7,7 +7,7 @@ after changing the .hlsl.
 import glob, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENTRIES = [('FullscreenVS', 'vs_3_0'), ('AoPS', 'ps_3_0'), ('BlurPS', 'ps_3_0'), ('ApplyPS', 'ps_3_0'),
+ENTRIES = [('FullscreenVS', 'vs_3_0'), ('AoPS', 'ps_3_0'), ('FarPS', 'ps_3_0'), ('BlurPS', 'ps_3_0'), ('BlurSeenPS', 'ps_3_0'), ('DarkenPS', 'ps_3_0'), ('ApplyPS', 'ps_3_0'),
            ('DebugPS', 'ps_3_0'), ('BinPS', 'ps_3_0'), ('MergePS', 'ps_3_0'),
            ('BloomPS', 'ps_3_0'), ('HaloPS', 'ps_3_0'), ('LightPS', 'ps_3_0'), ('ReflectPS', 'ps_3_0')]
 

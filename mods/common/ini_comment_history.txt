@@ -2937,3 +2937,11 @@
 ; What you see through water and ice is drawn small first (512x256 for water) and blurs when it is stretched over the screen.
 ; A number = how wide that picture is: 1024 (default), or 2048;
 ; 0 = the game's own size.
+
+; Ambient occlusion (SSAO): soft shading where surfaces meet - corners, the foot of walls, under overhangs.
+; on = contact shadows only (default).
+; lit = contact shadows plus directional light and sky fill tinted by the area's fog colour.
+; With HD material lighting enabled, compatible mods can also cast local light and shadows, bloom and reflect nearby scenery.
+; off = no contact shadows.
+; For testing, debug-depth shows depth and debug-ao shows occlusion.
+; On NVIDIA cards, contact shadows with MSAA are slower when ReShade's d3d9.dll is in the game folder.
