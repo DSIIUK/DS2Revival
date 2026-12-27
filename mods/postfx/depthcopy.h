@@ -26,37 +26,47 @@ inline HRESULT Run(IDirect3DDevice9* dev, IDirect3DSurface9* from, IDirect3DSurf
     return hr;
 }
 
-// Two halves with different depths go through the copy, are read by a plain textured draw and compared. The caller restores the device's states.
+// Read the two depths back with a plain textured draw. Also used on the enlarged SSAA buffer.
+inline bool ReadHalves(IDirect3DDevice9* dev, IDirect3DTexture9* tex, HRESULT hr, char (&why)[96]);
+
 inline bool Test(IDirect3DDevice9* dev, D3DFORMAT format, D3DMULTISAMPLE_TYPE samples, char (&why)[96]) {
     constexpr UINT kSize = 64;
-    IDirect3DSurface9 *color = nullptr, *from = nullptr, *mid = nullptr, *to = nullptr, *shown = nullptr, *read = nullptr;
+    IDirect3DSurface9 *color = nullptr, *from = nullptr, *mid = nullptr, *to = nullptr;
     IDirect3DTexture9* tex = nullptr;
-    int left = -1, right = -1;
     HRESULT hr = dev->CreateRenderTarget(kSize, kSize, D3DFMT_A8R8G8B8, samples, 0, FALSE, &color, nullptr);
     if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(kSize, kSize, format, samples, 0, FALSE, &from, nullptr);
     if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(kSize, kSize, format, D3DMULTISAMPLE_NONE, 0, FALSE, &mid, nullptr);
     if (SUCCEEDED(hr)) hr = dev->CreateTexture(kSize, kSize, 1, D3DUSAGE_DEPTHSTENCIL, static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z')), D3DPOOL_DEFAULT, &tex, nullptr);
     if (SUCCEEDED(hr)) hr = tex->GetSurfaceLevel(0, &to);
-    if (SUCCEEDED(hr)) hr = dev->CreateRenderTarget(kSize, kSize, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &shown, nullptr);
-    if (SUCCEEDED(hr)) hr = dev->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &read, nullptr);
     if (SUCCEEDED(hr)) hr = dev->SetRenderTarget(0, color);
     if (SUCCEEDED(hr)) hr = dev->SetDepthStencilSurface(from);
     if (SUCCEEDED(hr)) {
         const D3DRECT halves[2] = {{0, 0, kSize / 2, kSize}, {kSize / 2, 0, kSize, kSize}};
-        dev->Clear(1, &halves[0], D3DCLEAR_ZBUFFER, 0, 0.25f, 0);
-        dev->Clear(1, &halves[1], D3DCLEAR_ZBUFFER, 0, 0.75f, 0);
-        hr = Run(dev, from, mid, to);
+        hr = dev->Clear(1, &halves[0], D3DCLEAR_ZBUFFER, 0, 0.25f, 0);
+        if (SUCCEEDED(hr)) hr = dev->Clear(1, &halves[1], D3DCLEAR_ZBUFFER, 0, 0.75f, 0);
+        if (SUCCEEDED(hr)) hr = Run(dev, from, mid, to);
     }
+    const bool ok = ReadHalves(dev, tex, hr, why);
+    Drop(color), Drop(from), Drop(mid), Drop(to), Drop(tex);
+    return ok;
+}
+
+inline bool ReadHalves(IDirect3DDevice9* dev, IDirect3DTexture9* tex, HRESULT hr, char (&why)[96]) {
+    constexpr UINT kSize = 64;
+    IDirect3DSurface9 *shown = nullptr, *read = nullptr;
+    int left = -1, right = -1;
+    if (SUCCEEDED(hr)) hr = dev->CreateRenderTarget(kSize, kSize, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &shown, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &read, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->SetDepthStencilSurface(nullptr);
+    if (SUCCEEDED(hr)) hr = dev->SetRenderTarget(0, shown);
+    if (SUCCEEDED(hr)) hr = dev->SetTexture(0, tex);
     if (SUCCEEDED(hr)) {
         struct Corner { float x, y, z, w, u, v; };
         constexpr float a = -0.5f, b = kSize - 0.5f;
         const Corner quad[4] = {{a, a, 0, 1, 0, 0}, {b, a, 0, 1, 1, 0}, {a, b, 0, 1, 0, 1}, {b, b, 0, 1, 1, 1}};
-        dev->SetDepthStencilSurface(nullptr);
-        dev->SetRenderTarget(0, shown);
         dev->SetVertexShader(nullptr);
         dev->SetPixelShader(nullptr);
         dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
-        dev->SetTexture(0, tex);
         const DWORD states[][2] = {{D3DRS_ZENABLE, D3DZB_FALSE}, {D3DRS_ALPHABLENDENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE}, {D3DRS_STENCILENABLE, FALSE}, {D3DRS_FOGENABLE, FALSE},
             {D3DRS_SCISSORTESTENABLE, FALSE}, {D3DRS_CULLMODE, D3DCULL_NONE}, {D3DRS_COLORWRITEENABLE, 0xF}, {D3DRS_SRGBWRITEENABLE, FALSE}, {D3DRS_CLIPPLANEENABLE, 0}, {D3DRS_SPECULARENABLE, FALSE}};
         for (const auto& s : states) dev->SetRenderState(static_cast<D3DRENDERSTATETYPE>(s[0]), s[1]);
@@ -83,7 +93,7 @@ inline bool Test(IDirect3DDevice9* dev, D3DFORMAT format, D3DMULTISAMPLE_TYPE sa
         }
     }
     sprintf_s(why, "0x%08lX, depths %d and %d of 64 and 191", static_cast<unsigned long>(hr), left, right);
-    Drop(color), Drop(from), Drop(mid), Drop(to), Drop(tex), Drop(shown), Drop(read);
+    Drop(shown), Drop(read);
     return SUCCEEDED(hr) && std::abs(left - 64) <= 2 && std::abs(right - 191) <= 2;
 }
 

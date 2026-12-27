@@ -97,6 +97,48 @@ bool Project(IDirect3DDevice9* d, const D3DMATRIX& w, const D3DMATRIX& v, const 
     return true;
 }
 
+// The game shows its hall on a flat sheet that stands a little askew to the eye: its left edge leans by some 36 pixels at 3440x1440. Plane is that sheet's
+// exact mapping (texture coordinate -> screen, with the perspective), so whatever is laid beside the picture continues on the same sheet.
+struct Plane {
+    double h[8];
+    void At(double u, double v, float* x, float* y, float* rhw) const {
+        const double w = h[6] * u + h[7] * v + 1;
+        *x = static_cast<float>((h[0] * u + h[1] * v + h[2]) / w);
+        *y = static_cast<float>((h[3] * u + h[4] * v + h[5]) / w);
+        *rhw = static_cast<float>(1 / w);
+    }
+};
+// The least-squares sheet through the mesh's vertices. False when they do not lie on one (more than two pixels off).
+bool FitPlane(const float* us, const float* vs, const float* xs, const float* ys, int n, Plane* out) {
+    double a[8][9] = {};
+    for (int i = 0; i < n; ++i) {
+        const double u = us[i], v = vs[i], x = xs[i], y = ys[i];
+        const double rows[2][9] = {{u, v, 1, 0, 0, 0, -u * x, -v * x, x}, {0, 0, 0, u, v, 1, -u * y, -v * y, y}};
+        for (const auto& r : rows)
+            for (int j = 0; j < 8; ++j)
+                for (int k = 0; k < 9; ++k) a[j][k] += r[j] * r[k];
+    }
+    for (int c = 0; c < 8; ++c) {
+        int p = c;
+        for (int r = c + 1; r < 8; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[p][c])) p = r;
+        if (std::fabs(a[p][c]) < 1e-12) return false;
+        if (p != c) std::swap(a[p], a[c]);
+        for (int r = 0; r < 8; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c] / a[c][c];
+            for (int k = c; k < 9; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int i = 0; i < 8; ++i) out->h[i] = a[i][8] / a[i][i];
+    for (int i = 0; i < n; ++i) {
+        float x, y, w;
+        out->At(us[i], vs[i], &x, &y, &w);
+        if (std::fabs(x - xs[i]) > 2 || std::fabs(y - ys[i]) > 2) return false;
+    }
+    return true;
+}
+
 bool LinearFit(const float* uv, const float* s, int n, float* a, float* b) {
     double mu = 0, ms = 0;
     for (int i = 0; i < n; ++i) mu += uv[i], ms += s[i];
@@ -269,6 +311,8 @@ void Extend(IDirect3DDevice9* d, INT base, UINT minIdx, UINT numVerts) {
         ds2::log().Write("bwbackdrop: %d vertices, u %.3f..%.3f -> x %.1f..%.1f (fit x = %.1f + %.1f u), v fit y = %.1f + %.1f v; window %dx%d", n, umin, umax, xl, xr,
                          fu.ax, fu.bx, fv.ay, fv.by, winW, winH);
     }
+    if (g_logDetail && g_logged < 2)
+        for (int i = 0; i < n; ++i) ds2::log().Write("bwbackdrop:   vertex %2d: u %.4f v %.4f -> x %.2f y %.2f (fit x %.2f y %.2f)", i, us[i], vs[i], xs[i], ys[i], fu.ax + fu.bx * us[i], fv.ay + fv.by * vs[i]);
     if (xl <= 1.0f && xr >= winW - 1.0f) {   // already covers the window
         tex->Release();
         return;
@@ -290,7 +334,9 @@ void Extend(IDirect3DDevice9* d, INT base, UINT minIdx, UINT numVerts) {
         const float y0 = 0, y1 = H;
         const float span = xr - xl;
         if (g_look == Look::Hall) {
-            Hall(d, fu, fv, xl, xr, W, H);
+            Plane plane;
+            const bool flat = FitPlane(us, vs, xs, ys, n, &plane);
+            Hall(d, fu, fv, xl, xr, W, H, flat ? &plane : nullptr, umin * 1024, umax * 1024);
         } else if (g_look == Look::Mirror) {
             d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_MIRROR);
             d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);

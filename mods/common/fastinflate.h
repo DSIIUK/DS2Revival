@@ -273,9 +273,11 @@ struct Inflater {
     inflate::Tables tables;
     BYTE* copy = nullptr;
     size_t room = 0;
+    bool copied = false;   // the last call got as far as the copy
     ~Inflater() { delete[] copy; }
 
     int All(BYTE* out, size_t outSize, const BYTE* in, size_t inSize) {
+        copied = false;
         if (inSize > 64u << 20) return -1;
         if (room < inSize + inflate::kPad) {
             delete[] copy;
@@ -284,8 +286,11 @@ struct Inflater {
         }
         std::memcpy(copy, in, inSize);
         std::memset(copy + inSize, 0, inflate::kPad);
+        copied = true;
         return inflate::Decode(out, outSize, copy, inSize, tables);
     }
+    // The packed data of a call that failed, as it was before.
+    const BYTE* Packed(const BYTE* in) const { return copied ? copy : in; }
 };
 
 #ifdef __clang__

@@ -199,8 +199,8 @@ float WantedFov(float gameFov, float aspect) {
 }
 
 // ---- the view kept across a load or a teleport ---------------------------------------------------------
-// World states (the eWorldState table, tools/ds2state.py): 12 = loading_save_game, 19 = teleport.
-constexpr int kStateLoadingSave = 12, kStateTeleport = 19;
+// World states (the eWorldState table, tools/ds2state.py): 12 = loading_save_game, 18 = ingame_movie, 19 = teleport, 42 = mp_ingame.
+constexpr int kStateLoadingSave = 12, kStateMovie = 18, kStateTeleport = 19, kStateMpIngame = 42;
 using ThisRet_t = int(__fastcall*)(void* self, void* edx);
 using InGameInteractive_t = unsigned char(__cdecl*)(int state);
 using GetCamera_t = void*(__fastcall*)(void* engine, void* edx);
@@ -215,6 +215,10 @@ namespace view {
 enum Phase { Out, Settle, Applying, Watch };
 Phase phase = Out;
 bool wasIn = false, haveRef = false, tracking = false, kept = false;
+// R63: the first time a hero is in the world as the host of a multiplayer game, the opening movie starts before the game has placed the camera.
+// It stands 1 m from the hero, nearer than the game lets any player go, and is then only pushed out to the shortest distance (3 m) instead of the
+// map's own start view, which the joiner gets. (The original does the same.) unplaced: seen during such a movie; farStart: being put right.
+bool unplaced = false, farStart = false;
 int stable = 0, holdoff = 0;
 DWORD t0 = 0;
 float prevD = 0, prevE = 0, prevT[3];
@@ -225,6 +229,16 @@ int logged = 0;
 
 void Note(const char* fmt, float a, float b, float c = 0, float d = 0) {
     if (logged < 60) ++logged, ds2::log().Detail(fmt, a, b, c, d);
+}
+
+// The game's own limits of the distance (the map's camera block; the longest one is also where the camera starts). The shortest one lies behind the longest.
+float Shortest(void* cam) {
+    float v = F(cam, o_maxDist + 4);
+    return v > 0.5f && v < F(cam, o_maxDist) ? v : 0.0f;
+}
+float Farthest(void* cam) {
+    CamState& st = StateOf(cam);
+    return st.zoomOn ? st.maxDist.Base(F(cam, o_maxDist)) : F(cam, o_maxDist);   // without MaxZoom
 }
 
 float Elevation(const float* c, const float* t, float* dist) {
@@ -240,15 +254,16 @@ void Step(void* cam) {
     void* ui = g_uiCamera();
     if (!ws || !ui) return;
     int state = g_currentState(ws, nullptr);
-    if (!(g_inGameInteractive(state) & 0xFF)) {   // a menu, a loading screen, a cutscene
-        wasIn = false;
-        phase = Out;
-        return;
-    }
     const float* c = &F(cam, o_camPos);
     const float* t = &F(cam, o_targetPos);
     float dist, elev = Elevation(c, t, &dist);
     int mode = *reinterpret_cast<int*>(ui);
+    if (!(g_inGameInteractive(state) & 0xFF)) {   // a menu, a loading screen, a cutscene
+        wasIn = false;
+        phase = Out;
+        if (state == kStateMovie && mode == 5 && dist < Shortest(cam) - 0.3f) unplaced = true;
+        return;
+    }
     float& pendZoom = F(ui, o_uiZoom);
     float& pendPitch = F(ui, o_uiPitch);
     bool modeOk = mode == 5 || mode == 7;   // the game's own modes; the others are tools and cutscene movers
@@ -259,7 +274,12 @@ void Step(void* cam) {
         stable = 0;
         t0 = now;
         prevD = prevE = 1e9f;
-        if (prev == kStateLoadingSave || prev == kStateTeleport) {
+        farStart = state == kStateMpIngame && prev == kStateMovie && unplaced && dist < Shortest(cam) + 0.1f;
+        if (state == kStateMpIngame) unplaced = false;
+        if (farStart) {
+            phase = Settle;
+            Note("camera: the opening movie came before the start view: distance %.1f m, pitch %.1f deg", dist, elev);
+        } else if (prev == kStateLoadingSave || prev == kStateTeleport) {
             phase = Settle;
             Note("camera: arrival after world state %.0f: distance %.1f m, pitch %.1f deg", static_cast<float>(prev), dist, elev);
         } else {
@@ -280,7 +300,8 @@ void Step(void* cam) {
             if ((stable >= 3 && modeOk) || give) {
                 float wantD = 0, wantE = 0;
                 if (!give) {
-                    if (g_keepView && kept) wantD = keptD, wantE = keptE;
+                    if (farStart) wantD = Farthest(cam);
+                    else if (g_keepView && kept) wantD = keptD, wantE = keptE;
                     else wantD = g_startDistance, wantE = g_startPitch;
                 }
                 if (wantD > 0 || wantE > 0) {
@@ -501,12 +522,6 @@ void InstallCamera(const ds2::Ini& ini) {
     if (g_startPitch < 1.0f) g_startPitch = 0;
     if (g_startPitch > 89.0f) g_startPitch = 89.0f;
     widescreen::viewdist::Configure(ini);
-    bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
-    bool wantView = g_keepView || g_startDistance > 0 || g_startPitch > 0;
-    if (!(g_maxZoom > 1.0f) && !g_minPitch && !g_maxPitch && !g_fovMode && !(g_zoomStep > 0) && !photo && !wantView && !(g_fogExtra > 0) &&
-        !widescreen::viewdist::Wanted())
-        return;
-
     o_fov = GetterOffset("?GetFieldOfView@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_minAz = GetterOffset("?GetMinAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
@@ -535,7 +550,7 @@ void InstallCamera(const ds2::Ini& ini) {
         if (!o_zoomStep || !g_uiCamera) ds2::log().Write("SKIP camera: ZoomStep (UICamera zoom code not as expected)");
     }
 
-    if (wantView) {
+    {   // the view memory, and the host's start view (always: no option belongs to it)
         // UICamera::MouseDeltaZ ends "lea eax,[esi+disp32]; fld st0; fadd dword [eax]": that is the pending zoom; the pending pitch sits 0x10 before it
         // (the camera integrator, Steam 0x45d1a1, reads them at +0x1e4 / +0x1f4; Broken World has the same layout).
         auto z = reinterpret_cast<const BYTE*>(GetProcAddress(exe, "?MouseDeltaZ@UICamera@@QAEMH@Z"));
@@ -558,6 +573,7 @@ void InstallCamera(const ds2::Ini& ini) {
             ds2::log().Write("SKIP camera: KeepView / StartDistance / StartPitch (UICamera pending zoom or a world state export not as expected)");
     }
 
+    const bool photo = widescreen::photo::Wanted();   // photo mode (photo.cpp) needs the same hooks
     // Further zoom needs the fog and far clip moved out with the camera.
     if (g_maxZoom > 1.0f || photo || g_fogExtra > 0) {
         bool fog = DetourAt("55 8B EC 51 D9 45 0C 56 D8 5D 08 8B F1 DF E0 F6 C4 41 7B 60 D9 05 ?? ?? ?? ?? C7 45 FC 00 00 00 00",

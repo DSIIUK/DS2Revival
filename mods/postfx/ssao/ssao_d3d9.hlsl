@@ -18,15 +18,27 @@ float4 axisY : register(c7);
 float4 axisZ : register(c8);
 sampler2D depthTex : register(s0);   // INTZ: r = depth 0..1
 sampler2D aoTex : register(s1);
+float2 depthOffset : register(c20);  // SSAA: centre of the top left sample of each 2x2 block
+
+float DepthAt(float2 uv) {
+    return tex2Dlod(depthTex, float4(uv + depthOffset, 0, 0)).r;
+}
 
 void FullscreenVS(inout float4 position : POSITION, inout float2 texcoord : TEXCOORD0) {
     position.xy += float2(-rtMetrics.x, rtMetrics.y);   // D3D9 half-pixel offset
 }
 
+// Screen rectangles that test the world's stencil must use the enlarged target too.
+// c0 holds the scale and bias from logical pixels to clip space.
+void ScreenVS(inout float4 position : POSITION, inout float4 color : COLOR0, inout float2 uv : TEXCOORD0) {
+    position.xy = position.xy * rtMetrics.xy + rtMetrics.zw;
+    position = float4(position.xyz, 1) / position.w;
+}
+
 float ViewZ(float d) { return proj.w / (d - proj.z); }
 
 float3 ViewPos(float2 uv) {
-    float z = ViewZ(tex2Dlod(depthTex, float4(uv, 0, 0)).r);
+    float z = ViewZ(DepthAt(uv));
     return float3((uv.x * 2 - 1) * z / proj.x, (1 - uv.y * 2) * z / proj.y, z);
 }
 
@@ -47,12 +59,12 @@ float4 farGrid : register(c19);   // step, 1/step, 1/width and 1/height of the s
 
 float4 FarPS(float2 uv : TEXCOORD0) : COLOR {
     float2 texel = floor(uv / farGrid.zw) * farGrid.x + floor(farGrid.x * 0.5);
-    float d = tex2Dlod(depthTex, float4((texel + 0.5) * rtMetrics.xy, 0, 0)).r;
+    float d = DepthAt((texel + 0.5) * rtMetrics.xy);
     return d < 0.99999 ? ViewZ(d) : 1e6;
 }
 
 float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
-    float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;
+    float d = DepthAt(uv);
     if (d >= 0.99999) return float4(1, 1, 0, 0);                 // nothing drawn (far plane)
     float3 p = ViewPos(uv);
     // Face normal (towards the camera) from the neighbour that is nearer in depth on each axis. ddx/ddy take one step for a block of 2x2 pixels,
@@ -130,7 +142,7 @@ float4 BlurSeenPS(float2 uv : TEXCOORD0) : COLOR {
 // The depth of the world into a second depth buffer (post.cpp, SplitDepth). A pixel shader has to write a colour too; it is masked out.
 void DepthPS(float2 uv : TEXCOORD0, out float4 colour : COLOR0, out float depth : DEPTH) {
     colour = 0;
-    depth = tex2Dlod(depthTex, float4(uv, 0, 0)).r;
+    depth = DepthAt(uv);
 }
 
 float4 DarkenPS(float2 uv : TEXCOORD0) : COLOR { return float4(tex2Dlod(aoTex, float4(uv, 0, 0)).rrr, 1); }
@@ -147,7 +159,7 @@ static const float2 grid = float2(384,216);
 
 float4 emitter(float2 uv) {
     float4 m = tex2Dlod(materialMap,float4(uv,0,0));
-    float z = ViewZ(tex2Dlod(depthTex,float4(uv,0,0)).r);
+    float z = ViewZ(DepthAt(uv));
     // Ignore sources hidden behind a closer draw. The two rasters differ in resolution.
     return m.a>0 && abs(m.a-z)<max(.045,z*.016) ? m : 0;
 }
@@ -319,7 +331,7 @@ float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
     float3 gain=(key*climate+sky*lerp(1,climate,.5))*(.59+.88*luma)*field.r*field.r*seen;
     float3 result=c*field.r+c*(1-c)*gain;
     [branch] if(mood.a>.5) {
-        float z=ViewZ(tex2Dlod(sceneDepth,float4(uv,0,0)).r);
+        float z=ViewZ(tex2Dlod(sceneDepth,float4(uv+depthOffset,0,0)).r);
         float2 f=frac(uv*grid-.5);
         float3 cast=0, mirror=0, halo=0;
         float weight=0;
@@ -350,14 +362,14 @@ float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
 
 float4 DebugPS(float2 uv : TEXCOORD0) : COLOR {
     if (debug.x > 1.5) {                                         // debug-zpack: linear view depth in 1/65536 m as a 24-bit number in RGB
-        float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;        // (for offline analysis; white = nothing drawn). Needs AntiAliasing=off
+        float d = DepthAt(uv);                                  // (for offline analysis; white = nothing drawn). Needs AntiAliasing=off
         if (d >= 0.99999) return float4(1, 1, 1, 1);             // and Sharpen=0: later passes would blend the packed values.
         float v = min(ViewZ(d), 255.0) * 65536.0;
         float hi = floor(v / 65536.0), mid = floor((v - hi * 65536.0) / 256.0), lo = floor(v - hi * 65536.0 - mid * 256.0);
         return float4(hi, mid, lo, 255) / 255.0;
     }
     if (debug.x > 0.5) {
-        float z = ViewZ(tex2Dlod(depthTex, float4(uv, 0, 0)).r);
+        float z = ViewZ(DepthAt(uv));
         return float4(frac(z / 10), saturate(z / 80), 0, 1);     // depth bands every 10 m, ramp to 80 m
     }
     float ao = tex2Dlod(aoTex, float4(uv, 0, 0)).r;

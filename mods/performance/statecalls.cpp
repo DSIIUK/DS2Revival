@@ -28,6 +28,10 @@
 #include <cstring>
 #include <vector>
 
+void* TexFillDoor(void* method);   // texfill.cpp
+bool TextureWatched(IUnknown* tex);
+DWORD TextureDeaths();
+
 namespace {
 
 using Dev = IDirect3DDevice9;
@@ -77,6 +81,7 @@ struct Pointer { IUnknown* p; DWORD gen; };   // (no reference: the device holds
 struct Const { float f[4]; DWORD gen; };
 Value g_rs[kRSN], g_tss[kStages][kTSSN], g_ss[kSamplers][kSSN];
 Pointer g_tex[kSamplers], g_vs, g_ps;
+struct Alive { bool watched; DWORD deaths; } g_texAlive[kSamplers];   // is the texture known to live still? (TextureWatched, when it was set)
 Const g_vsc[kVSCN], g_psc[kPSCN];
 DWORD g_gen = 1;
 DWORD g_touched[kSamplers];     // counts the changes of a stage's states (stage states and sampler states of the same number)
@@ -314,7 +319,7 @@ HRESULT STDMETHODCALLTYPE HookTex(Dev* d, DWORD sampler, IUnknown* tex) {
     const Path p = Enter(d);
     const HRESULT hr = BELOW(d, tex, g_hTex, SetTex_t)(d, sampler, tex);
     if (p == Path::Record) Record(kTex, sampler & 0xFF, 0, 0, sampler < kSamplers);
-    else if (p == Path::Follow && sampler < kSamplers) g_tex[sampler] = {tex, SUCCEEDED(hr) ? g_gen : 0};
+    else if (p == Path::Follow && sampler < kSamplers) g_tex[sampler] = {tex, SUCCEEDED(hr) ? g_gen : 0}, g_texAlive[sampler] = {TextureWatched(tex), TextureDeaths()};
     return hr;
 }
 HRESULT STDMETHODCALLTYPE HookVS(Dev* d, IUnknown* s) {
@@ -435,7 +440,7 @@ HRESULT STDMETHODCALLTYPE HookBegin(Dev* d) {
             continue;
         }
         g_recBelow[i] = *slot;
-        if (i < kSetters) reinterpret_cast<void**>(&g_below)[i] = *slot;
+        if (i < kSetters) reinterpret_cast<void**>(&g_below)[i] = TexFillDoor(*slot);
         *slot = kOwn[i].fn;
         VirtualProtect(slot, sizeof(void*), old, &old);
     }
@@ -509,6 +514,7 @@ bool Know(Dev* d, const Item& i) {
             IDirect3DBaseTexture9* t = nullptr;
             if (FAILED(d->GetTexture(i.a, &t))) return false;
             s = {t, g_gen};
+            g_texAlive[i.a] = {true, TextureDeaths()};
             if (t) t->Release();   // (the device's own reference stays)
             return true;
         }
@@ -547,7 +553,23 @@ void Save(Block& k, Item& i) {
         case kRS: i.v = g_rs[i.b].v; break;
         case kTSS: i.v = g_tss[i.a][i.b].v; break;
         case kSS: i.v = g_ss[i.a][i.b].v; break;
-        case kTex: Keep(i.p, g_tex[i.a].p); break;
+        case kTex: {
+            // The pointer the game set is only good as long as the texture lives, and with the flip model the device holds its twin, not the texture itself: the
+            // game can have let go of it since. Seldom, so only then is the device asked: what it answers is alive. (A pointer this block holds already is, too.)
+            Pointer& s = g_tex[i.a];
+            Alive& a = g_texAlive[i.a];
+            if (s.p && s.p != i.p && !(a.watched && a.deaths == TextureDeaths())) {
+                IDirect3DBaseTexture9* t = nullptr;
+                k.dev->GetTexture(i.a, &t);
+                s.p = t;
+                a = {true, TextureDeaths()};
+                Keep(i.p, t);
+                if (t) t->Release();
+            } else {
+                Keep(i.p, s.p);
+            }
+            break;
+        }
         case kVS: Keep(i.p, g_vs.p); break;
         case kPS: Keep(i.p, g_ps.p); break;
         case kVSC:
@@ -586,6 +608,7 @@ void Restore(Dev* d, Block& k, const Item& i) {
             Pointer& s = g_tex[i.a];
             if (s.gen == g_gen && s.p == i.p) return;
             s = {i.p, SUCCEEDED(BELOW(d, tex, g_hTex, SetTex_t)(d, i.a, i.p)) ? g_gen : 0};
+            g_texAlive[i.a] = {TextureWatched(i.p), TextureDeaths()};
             break;
         }
         case kVS:
@@ -835,6 +858,7 @@ void Install(Dev* d) {
     for (ds2::VtableHook* h : {&g_hRS, &g_hTSS, &g_hSS, &g_hTex, &g_hVS, &g_hPS, &g_hVSC, &g_hPSC, &g_hCreate, &g_hBegin, &g_hEnd}) h->Install(d);
     g_below = {g_hRS.Original<SetRS_t>(d), g_hTSS.Original<SetStage_t>(d), g_hSS.Original<SetStage_t>(d), g_hTex.Original<SetTex_t>(d),
                g_hVS.Original<SetShader_t>(d), g_hPS.Original<SetShader_t>(d), g_hVSC.Original<SetConst_t>(d), g_hPSC.Original<SetConst_t>(d)};
+    for (int i = 0; i < kSetters; ++i) reinterpret_cast<void**>(&g_below)[i] = TexFillDoor(reinterpret_cast<void**>(&g_below)[i]);   // (SkipDeviceLock: not while the loader is inside)
     g_belowDev = d;
     static Dev* done;
     if (done == d) return;
@@ -885,6 +909,12 @@ void OnFrame(Dev* d) {
 }
 
 }  // namespace
+
+bool StateCallsSetter(const void* fn) {   // for the gate (texfill.cpp)
+    for (int i = 0; i < kSetters; ++i)
+        if (kOwn[i].fn == fn) return true;
+    return false;
+}
 
 void InstallStateCalls() {
     // The Steam game never uses enough effects (its water about 14 a frame): the hooks would only be in the way there. A check mode puts them in anyway.

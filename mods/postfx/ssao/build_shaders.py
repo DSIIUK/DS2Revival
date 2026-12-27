@@ -1,4 +1,4 @@
-"""Compile ssao_d3d9.hlsl with fxc (Windows SDK) into ssao_shaders.h (shader model 3.0 bytecode arrays).
+"""Compile ssao_d3d9.hlsl with fxc (Windows SDK) into ssao_shaders.h.
 
 usage: python -I mods/postfx/ssao/build_shaders.py [path\\to\\fxc.exe]
 The generated header is committed, so normal builds (MSVC or the clang CI) do not need fxc; rerun this only
@@ -9,7 +9,8 @@ import glob, os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENTRIES = [('FullscreenVS', 'vs_3_0'), ('AoPS', 'ps_3_0'), ('FarPS', 'ps_3_0'), ('BlurPS', 'ps_3_0'), ('BlurSeenPS', 'ps_3_0'), ('DarkenPS', 'ps_3_0'), ('DepthPS', 'ps_3_0'), ('ApplyPS', 'ps_3_0'),
            ('DebugPS', 'ps_3_0'), ('BinPS', 'ps_3_0'), ('MergePS', 'ps_3_0'),
-           ('BloomPS', 'ps_3_0'), ('HaloPS', 'ps_3_0'), ('LightPS', 'ps_3_0'), ('ReflectPS', 'ps_3_0')]
+           ('BloomPS', 'ps_3_0'), ('HaloPS', 'ps_3_0'), ('LightPS', 'ps_3_0'), ('ReflectPS', 'ps_3_0'),
+           ('ScreenVS', 'vs_2_0')]  # the game's fixed-function pixel stage needs the old colour output
 
 
 def find_fxc():

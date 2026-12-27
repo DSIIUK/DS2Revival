@@ -4,12 +4,25 @@
 #include "storage.h"
 #include <cstdio>
 #include <cstring>
+#include <set>
+#include <vector>
 
 namespace options {
 namespace {
 
 int g_replace = -1;   // the save row that asked "Replace?" and waits for the second press
 int g_done = -1;      // the save row that was just written
+int g_full = -1;      // the preset that found all own presets taken and waits for the second press
+int g_undone = -1;    // the preset that was just undone
+std::set<int> g_made; // own presets written by Rescue() since the page was opened
+
+// The way back from a preset (or from several, pressed one after the other): the player's own settings before the first of them.
+struct Back {
+    int row = -1;                       // the button that says "Undo"
+    std::vector<std::string> before;    // the value of every setting
+    int file = 0;                       // the own preset that holds them (0 = none)
+};
+Back g_back;
 
 const gen::Preset* Ready(int row) {
     for (const gen::Preset& p : gen::kPresets)
@@ -60,6 +73,55 @@ bool Save(int n) {
     return true;
 }
 
+// True when an own preset holds exactly the page's present values.
+bool SameAsFile(int n) {
+    std::string bytes, value;
+    ds2::settings::Doc doc;
+    if (!ds2::settings::ReadAll(File(n).c_str(), bytes) || !ds2::settings::Parse(bytes, doc)) return false;
+    for (int i = 0; i < gen::kSettingCount; ++i) {
+        if (Personal(g_rows[i])) continue;
+        if (!ds2::settings::GetValue(doc, gen::kRows[i].section, gen::kRows[i].key, value) || !SameValue(ds2::settings::Trim(value).c_str(), EffectiveValue(g_rows[i]).c_str())) return false;
+    }
+    return true;
+}
+// Before a preset replaces them: the present settings go into the first own preset that is free. Returns its number (0 = all are taken); one that
+// holds just these settings already is as good.
+int Rescue() {
+    for (int n = 1; n <= gen::kOwnPresets; ++n)
+        if (Exists(File(n)) && SameAsFile(n)) return n;
+    for (int n = 1; n <= gen::kOwnPresets; ++n)
+        if (!Exists(File(n)) && Save(n)) {
+            g_made.insert(n);
+            return n;
+        }
+    return 0;
+}
+void DropMade(int n) {
+    if (!g_made.erase(n)) return;
+    DeleteFileA(File(n).c_str());
+    ds2::log().Write("revivalui: preset %d, made for the settings before a preset, is not needed any more: removed", n);
+}
+void Undo() {
+    for (int i = 0; i < gen::kSettingCount && i < static_cast<int>(g_back.before.size()); ++i) {
+        Row& r = g_rows[i];
+        if (SameValue(EffectiveValue(r).c_str(), g_back.before[i].c_str())) continue;
+        if (SameValue(SavedValue(r).c_str(), g_back.before[i].c_str())) {   // as in the file (which may hold a value the page has no button for)
+            const std::string shown = r.shown;
+            const bool tried = r.tried, needed = r.neededRestart;
+            LoadRowValue(r);
+            r.shown = shown;
+            r.tried = tried;
+            r.neededRestart = needed;
+        } else {
+            StageValue(r, g_back.before[i]);
+        }
+    }
+    ds2::log().Write("revivalui: preset undone: the settings before it are back");
+    DropMade(g_back.file);
+    g_undone = g_back.row;
+    g_back = Back();
+}
+
 bool AllHd(const Row& r, const std::string& value) { return r.ref == "Display.HdFeatures" && value == "on"; }
 
 bool Load(int n) {
@@ -104,13 +166,26 @@ const char* ActionGrey(int row) {
 std::string ActionText(int row) {
     bool save;
     const int n = Own(row, &save);
+    if (row == g_back.row) return T("Undo");
+    if (row == g_full) return T("Use it anyway?");
     if (n && save) return T(g_done == row ? "Saved" : g_replace == row ? "Replace?" : "Save");
     if (n) return T(Exists(File(n)) ? "Load" : "Empty");
     const gen::Preset* p = Ready(row);
     return T(p && InUse(*p) ? "In use" : "Use");
 }
 
+std::string ActionLead(int row) {
+    char line[200];
+    if (row == g_full) return std::string(T("Your own presets are all taken, so the settings you have now would not be saved. Save them over one of the three first, or press again to go on without.")) + " ";
+    if (row != g_back.row) return "";
+    if (!g_back.file) return std::string(T("Press Undo to go back to your own settings. That works until you close this menu.")) + " ";
+    std::snprintf(line, sizeof(line), T("Your own settings are safe: they are saved as My preset %d. Press Undo to go back now, or load that preset later."), g_back.file);
+    return std::string(line) + " ";
+}
+
 std::string ActionNote(int row) {
+    if (g_full == row) return T("Press again to use it.");
+    if (g_undone == row) return T("Undone: your own settings are back.");
     if (g_replace == row) return T("Press again to replace the saved preset.");
     if (g_done == row) return T("Saved.");
     int changes = 0, restart = 0;
@@ -118,26 +193,51 @@ std::string ActionNote(int row) {
         if (r.changed) { ++changes; if (r.g->cls == gen::kRestart) ++restart; }
     if (!changes) return "";
     char line[96];
-    if (restart) std::snprintf(line, sizeof(line), T("OK changes %d settings, %d of them after a restart."), changes, restart);
-    else std::snprintf(line, sizeof(line), T("OK changes %d settings."), changes);
+    if (!restart) return T("Applied. OK keeps it, Cancel puts it back.");
+    std::snprintf(line, sizeof(line), T("Applied, %d of %d after a restart. OK keeps it."), restart, changes);
     return line;
 }
 
-void DisarmSave() { g_replace = g_done = -1; }
+void DisarmSave() { g_replace = g_done = g_full = g_undone = -1; }
+void SettingChosen() { g_back = Back(); }
+void PresetsKept() {
+    g_made.clear();
+    g_back = Back();
+}
+void PresetsDropped() {
+    while (!g_made.empty()) DropMade(*g_made.begin());
+    g_back = Back();
+}
 
 bool PressAction(int row) {
     bool save;
     const int n = Own(row, &save);
-    const bool confirmed = g_replace == row;
+    const bool confirmed = g_replace == row, goOn = g_full == row;
     DisarmSave();
+    if (row == g_back.row) { Undo(); return false; }
     if (n && save) {
         if (Exists(File(n)) && !confirmed) { g_replace = row; return false; }
-        if (Save(n)) g_done = row;
+        if (Save(n)) {
+            g_done = row;
+            g_made.erase(n);   // the player's own now
+        }
         return false;
     }
+    const gen::Preset* p = n ? nullptr : Ready(row);
+    if (n ? SameAsFile(n) : !p || InUse(*p)) return false;   // nothing would change
+    if (g_back.row < 0) {
+        Back b;
+        b.file = Rescue();
+        if (!b.file && !goOn) {
+            g_full = row;
+            ds2::log().Write("revivalui: preset: all own presets are taken: asking");
+            return false;
+        }
+        for (int i = 0; i < gen::kSettingCount; ++i) b.before.push_back(EffectiveValue(g_rows[i]));
+        g_back = b;
+    }
+    g_back.row = row;
     if (n) return Load(n);
-    const gen::Preset* p = Ready(row);
-    if (!p) return false;
     int set = 0;
     bool hd = false;
     for (int i = 0; i < gen::kSettingCount; ++i)

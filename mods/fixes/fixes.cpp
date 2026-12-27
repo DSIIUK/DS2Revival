@@ -27,6 +27,8 @@ void InstallMaxBuffsMessage();                   // buffmessage.cpp
 void InstallLargeMesh(ds2::Exe exe);             // large_mesh.cpp
 void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
 void InstallFastStart();                         // effectscripts.cpp, scriptstore.cpp
+void InstallFastTeleport();                      // fastteleport.cpp
+void SwitchFastTeleport(bool on);
 void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
 int ApplyTtfLive(const char* key, const char* value);   // ttfcache.cpp
 int ApplyLiveSessionLog(const char* key, const char* value);   // sessionlog.cpp
@@ -74,6 +76,7 @@ ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
 ds2::LiveFeature g_weaponDps("Fixes", "WeaponDps", InstallWeaponDps);
 ds2::LiveFeature g_fastLighting("Fixes", "FastLighting", InstallFastLighting);
 ds2::LiveFeature g_safeLocks("Fixes", "SafeLocks", InstallSafeLocks);
+ds2::LiveFeature g_fastTeleport("Fixes", "FastTeleport", InstallFastTeleport, SwitchFastTeleport);
 ds2::LiveFeature g_saveStrings("Fixes", "FixSaveStringGrowth", InstallSaveStringFix, SwitchSaveStringFix);
 ds2::LiveFeature g_morden("Fixes", "FixRebellionMorden", InstallMorden, SwitchedMorden);
 
@@ -112,6 +115,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", true));
     g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", true));
     g_safeLocks.Start(ini.Bool("Fixes", "SafeLocks", true));
+    g_fastTeleport.Start(ini.Bool("Fixes", "FastTeleport", true));
     InstallKeepRunningInBackground(ini);   // opt-in (default off)
     InstallSessionLog(ini, plugin.exe);
     InstallCrashNote();

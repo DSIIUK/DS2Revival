@@ -51,7 +51,7 @@ inline const GUID kTwin = {0x5f1b6c0a, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 
 inline const GUID kMarker = {0x5f1b6c0c, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
 // {5F1B6C0B-6D1E-4C0B-9A52-3D8E7F2B4A11}: the private data of a twin holds the raw pointer of its shadow (no reference: the shadow owns the twin). What
 // a plugin finds with IDirect3DDevice9::GetTexture is the twin (default pool, not lockable); to read the pixels it needs the shadow, the object the game
-// made. The pointer is valid while the game still holds the shadow, so a reader checks it against what the game itself holds (hudtext.cpp copies this GUID).
+// made. Marker takes the pointer away when the shadow goes, so while it is there it is valid: ShadowOf (hudtext.cpp copies this GUID).
 inline const GUID kShadowOf = {0x5f1b6c0b, 0x6d1e, 0x4c0b, {0x9a, 0x52, 0x3d, 0x8e, 0x7f, 0x2b, 0x4a, 0x11}};
 
 constexpr int kDev_CreateTexture = 23, kDev_CreateVolumeTexture = 24, kDev_CreateCubeTexture = 25, kDev_CreateVertexBuffer = 26,
@@ -60,6 +60,13 @@ constexpr int kDev_CreateTexture = 23, kDev_CreateVolumeTexture = 24, kDev_Creat
 constexpr int kTex_SetLOD = 11, kTex_SetAutoGenFilter = 14, kTex_GenerateMips = 16, kTex_GetLevelDesc = 17, kTex_LockRect = 19, kTex_UnlockRect = 20,
               kTex_AddDirtyRect = 21;
 constexpr int kSurf_LockRect = 13, kSurf_UnlockRect = 14, kSurf_GetDC = 15;
+
+// The texture whose pixels can be read for one that the device answers with: its shadow, or itself on an ordinary device. Borrowed.
+inline IDirect3DTexture9* ShadowOf(IDirect3DTexture9* bound) {
+    IDirect3DTexture9* shadow = nullptr;
+    DWORD size = sizeof(shadow);
+    return SUCCEEDED(bound->GetPrivateData(kShadowOf, &shadow, &size)) && size == sizeof(shadow) && shadow ? shadow : bound;
+}
 
 using CreateTexture_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture9**, HANDLE*);
 using CreateVolumeTexture_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL,
@@ -226,7 +233,7 @@ inline void ForgetShadow(const void* tex) {
 // Kept in a shadow's private data: Direct3D releases it while it destroys the shadow, before the address can belong to another object.
 class Marker final : public IUnknown {
 public:
-    explicit Marker(const void* shadow) : m_shadow(shadow) {}
+    Marker(const void* shadow, IDirect3DBaseTexture9* twin) : m_shadow(shadow), m_twin(twin) { twin->AddRef(); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -240,6 +247,8 @@ public:
         const LONG n = InterlockedDecrement(&m_ref);
         if (n == 0) {
             ForgetShadow(m_shadow);
+            m_twin->FreePrivateData(kShadowOf);   // (the device may hold the twin for longer than the game holds the shadow)
+            m_twin->Release();
             delete this;
         }
         return static_cast<ULONG>(n);
@@ -247,6 +256,7 @@ public:
 
 private:
     const void* m_shadow;
+    IDirect3DBaseTexture9* m_twin;
     LONG m_ref = 1;
 };
 
@@ -463,8 +473,8 @@ inline HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w
     }
     hr = shadow->SetPrivateData(kTwin, static_cast<IUnknown*>(twin), sizeof(IUnknown*), D3DSPD_IUNKNOWN);
     if (SUCCEEDED(hr)) twin->SetPrivateData(kShadowOf, &shadow, sizeof(shadow), 0);   // (a copy of the pointer, no reference; failure only means a reader finds no shadow)
-    twin->Release();   // (the private data holds it now)
     if (FAILED(hr)) {
+        twin->Release();
         shadow->Release();
         return hr;
     }
@@ -474,7 +484,8 @@ inline HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w
         g_shadows[shadow] = twin;
         g_shadowEpoch.fetch_add(1, std::memory_order_release);
     }
-    Marker* marker = new Marker(shadow);
+    Marker* marker = new Marker(shadow, twin);
+    twin->Release();   // (the shadow's private data and the marker hold it now)
     if (FAILED(shadow->SetPrivateData(kMarker, static_cast<IUnknown*>(marker), sizeof(IUnknown*), D3DSPD_IUNKNOWN))) {   // (never seen) no way to know when it goes
         marker->Release();
         shadow->Release();

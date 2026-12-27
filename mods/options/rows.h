@@ -18,6 +18,9 @@ struct Row {
     int cur = 0;                    // the shown choice / slider position
     bool offGrid = false;           // a number whose file value is between two positions: shown as it is, kept until the slider moves
     std::string saved;              // ini value at load / after OK
+    std::string shown;              // the value the plugins were given last: a live row's choice is tried out before OK writes it (page.cpp, TryOut)
+    bool tried = false;             // ... and one of them took such a value
+    bool neededRestart = false;     // NeedsRestart when the page was opened
     std::string pending;            // chosen, not written yet (valid when changed)
     bool changed = false;
     bool typedMode = false;         // Display.MaxFps only: the row is on its "Custom" button and a number box sits beside the button
@@ -34,6 +37,8 @@ std::vector<int> CatRows(int cat, bool all = false);
 bool IsFpsRef(const Row& r);
 bool IsFpsCustom(const Row& r);
 std::string EffectiveValue(const Row& r);
+std::string SavedValue(const Row& r);           // the file's value, else the default
+bool TriedOut(const Row& r);                    // a choice of this row takes effect at once (OK keeps it, Cancel takes it back)
 std::string CustomBoxFor(const std::string& value);
 std::string ShownNow(const Row& r);
 void LoadRowValue(Row& r);
@@ -45,5 +50,6 @@ std::vector<std::string> Wrap(const std::string& text, size_t maxLines, bool nar
 bool StageValue(Row& r, const std::string& value);
 int DefaultIndex(int row);
 std::string DefaultShown(int row);
+std::string WithGameValue(const Row& r, const std::string& text);   // "Default" -> the game's own number, for an optional row
 
 }  // namespace options

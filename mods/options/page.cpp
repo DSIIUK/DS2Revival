@@ -7,9 +7,11 @@
 //      button, slider with its - / + marks), laid out like the stock pages (labels right-aligned at x 131..401, controls at 421..571);
 //   3. hooks the UI event dispatcher's Notify slot: a clone carries the stock widget's notify message (the Revival tab sends
 //      "show_options_game"), so the plugin takes every notify that comes from a window it made, and swallows it;
-//   4. writes the chosen values into DS2Revival.ini when OK is pressed (settings_file.h: read, change the one line, atomic replace;
-//      the player's other values and comments are kept; never created from scratch) and drops them on Cancel;
-//   5. hands a live-capable value to the plugin that owns it (DS2ApplyLiveSetting export).
+//   4. hands a live-capable value to the plugin that owns it (DS2ApplyLiveSetting export) as soon as it is chosen, so that its effect is seen while the
+//      menu is up; Cancel hands the saved one back;
+//   5. writes the chosen values into DS2Revival.ini when OK is pressed (settings_file.h: read, change the one line, atomic replace;
+//      the player's other values and comments are kept; never created from scratch).
+// The dialog opens where it was left (tab, category, page) for as long as the game runs.
 // Everything is found through exported names or the code of exported functions, so the same file runs in both exes.
 #include "page.h"
 #include "storage.h"
@@ -189,10 +191,15 @@ void* g_tab;
 int g_cat, g_page, g_helpRow = -1;
 int g_pageCount = 1;   // pages of the current category (RefreshPage); the page strip is hidden at 1
 constexpr int kHelpCat = -2;   // g_helpRow while the mouse is over the category selector (it is no setting, so it has its own line)
-const char* const kCatHelp = "Category: choose which group of settings this page shows. Presets, the first one, sets many of them at once.";
+const char* const kCatHelp = "Category: the group of settings this page shows. Press the name for the whole list; the arrows go one by one. Presets, the first one, sets many of them at once.";
+const char* const kListHelp = "Choose the group of settings you want to see. Esc closes this list.";
 constexpr int kHelpPage = -3;   // the same for the page strip (Settings n-m / total, Page n / m and its arrows)
 const char* const kPageHelp = "Pages: this category has more settings than fit on one page; use the arrows to see the rest.";
 constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage; }
+bool g_catList;   // the list of all categories is open, in place of the rows
+void *g_catItem[gen::kCategoryCount], *g_catItemText[gen::kCategoryCount];
+std::string g_lastTab;   // the tab that was up last ("revival", "video", "audio", "input", "game"; empty = none yet)
+bool g_dialogUp;         // the dialog was up at the last frame
 unsigned g_labelColor = 0xFFFFFFFF, g_btnColor = 0xFFFFFFFF;
 bool g_built, g_pageUp, g_loaded;
 bool g_testHook;   // DS2_REVIVALUI_TEST is set (tests only)
@@ -278,8 +285,12 @@ unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 
 
 // When a change is seen, for the last help line and the tooltip.
 const char* WhenText(const Row& r) {
-    if (NeedsRestart(r.ref)) return T("Saved. Restart the game to apply it.");
-    if (r.g->cls == gen::kLive) return T(*r.g->when ? r.g->when : "Applies at once.");
+    if (NeedsRestart(r.ref)) return T(r.changed ? "OK saves it. It applies at the next game start." : "Saved. Restart the game to apply it.");
+    if (r.g->cls == gen::kLive) {
+        if (*r.g->when) return T(r.g->when);
+        if (r.g->atOk) return T("Applies when you press OK.");
+        return T(r.changed ? "Applied. OK keeps it, Cancel puts it back." : "Applies at once.");
+    }
     return r.g->cls == gen::kStart ? T("Only matters while the game starts.") : T("Applies at the next game start.");
 }
 
@@ -291,12 +302,16 @@ void UpdateHelp() {
     if (IsStripHelp(g_helpRow)) hr = g_helpRow;
     else if (hr < 0) hr = g_slots[0].row;
     std::string text, cls;
-    if (IsStripHelp(hr)) {
+    if (g_catList) {
+        text = T(kListHelp);
+        hr = kHelpCat;
+    } else if (IsStripHelp(hr)) {
         text = T(hr == kHelpCat ? kCatHelp : kPageHelp);
     } else if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
         if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
         if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
+        else text += ActionLead(hr);
         text += g.help;
         cls = g.kind == gen::kAction ? ActionNote(hr) : std::string(WhenText(g_rows[hr]));
     }
@@ -364,6 +379,33 @@ void PlaceFpsBox(Slot& s, const Row& r, bool grey) {
     g_fpsOnPage = true;
 }
 void RefreshPage();
+// ---- a choice is tried out at once ----
+// Every live setting (but those the table keeps for OK) is handed to its plugin a moment after it was chosen, without writing the file: the player sees what
+// it does while the menu is up. OK writes the file, Cancel hands the saved values back. The moment: a slider that is still being dragged and a list that is
+// being stepped through are not followed step by step.
+constexpr DWORD kTryMs = 350;
+bool g_untried;       // a choice changed and the plugins have not been asked since
+DWORD g_chosenAt;
+void Chosen() { g_untried = true; g_chosenAt = GetTickCount(); }
+void Give(Row& r, const std::string& value) {
+    if (AskPlugins(r.g->section, r.g->key, value.c_str()) == 1) r.tried = true;
+    r.shown = value;
+}
+void TryOut() {
+    if (!g_untried) return;
+    g_untried = false;
+    for (Row& r : g_rows)
+        if (TriedOut(r) && !SameValue(r.shown.c_str(), EffectiveValue(r).c_str())) Give(r, EffectiveValue(r));
+}
+// Back to the saved value, if another one was tried out.
+void TakeBack(Row& r) {
+    const std::string was = SavedValue(r);
+    if (!TriedOut(r) || SameValue(r.shown.c_str(), was.c_str())) return;
+    const bool tried = r.tried;
+    const int res = AskPlugins(r.g->section, r.g->key, was.c_str());
+    r.shown = was;
+    if (res != 1 && !tried) SetNeedsRestart(r.ref, r.neededRestart);   // no plugin ever took the other value: nothing has changed
+}
 // The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. Only while the row is on its Custom button
 // (a text left over in the hidden box is never taken).
 void FpsCommit() {
@@ -383,6 +425,8 @@ void FpsCommit() {
         r.pending = text;
         r.changed = !SameValue(r.pending.c_str(), (r.saved.empty() ? std::string(r.g->def) : r.saved).c_str());
         g_helpRow = ri;
+        SettingChosen();
+        Chosen();
         ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), n != c ? " (clamped)" : "", r.changed ? "" : " (as saved)");
     } else {
         ds2::log().Write("revivalui: %s typed '%s': %s", r.ref.c_str(), typed.c_str(), typed.empty() ? "empty, the value stays" : "greyed, ignored");
@@ -440,6 +484,8 @@ void NbCommit(Slot& s) {
         r.cur = 0; r.offGrid = false; r.pending.clear();
         r.changed = !r.saved.empty();
         g_helpRow = s.row;
+        SettingChosen();
+        Chosen();
         ds2::log().Write("revivalui: %s typed 'Default' -> Default%s", r.ref.c_str(), r.changed ? "" : " (as saved)");
         RefreshPage();
         return;
@@ -455,6 +501,8 @@ void NbCommit(Slot& s) {
     const std::string was = r.saved.empty() && !r.g->optional ? std::string(r.g->def) : r.saved;
     r.changed = !SameValue(r.pending.c_str(), was.c_str());
     g_helpRow = s.row;
+    SettingChosen();
+    Chosen();
     ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), clamped ? " (clamped to the range)" : "", r.offGrid ? " (between slider positions)" : "", r.changed ? "" : " (as saved)");
     RefreshPage();
 }
@@ -564,6 +612,18 @@ std::vector<int> PageStarts(const std::vector<int>& rows) {
 // The rows of the chosen category and page into the slots; the selector, the page strip and the help follow.
 void ShowConfirm();
 void ShowNotice();
+// The list of all categories, in place of the rows and the page strip: three columns, the present one marked.
+void ShowCatList() {
+    for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
+    for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_act[0], g_act[1], g_act[2]}) SetVis(w, false);
+    for (int i = 0; i < gen::kCategoryCount; ++i) {
+        const std::string name = T(gen::kCategories[i]);
+        SetText(g_catItemText[i], i == g_cat ? "> " + name + " <" : name);
+        SetTextColor(g_catItemText[i], i == g_cat ? g_labelColor : g_btnColor);
+        SetVis(g_catItem[i], true);
+    }
+    UpdateHelp();
+}
 void RefreshPage() {
     if (!g_built) return;
     HideTip();
@@ -572,10 +632,21 @@ void RefreshPage() {
     SetVis(g_fpsFrame, false);
     SetVis(g_fpsEdit, false);   // ShowSlot shows them again on the slot that holds the Frame rate row
     g_fpsOnPage = false;
+    if (g_confirm || g_notice) g_catList = false;
+    if (!g_catList)
+        for (void* w : g_catItem) SetVis(w, false);
     if (g_confirm) { ShowConfirm(); return; }
     if (g_notice) { ShowNotice(); return; }
     for (void* w : g_noticeText) SetVis(w, false);
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
+    SetText(g_catBtnText, std::string(T(gen::kCategories[g_cat])) + (g_catList ? "  ^" : "  v"));
+    if (g_catList) {
+        g_nbFocus = -1;
+        g_nbClear = g_nbBlur = g_fpsFocus = g_fpsClear = g_fpsBlur = false;
+        ShowCatList();
+        return;
+    }
+    SetVis(g_act[0], true);
     SetText(g_actText[0], T("Open log"));
     SetText(g_actText[1], T("Open game folder"));
     SetText(g_actText[2], T("Restore defaults"));
@@ -594,7 +665,6 @@ void RefreshPage() {
     if (g_nbFocus >= 0 && !g_slots[g_nbFocus].nbOn) { g_nbFocus = -1; g_nbClear = g_nbBlur = false; }   // the box that held the keyboard left the screen
     NbApplyAllow();
     if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
-    SetText(g_catBtnText, T(gen::kCategories[g_cat]));
     char buf[64];
     const int a = n ? starts[g_page] + 1 : 0, b = starts[g_page + 1];
     std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(g_cat ? "Settings" : "Presets"), a, b, n);
@@ -654,7 +724,7 @@ void LoadAll() {
     for (Row& r : g_rows) LoadRowValue(r);
     g_loaded = true;
     g_confirm = false;
-    g_cat = g_page = 0;   // every opening of the dialog starts at the first category
+    g_untried = g_catList = false;   // (the category and its page stay as they were left)
     g_helpRow = -1;
     RefreshPage();
 }
@@ -872,6 +942,16 @@ void BuildPage(void* shell) {
         if (setJ) setJ(g_help[i], just);
         y += P(kHelpPitch);
     }
+    for (int i = 0; i < gen::kCategoryCount; ++i) {   // the list of all categories: three columns over the rows and the page strip
+        constexpr int kCols = 3, kLines = (gen::kCategoryCount + kCols - 1) / kCols;
+        std::snprintf(nm, sizeof(nm), "rev_item_%d", i);
+        g_catItem[i] = Clone(shell, "button_texture_filtering", nm);
+        g_catItemText[i] = g_catItem[i] ? ChildOf(iface, g_catItem[i], "_text") : nullptr;
+        if (!g_catItem[i] || !g_catItemText[i]) { g_failed = true; ds2::log().Write("FAIL revivalui: the list button %d was not made", i); return; }
+        const int gap = P(6), w = (cx + cw - lx - (kCols - 1) * gap) / kCols, x = lx + i / kLines * (w + gap), iy = by + P(9) + P(32) + i % kLines * P(23);
+        g_setRect(g_catItem[i], x, x + w, iy, iy + ch - 1, false);
+        SetVis(g_catItem[i], false);
+    }
     for (int i = 0; i < kNoticeLines; ++i) {   // the HD pack notice: from the category strip down to the action row
         std::snprintf(nm, sizeof(nm), "rev_notice_%d", i);
         g_noticeText[i] = Clone(shell, "text_filtering", nm);
@@ -916,6 +996,7 @@ void BuildPage(void* shell) {
 
 void ShowPage(void* shell, bool on) {
     HideTip();
+    if (!on) g_catList = false;
     if (on == g_pageUp) return;
     g_fpsFocus = g_fpsClear = g_fpsBlur = false;
     g_nbFocus = -1; g_nbClear = g_nbBlur = false;
@@ -942,18 +1023,23 @@ void Apply() {
     HideTip();
     FpsCommit();   // OK pressed while the Frame rate box still holds typed text
     NbCommitFocused();   // ... or a number box
+    TryOut();            // ... or a choice of this very moment
     Changes ch;
     for (Row& r : g_rows)
         if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
     g_loaded = false;   // the dialog is closing: the next opening reads the file again
     DisarmSave();
+    PresetsKept();
     if (ch.empty()) { ds2::log().Write("revivalui: OK, nothing changed on the Revival page"); return; }
-    if (!PutSettings(ch)) return;
+    if (!PutSettings(ch)) {   // not saved, so not in force either
+        for (Row& r : g_rows) TakeBack(r);
+        return;
+    }
     for (Row& r : g_rows) {
         if (!r.changed) continue;
         if (r.g->cls == gen::kLive) {
-            const int res = AskPlugins(r.g->section, r.g->key, r.pending.c_str());
-            if (res != 1) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
+            if (!TriedOut(r) || !SameValue(r.shown.c_str(), r.pending.c_str())) Give(r, r.pending);
+            if (NeedsRestart(r.ref)) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
         } else {
             if (r.g->cls == gen::kRestart) MarkRestart(r.ref);
             ds2::log().Write("revivalui: [%s] %s=%s saved; takes effect at the next game start", r.g->section, r.g->key, r.pending.c_str());
@@ -966,8 +1052,12 @@ void Apply() {
 void Discard() {
     HideTip();   // Cancel, or the dialog closed any other way: our page's unsaved choices are dropped; the file is not touched
     bool any = false;
-    for (Row& r : g_rows)
+    for (Row& r : g_rows) {
+        if (g_loaded) TakeBack(r);
         if (r.changed) { any = true; r.changed = false; r.pending.clear(); }
+    }
+    g_untried = false;
+    PresetsDropped();
     if (any) ds2::log().Write("revivalui: unsaved choices on the Revival page dropped");
     g_loaded = false;
 }
@@ -1016,11 +1106,15 @@ void DoRestore() {
         if (!r.saved.empty() && !SameValue(r.saved.c_str(), r.g->def)) ch.push_back({{r.g->section, r.g->key}, r.g->def});
     }
     if (!ch.empty() && !PutSettings(ch)) return;
-    for (const auto& c : ch)
-        if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str())) {
-            if (r->g->cls == gen::kLive) AskPlugins(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str());
-            else if (r->g->cls == gen::kRestart) MarkRestart(r->ref);
-        }
+    SettingChosen();
+    std::set<std::string> written;
+    for (const auto& c : ch) written.insert(c.first.first + "." + c.first.second);
+    for (int i : idx) {   // the settings written, and those that were tried out and are at their default in the file
+        Row& r = g_rows[i];
+        const bool wrote = written.count(r.ref) != 0;
+        if (r.g->cls == gen::kLive ? wrote || (TriedOut(r) && !SameValue(r.shown.c_str(), r.g->def)) : false) Give(r, r.g->def);
+        else if (wrote && r.g->cls == gen::kRestart) MarkRestart(r.ref);
+    }
     for (int i : idx) LoadRowValue(g_rows[i]);
     ds2::log().Write("revivalui: restored the defaults of category %s: %zu settings written", gen::kCategories[g_cat], ch.size());
 }
@@ -1074,6 +1168,8 @@ void CommitChoice(Row& r) {
     const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
     r.changed = !SameValue(r.pending.c_str(), was.c_str());
     ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
+    SettingChosen();
+    Chosen();
     NoticeIfHdMissing(r, r.pending);
     RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
 }
@@ -1105,6 +1201,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             return false;
         }
         if (!g_loaded) LoadAll();
+        g_lastTab = "revival";
         ShowPage(shell, true);
         return true;
     }
@@ -1116,8 +1213,19 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     for (int i = 0; i < 3; ++i)
         if (window == g_act[i]) { OnAction(i, shell); return true; }
     if (window == g_more) { ++g_helpPage; UpdateHelp(); ds2::log().Write("revivalui: help page %d", g_helpPage + 1); return true; }
-    if (window == g_catPrev || window == g_catNext || window == g_catBtn) {
-        g_cat = (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+    if (window == g_catBtn) {
+        g_catList = !g_catList;
+        g_helpRow = kHelpCat;
+        ds2::log().Write("revivalui: list of categories %s", g_catList ? "opened" : "closed");
+        RefreshPage();
+        return true;
+    }
+    int item = -1;
+    for (int i = 0; i < gen::kCategoryCount; ++i)
+        if (window == g_catItem[i]) item = i;
+    if (window == g_catPrev || window == g_catNext || item >= 0) {
+        g_cat = item >= 0 ? item : (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+        g_catList = false;
         g_page = 0;
         g_helpRow = kHelpCat;   // the mouse is on the selector: its line stays
         ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]);
@@ -1146,6 +1254,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         if (r.g->kind == gen::kAction) {
             if (PressAction(s->row))
                 if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
+            Chosen();
             RefreshPage();
             return true;
         }
@@ -1255,6 +1364,33 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
     }
     g_msgHook.Original<void(__thiscall*)(void*, const unsigned*, void*)>(self)(self, m, window);
 }
+// ---- the dialog opens on the tab it was left on ----
+constexpr const char* kStockTabs[] = {"video", "audio", "input", "game"};
+void NoteTab(const char* name) {
+    for (const char* t : kStockTabs)
+        if (!std::strcmp(t, name)) g_lastTab = t;
+}
+void ReopenLastTab(void* shell) {
+    static auto setCheck = Export<SetBool_t>("?SetCheck@UITab@@QAEX_N@Z");
+    static auto getCheck = Export<GetBool_t>("?GetCheck@UITab@@QAE_NXZ");
+    if (g_lastTab.empty() || !g_tab || !setCheck || !getCheck) return;
+    void* want = g_lastTab == "revival" ? g_tab : g_find(shell, ("tab_" + g_lastTab).c_str(), "options");
+    if (!want || getCheck(want)) return;   // the game opened it there by itself
+    for (const char* t : kStockTabs)
+        if (void* w = g_find(shell, (std::string("tab_") + t).c_str(), "options"))
+            if (w != want && getCheck(w)) setCheck(w, false);
+    setCheck(want, true);
+    ds2::log().Write("revivalui: the dialog opens on the tab it was left on: %s", g_lastTab.c_str());
+    if (want == g_tab) {
+        if (!g_pageUp) OnNotify("show_options_game", g_tab, shell);
+        return;
+    }
+    void* d = FindDispatcher();
+    static std::map<std::string, GStr*> names;
+    GStr*& n = names[g_lastTab];
+    if (!n) n = new GStr(("show_options_" + g_lastTab).c_str());
+    if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(n->p())), want);
+}
 // Enter / Escape pressed in the Frame rate box also reach the dialog's own OK / Cancel (their onenter / onescape): with the keyboard in
 // the box they only finish the typing (Enter applies the number, Escape drops it). A mouse press elsewhere within a second is a real click.
 bool FpsKeyFinish(const char* n) {
@@ -1285,6 +1421,15 @@ bool NbKeyFinish(const char* n) {
     RefreshPage();
     return true;
 }
+bool Over(void* w);
+// Escape while the list of categories is open closes the list, not the dialog. (The dialog's Cancel button sends the same message: then the mouse is on it.)
+bool ListKeyFinish(const char* n) {
+    if (!g_catList || !g_pageUp || !g_built || std::strcmp(n, "cancel_options") || Over(g_find(Shell(), "button_cancel", "options"))) return false;
+    g_catList = false;
+    ds2::log().Write("revivalui: Escape: list of categories closed, the dialog stays");
+    RefreshPage();
+    return true;
+}
 void __fastcall HookedNotify(void* self, void*, const char** notify, void* window) {
     const char* n = notify && *notify ? *notify : "";
     if (!g_failed && g_tab) {
@@ -1293,6 +1438,8 @@ void __fastcall HookedNotify(void* self, void*, const char** notify, void* windo
             if (OnNotify(n, window, Shell())) return;
             if (FpsKeyFinish(n)) return;
             if (NbKeyFinish(n)) return;
+            if (ListKeyFinish(n)) return;
+            if (!std::strncmp(n, "show_options_", 13) && g_dialogUp) NoteTab(n + 13);
             if (!std::strncmp(n, "show_options_", 13) && g_pageUp) ShowPage(Shell(), false);   // another stock tab: the stock handler shows its page
             if (!std::strcmp(n, "set_options")) { Apply(); ShowPage(Shell(), false); }
             if (!std::strcmp(n, "cancel_options")) { Discard(); ShowPage(Shell(), false); }
@@ -1369,6 +1516,7 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         if (w) ds2::log().Write("revivalui: rect %s %d %d (%dx%d)", name, g_getPosX(w) + g_getW(w) / 2, g_getPosY(w) + g_getH(w) / 2, g_getW(w), g_getH(w));
     };
     one("cat_prev", g_catPrev); one("cat_mid", g_catBtn); one("cat_next", g_catNext);
+    for (int i = 0; i < gen::kCategoryCount; ++i) { char n[16]; std::snprintf(n, sizeof(n), "item%d", i); one(n, g_catItem[i]); }
     one("page_prev", g_pagePrev); one("page_next", g_pageNext); one("more", g_more);
     for (int i = 0; i < 3; ++i) { char n[16]; std::snprintf(n, sizeof(n), "act%d", i); one(n, g_act[i]); }
     for (int i = 0; i < kSlots; ++i) {
@@ -1428,6 +1576,17 @@ void TestCommands(void* shell) {
         int n = -1;
         if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
         else OnNotify("", g_catNext, shell);
+    } else if (!std::strncmp(cmd, "list", 4) && g_built) {   // the middle button of the category strip; "list N" = then its item N
+        int n = -1;
+        OnNotify("", g_catBtn, shell);
+        if (sscanf_s(cmd + 4, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) OnNotify("", g_catItem[n], shell);
+    } else if (!std::strncmp(cmd, "tab ", 4)) {   // a stock tab, as a press on it: "tab audio"
+        char name[16] = {};
+        sscanf_s(cmd + 4, "%15s", name, 16);
+        void* d = FindDispatcher();
+        void* w = g_find(shell, (std::string("tab_") + name).c_str(), "options");
+        GStr n((std::string("show_options_") + name).c_str());
+        if (d && w) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(n.p())), w);
     } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
         OnNotify("", g_act[cmd[3] - '0'], shell);
     } else if (!std::strncmp(cmd, "live ", 5)) {   // test only: "live Section Key Value" asks the plugins as OK would (no row, no ini)
@@ -1536,7 +1695,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     }
     if (const char* why = GreyReason(row))
         for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
-    for (const std::string& l : Wrap(g.help, 5, false, kTipChars)) L.push_back(l);
+    for (const std::string& l : Wrap((g.kind == gen::kAction ? ActionLead(row) : std::string()) + g.help, 5, false, kTipChars)) L.push_back(l);
     }
     if (L.size() > static_cast<size_t>(kTipLines)) L.resize(kTipLines);
     size_t longest = 0;
@@ -1851,12 +2010,19 @@ void Tick() {
         if ((d && !wasDown) || g_tipClick) { HideTip(); tipDone = true; }
         g_tipClick = false;
         wasDown = d;
-        if ((hr >= 0 || IsStripHelp(hr)) && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
+        if ((hr >= 0 || IsStripHelp(hr)) && !g_catList && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
     } else {
         HideTip();
     }
+    if (g_untried && g_pageUp && g_built && GetTickCount() - g_chosenAt >= kTryMs) {
+        static auto held = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
+        if (!held || !held(shell)) { TryOut(); UpdateHelp(); }
+    }
+    const bool up = g_ifaceVisible(shell, g_optionsName->p());
+    if (up && !g_dialogUp) ReopenLastTab(shell);
+    g_dialogUp = up;
     // The dialog was closed some way other than OK or Cancel (Escape, the world closing it): our page's unsaved choices go.
-    if (!g_ifaceVisible(shell, g_optionsName->p()) && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
+    if (!up && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
 }
 
 
@@ -1870,7 +2036,9 @@ void OnFrame(HWND window) {
 bool Asleep() {
     void* shell = Shell();
     if (g_failed || g_testHook) return false;
-    return shell && g_tab && !g_pageUp && g_optionsName && !g_ifaceVisible(shell, g_optionsName->p()) && !g_findIface(shell, "main_menu");
+    const bool asleep = shell && g_tab && !g_pageUp && g_optionsName && !g_ifaceVisible(shell, g_optionsName->p()) && !g_findIface(shell, "main_menu");
+    if (asleep) g_dialogUp = false;
+    return asleep;
 }
 
 // The rows this plugin carries out itself (DS2ApplyLiveSetting in mods/revivalmenu/menu.cpp). The labels of the provider screen are set when that

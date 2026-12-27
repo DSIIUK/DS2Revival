@@ -34,6 +34,8 @@
 #include <unordered_map>
 #include <vector>
 
+bool StateCallsSetter(const void* fn);   // statecalls.cpp
+
 namespace {
 
 struct Info {
@@ -158,14 +160,15 @@ struct Door {
     void* orig;
 };
 constexpr int kDoors = 2048, kDoorTables = 64;   // (one device with its objects takes about 200; some drivers give every new device its own table)
-Door g_doors[kDoors];   // (in this module's image: the other plugins' slot checks then know it as plugin code)
+alignas(4096) Door g_doors[kDoors];   // (in this module's image: the other plugins' slot checks then know it as plugin code)
+static_assert(sizeof(g_doors) % 4096 == 0);   // pages of its own: the processor empties its pipeline when something is written next to code that it runs
 struct DoorTable {
     void** vtbl;
     int slots, first;   // first = its first entry in g_doorOf
 } g_doorTables[kDoorTables];
 short g_doorOf[kDoors];
 int g_doorCount = 0, g_doorTableCount = 0;
-std::atomic<unsigned long> g_doorWaits{0}, g_foundInside{0}, g_directs{0}, g_unchecked{0}, g_certain{0};
+std::atomic<unsigned long> g_doorWaits{0}, g_foundInside{0}, g_directs{0}, g_unchecked{0}, g_certain{0}, g_heldLong{0};
 
 bool InD3d(DWORD a);
 
@@ -179,10 +182,41 @@ void __cdecl WaitAtDoor() {
     g_atDoor.store(0, std::memory_order_release);
 }
 
-bool OwnCode(const void* p) {
-    HMODULE a = nullptr, b = nullptr;
-    constexpr DWORD how = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    return GetModuleHandleExA(how, static_cast<LPCSTR>(p), &a) && GetModuleHandleExA(how, reinterpret_cast<LPCSTR>(&WaitAtDoor), &b) && a == b;
+// This file's own hooks go through the gate themselves (MainCall). Every other function gets a door, those of this plugin's other parts too: SkipRepeatedStates
+// and the flip model have hooks in the same tables and know nothing of the gate.
+bool Guarded(const void* fn) {
+    static const void* const own[] = {
+        reinterpret_cast<void*>(HookCreateTexture), reinterpret_cast<void*>(HookSetTexture), reinterpret_cast<void*>(HookUpdateTexture), reinterpret_cast<void*>(HookColorFill),
+        reinterpret_cast<void*>(HookDrawPrimitive), reinterpret_cast<void*>(HookDrawIndexedPrimitive), reinterpret_cast<void*>(HookDrawPrimitiveUP),
+        reinterpret_cast<void*>(HookDrawIndexedPrimitiveUP), reinterpret_cast<void*>(HookBeginScene), reinterpret_cast<void*>(HookClear), reinterpret_cast<void*>(HookReadBack),
+        reinterpret_cast<void*>(HookCreateVertexBuffer), reinterpret_cast<void*>(HookCreateIndexBuffer), reinterpret_cast<void*>(HookLevelDesc),
+        reinterpret_cast<void*>(HookGetSurfaceLevel), reinterpret_cast<void*>(HookLockRect), reinterpret_cast<void*>(HookUnlockRect), reinterpret_cast<void*>(HookRelease)};
+    for (const void* f : own)
+        if (fn == f) return true;
+    if (StateCallsSetter(fn)) return true;   // (nine of ten of its calls end there: its door is below it, TexFillDoor)
+    return fn >= static_cast<const void*>(g_doors) && fn < static_cast<const void*>(g_doors + kDoors);   // (a table copied from one with doors)
+}
+
+bool DoorsReady() {
+    static const bool executable = [] {
+        DWORD was;
+        return VirtualProtect(g_doors, sizeof(g_doors), PAGE_EXECUTE_READWRITE, &was) != 0;
+    }();
+    return executable;
+}
+
+BYTE* BuildDoor(Door& door, void* method) {
+    BYTE* c = door.code;
+    door.orig = method;
+    const DWORD flag = reinterpret_cast<DWORD>(&g_direct);
+    auto rel = [&](int at, const void* target) { *reinterpret_cast<DWORD*>(c + at + 1) = reinterpret_cast<DWORD>(target) - reinterpret_cast<DWORD>(c + at + 5); };
+    c[0] = 0x83, c[1] = 0x3D, c[6] = 0;   // cmp dword ptr [g_direct], 0
+    std::memcpy(c + 2, &flag, 4);
+    c[7] = 0x75, c[8] = 5;                // jne wait
+    c[9] = 0xE9, rel(9, method);          // jmp method
+    c[14] = 0xE8, rel(14, reinterpret_cast<const void*>(&WaitAtDoor));   // wait: call (a COM method takes its arguments on the stack)
+    c[19] = 0xE9, rel(19, method);
+    return c;
 }
 
 // Puts a door on the methods of obj's table that this file does not hook. Every frame for the device: a slot that holds the method itself again (some
@@ -208,26 +242,13 @@ void PutDoors(void* obj, int slots, bool device = false) {
         said = true;
         return;
     }
-    static const bool executable = [] {
-        DWORD was;
-        return VirtualProtect(g_doors, sizeof(g_doors), PAGE_EXECUTE_READWRITE, &was) != 0;
-    }();
-    if (!executable) return;
+    if (!DoorsReady()) return;
     const int first = g_doorCount;
     for (int i = 0; i < slots; ++i) {
         const int d = g_doorCount++;
         g_doorOf[d] = -1;
-        if ((device && (i == 16 || i == 17)) || OwnCode(vtbl[i])) continue;   // (Reset and Present are guarded through the hub, and overlays hook them)
-        BYTE* c = g_doors[d].code;
-        g_doors[d].orig = vtbl[i];
-        const DWORD flag = reinterpret_cast<DWORD>(&g_direct);
-        auto rel = [&](int at, const void* target) { *reinterpret_cast<DWORD*>(c + at + 1) = reinterpret_cast<DWORD>(target) - reinterpret_cast<DWORD>(c + at + 5); };
-        c[0] = 0x83, c[1] = 0x3D, c[6] = 0;   // cmp dword ptr [g_direct], 0
-        std::memcpy(c + 2, &flag, 4);
-        c[7] = 0x75, c[8] = 5;                // jne wait
-        c[9] = 0xE9, rel(9, vtbl[i]);         // jmp method
-        c[14] = 0xE8, rel(14, reinterpret_cast<const void*>(&WaitAtDoor));   // wait: call (a COM method takes its arguments on the stack)
-        c[19] = 0xE9, rel(19, vtbl[i]);
+        if ((device && (i == 16 || i == 17)) || Guarded(vtbl[i])) continue;   // (Reset and Present are guarded through the hub, and overlays hook them)
+        BYTE* c = BuildDoor(g_doors[d], vtbl[i]);
         if (!VirtualProtect(&vtbl[i], sizeof(void*), PAGE_READWRITE, &old)) continue;
         vtbl[i] = c;
         VirtualProtect(&vtbl[i], sizeof(void*), old, &old);
@@ -239,8 +260,8 @@ void PutDoors(void* obj, int slots, bool device = false) {
 
 struct Range {
     DWORD lo, hi;
-} g_d3d[4], g_plugins[16], g_base[3], g_exe;   // (g_base: ntdll, kernel32, kernelbase)
-int g_d3dCount = 0, g_pluginCount = 0, g_baseCount = 0;
+} g_d3d[4], g_plugins[16], g_base[3], g_driver[16], g_exe;   // (g_base: ntdll, kernel32, kernelbase)
+int g_d3dCount = 0, g_pluginCount = 0, g_baseCount = 0, g_driverCount = 0;
 HANDLE g_mainHandle = nullptr;
 const DWORD* g_mainStackTop = nullptr;
 
@@ -251,9 +272,11 @@ void KnowMainThread() {   // (on the main thread, when a device is made)
         g_mainStackTop = static_cast<const DWORD*>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase);
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_mainHandle, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
     }
+    // What Direct3D works in: the graphics drivers' files (by the beginning of their names; DXVK's work is in d3d9.dll and the Vulkan loader).
+    static const wchar_t* const kDrivers[] = {L"nvd3d", L"nvwgf", L"nvldumd", L"nvgpucomp", L"ati", L"amd", L"igd", L"igc", L"d3d", L"dxgi", L"dxcore", L"vulkan", L"winevulkan", L"wined3d"};
     HMODULE mods[256];
     DWORD bytes = 0;
-    int n = 0, plugins = 0, base = 0;
+    int n = 0, plugins = 0, base = 0, drivers = 0;
     if (K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes))
         for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 256; ++i) {   // (a wrapper's d3d9.dll and the system's)
             wchar_t name[64];
@@ -265,16 +288,29 @@ void KnowMainThread() {   // (on the main thread, when a device is made)
             else if (mods[i] == GetModuleHandleA(nullptr)) g_exe = r;
             else if ((!_wcsicmp(name, L"ntdll.dll") || !_wcsicmp(name, L"kernel32.dll") || !_wcsicmp(name, L"kernelbase.dll")) && base < 3) g_base[base++] = r;
             else if (len > 4 && !_wcsicmp(name + len - 4, L".asi") && plugins < 16) g_plugins[plugins++] = r;
+            else
+                for (const wchar_t* d : kDrivers)
+                    if (!_wcsnicmp(name, d, wcslen(d)) && drivers < 16) {
+                        g_driver[drivers++] = r;
+                        break;
+                    }
         }
     g_d3dCount = n;
     g_pluginCount = plugins;
     g_baseCount = base;
+    g_driverCount = drivers;
 }
 
 bool InD3d(DWORD a) {
     for (int i = 0; i < g_d3dCount; ++i)
         if (a >= g_d3d[i].lo && a < g_d3d[i].hi) return true;
     return false;
+}
+
+bool InGraphics(DWORD a) {   // Direct3D or the driver below it
+    for (int i = 0; i < g_driverCount; ++i)
+        if (a >= g_driver[i].lo && a < g_driver[i].hi) return true;
+    return InD3d(a);
 }
 
 // Between a door and the method there can be another plugin's hook: the main thread's own position (not its stack: some hooks stay there for good).
@@ -292,31 +328,40 @@ bool InBase(DWORD a) {
 }
 bool InExe(DWORD a) { return a >= g_exe.lo && a < g_exe.hi; }
 
-enum Where { kOutside, kNoSign, kPerhapsInside };
+enum Where { kOutside, kNoSign, kPerhapsInside, kInside };
 
 // Where is the main thread? It is stopped for some microseconds to look: nothing here allocates, logs or takes a lock.
-// Certain: it runs the game's own code, or it is in a Windows function that the game itself called (a wait for a lock, mostly). Else its stack is searched for
-// Direct3D addresses. Those can be left over from earlier calls: "perhaps".
-Where LookAtMain() {
+// Certain: it runs the game's own code, or it is in a Windows function that the game itself called (a wait for a lock, mostly): outside. It runs Direct3D's, the
+// driver's or a plugin's code, or is in a Windows function that one of the first two called (a Present, a shader compile): inside. Else its stack is searched
+// for Direct3D addresses. Those can be left over from earlier calls: "perhaps". So is a main thread that cannot be looked at.
+Where LookAtMain(DWORD* waitsAt = nullptr) {   // waitsAt: its stack pointer if it is in a Windows function that the game called, else 0
+    if (waitsAt) *waitsAt = 0;
     if (g_atDoor.load(std::memory_order_acquire)) return kOutside;
-    if (!g_mainHandle || !g_d3dCount || SuspendThread(g_mainHandle) == static_cast<DWORD>(-1)) return kNoSign;
+    if (!g_mainHandle || !g_d3dCount || SuspendThread(g_mainHandle) == static_cast<DWORD>(-1)) return kPerhapsInside;
     CONTEXT c{};
     c.ContextFlags = CONTEXT_CONTROL;
-    Where at = kNoSign;
+    Where at = kPerhapsInside;
     if (GetThreadContext(g_mainHandle, &c)) {
+        at = kNoSign;
         const DWORD* sp = reinterpret_cast<const DWORD*>(c.Esp & ~3UL);
         if (InExe(c.Eip)) at = kOutside;
-        else if (InD3d(c.Eip) || InHooks(c.Eip)) at = kPerhapsInside;
+        else if (InGraphics(c.Eip) || InHooks(c.Eip)) at = kInside;
         else {
-            if (InBase(c.Eip)) {   // up the frames of ntdll and kernelbase (they keep frame pointers) to the first caller that is not Windows
+            for (int i = 0; i < 3 && sp + i < g_mainStackTop; ++i)   // a system call (its stub keeps no frame): who called it?
+                if (InGraphics(sp[i])) at = kInside;
+            if (at == kNoSign && InBase(c.Eip)) {   // up the frames of ntdll and kernelbase (they keep frame pointers) to the first caller that is not Windows
                 const DWORD* bp = reinterpret_cast<const DWORD*>(c.Ebp);
                 for (int i = 0; i < 24 && !(c.Ebp & 3) && bp >= sp && bp + 1 < g_mainStackTop; ++i) {
                     const DWORD ret = bp[1], *next = reinterpret_cast<const DWORD*>(bp[0]);
                     if (!InBase(ret)) {
+                        if (InGraphics(ret)) at = kInside;
                         // call dword ptr [import], and the import is a Windows function: so it is not a frame of the game further up with Direct3D between
                         if (InExe(ret - 6) && *reinterpret_cast<const WORD*>(ret - 6) == 0x15FF) {
                             const DWORD slot = *reinterpret_cast<const DWORD*>(ret - 4);
-                            if (InExe(slot) && InBase(*reinterpret_cast<const DWORD*>(slot))) at = kOutside;
+                            if (InExe(slot) && InBase(*reinterpret_cast<const DWORD*>(slot))) {
+                                at = kOutside;
+                                if (waitsAt) *waitsAt = c.Esp;
+                            }
                         }
                         break;
                     }
@@ -334,6 +379,8 @@ Where LookAtMain() {
 
 // Another thread enters the runtime. False = the main thread is inside it (it will serve the request at its next call).
 // waits = how many tenths of a second the caller has waited: after half a second an old address on the main thread's stack no longer counts as "inside".
+// force = go in although the gate says "inside" (a call that will not end by itself: a window message in a Reset, with the game waiting for the loader). Not
+// even then while the main thread is seen in Direct3D or the driver: such a call ends, or the game is lost anyway.
 std::atomic<long> g_loaderIn{0};   // the other thread has really gone in (g_direct is also set while it still looks); read by the test harness only
 bool BeginDirect(bool force = false, int waits = 0) {
     static const bool noDoor = GetEnvironmentVariableA("DS2_TEXFILL_NODOOR", nullptr, 0) != 0;   // tests: how it was without the door
@@ -341,18 +388,26 @@ bool BeginDirect(bool force = false, int waits = 0) {
     g_direct.store(1, std::memory_order_seq_cst);
     FlushProcessWriteBuffers();
     bool outside = !g_inside.load(std::memory_order_acquire);
-    if (outside && !force && !noDoor) {
+    bool seenInside = false;
+    if (force && waits) {
+        for (int i = 0; i < 12 && !seenInside; ++i) {
+            if (i) Sleep(1);
+            seenInside = LookAtMain() == kInside;
+        }
+        force = !seenInside;
+    } else if (outside && !force && !noDoor) {
         // No sign twice in a row, a millisecond apart: at the first look the main thread can be in a plugin's hook on its way to the method.
         int seen = 0;
         for (int i = 0; i < 12 && seen < 2; ++i) {
             if (i) Sleep(1);
             const Where at = LookAtMain();
+            seenInside |= at == kInside;
             if (at == kOutside) seen = 2, ++g_certain;
             else if (at == kNoSign) ++seen;
             else if (seen = 0, !i) ++g_foundInside;
         }
         outside = seen == 2;
-        if (!outside && waits >= 5) ++g_unchecked, outside = true;
+        if (!outside && waits >= 5 && !seenInside) ++g_unchecked, outside = true;
     }
     if (outside || force) {
         ++g_directs;
@@ -364,6 +419,7 @@ bool BeginDirect(bool force = false, int waits = 0) {
         if (slow) Sleep(slow);
     }
     if (!outside && !force) {
+        if (seenInside && waits >= 5) ++g_heldLong;
         g_direct.store(0, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_directLock);
         return false;
@@ -381,8 +437,11 @@ void EndDirect() {
 // ---- calls that cannot be queued: run by the main thread for the caller, which waits --------------------------------------------------------
 // CreateTexture (and, rarely, a texture's GetSurfaceLevel and the device's ColorFill) are made by the same loader thread; their result is needed at once.
 // The thread posts the call and waits; the main thread runs it at its next service point (a draw, SetTexture, a texture lock, the frame stage). If the main
-// thread makes no Direct3D call for 100 ms (it is blocked, e.g. on a lock the loader holds) the loader takes the request back and makes the call itself, with the
-// gate closed behind it. A main thread that is inside a long call (a shader compile, a Present that waits for the display) is waited for.
+// thread makes no Direct3D call for 100 ms the loader takes the request back and makes the call itself, with the gate closed behind it. A main thread that is
+// inside a long call (a shader compile, a Present that waits for the display) is waited for.
+// Often the main thread waits for the game's own texture lock (Rapi +0xAE0), which the loader holds around this very call: then nobody would serve the
+// request, and both stood still for the 100 ms, texture after texture (up to 1.4 s in a teleport). So the loader looks every 2 ms: a main thread that is in the
+// same place of a Windows function the game called, twice in a row, is waiting for something, and the loader makes the call itself.
 struct Request {
     HRESULT (*run)(Request*);
     HRESULT hr;
@@ -401,7 +460,7 @@ struct Request {
 };
 std::vector<Request*> g_requests;
 std::atomic<int> g_requestCount{0};
-std::atomic<unsigned long> g_marshalled{0}, g_takenBack{0}, g_mainIdle{0}, g_waitUs{0}, g_waitMaxUs{0};
+std::atomic<unsigned long> g_marshalled{0}, g_takenBack{0}, g_mainIdle{0}, g_stuck{0}, g_waitUs{0}, g_waitMaxUs{0};
 
 HRESULT Marshal(Request& r) {
     LARGE_INTEGER t0, freq;
@@ -438,11 +497,22 @@ HRESULT Marshal(Request& r) {
     g_requests.push_back(&r);
     g_requestCount = static_cast<int>(g_requests.size());
     ReleaseSRWLockExclusive(&g_lock);
-    for (int waits = 1;; ++waits) {
-        if (WaitForSingleObject(ev, 100) == WAIT_OBJECT_0) {
+    const DWORD asked = GetTickCount();
+    for (;;) {
+        DWORD at = 0, before = 0;
+        bool served = false, stuck = false;
+        for (int i = 0; i < 50 && !served && !stuck; ++i) {
+            served = WaitForSingleObject(ev, 2) == WAIT_OBJECT_0;
+            if (served) break;
+            stuck = LookAtMain(&at) == kOutside && at && at == before;
+            before = at;
+        }
+        if (served) {
             ++g_marshalled;
             return r.hr;
         }
+        if (stuck) ++g_stuck;
+        const int waits = (std::max)(1, static_cast<int>((GetTickCount() - asked) / 100));
         const bool force = waits >= 100;   // (10 s inside one Direct3D call: better a call without the gate, as the game does, than a loader that never returns)
         if (!BeginDirect(force, waits)) continue;
         if (force) ds2::log().Write("texfill: the main thread has been inside one Direct3D call for 10 s; the loader goes on without it");
@@ -631,6 +701,8 @@ bool HasPending(IDirect3DTexture9* tex) {
 // texture inside the runtime, so the reference is handed to the main thread; the caller gets the count it would have seen.
 using Release_t = ULONG(STDMETHODCALLTYPE*)(IDirect3DTexture9*);
 
+DWORD g_deaths = 0;   // textures given up for good (main thread only: another thread's last reference is released here, too)
+
 ULONG STDMETHODCALLTYPE HookRelease(IDirect3DTexture9* tex) {
     auto orig = g_release.Original<Release_t>(tex);
     if (OffThread()) {
@@ -646,6 +718,7 @@ ULONG STDMETHODCALLTYPE HookRelease(IDirect3DTexture9* tex) {
     MainCall in;
     ULONG refs = orig(tex);
     if (refs == 0) {
+        ++g_deaths;
         AcquireSRWLockExclusive(&g_lock);
         g_info.erase(tex);
         ReleaseSRWLockExclusive(&g_lock);
@@ -1011,11 +1084,33 @@ void InstallDeviceHooks(IDirect3DDevice9* dev) {
     PutDoors(dev, 119, true);
 }
 
+// The other kinds of objects: one of each, for its table (all objects of a kind share it). The game's effects save and restore states with state blocks, and
+// releasing a shader or a declaration goes into the runtime too.
+void DoorsOfOtherObjects(IDirect3DDevice9* dev) {
+    static const DWORD vs[] = {0xFFFE0101, 0x0000001F, 0x80000000, 0x900F0000, 0x00000001, 0xC00F0000, 0x90E40000, 0x0000FFFF};   // vs_1_1; dcl_position v0; mov oPos, v0
+    static const DWORD ps[] = {0xFFFF0101, 0x00000001, 0x800F0000, 0x90E40000, 0x0000FFFF};                                       // ps_1_1; mov r0, v0
+    static const D3DVERTEXELEMENT9 decl[] = {{0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}, D3DDECL_END()};
+    auto put = [](auto* obj, int slots) {
+        if (obj) PutDoors(obj, slots), obj->Release();
+    };
+    IDirect3DStateBlock9* sb = nullptr;
+    IDirect3DQuery9* q = nullptr;
+    IDirect3DVertexShader9* v = nullptr;
+    IDirect3DPixelShader9* p = nullptr;
+    IDirect3DVertexDeclaration9* d = nullptr;
+    if (SUCCEEDED(dev->CreateStateBlock(D3DSBT_PIXELSTATE, &sb))) put(sb, 6);
+    if (SUCCEEDED(dev->CreateQuery(D3DQUERYTYPE_EVENT, &q))) put(q, 8);
+    if (SUCCEEDED(dev->CreateVertexShader(vs, &v))) put(v, 5);
+    if (SUCCEEDED(dev->CreatePixelShader(ps, &p))) put(p, 5);
+    if (SUCCEEDED(dev->CreateVertexDeclaration(decl, &d))) put(d, 5);
+}
+
 void Created(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS*, bool) {
     HoldReset(false);
     g_mainTid = GetCurrentThreadId();   // the thread that creates (and presents on) the device
     KnowMainThread();
     InstallDeviceHooks(dev);
+    DoorsOfOtherObjects(dev);
     if (g_stats) {
         void** vtbl = *reinterpret_cast<void***>(dev);
         HMODULE m = nullptr;
@@ -1041,13 +1136,34 @@ void Frame(IDirect3DDevice9* dev) {
                          "perhaps inside %lu times; flag at %p", g_doorCount, g_doorTableCount, g_directs.load(), g_certain.load(), g_unchecked.load(), g_doorWaits.load(), g_foundInside.load(), static_cast<void*>(&g_loaderIn));
     if (tell)
         ds2::log().Write("texfill: marshalled %lu locks / %lu unlocks / %lu level descs from other threads; run by the main thread instead %lu / %lu / %lu; applied %lu "
-                         "(%lu before use, %lu in the frame budget), dropped %lu, queue now %d (longest %lu); read back after the copy: %lu identical, %lu different; of the locks %lu name a rectangle, %lu have flags, %lu cover less than the whole level, %lu had a row the loader did not write; releases handed over %lu; the main thread waited at the gate %lu times; description checks %lu, wrong %lu; calls run by the main thread for another thread %lu (%lu made at once because the main thread was not rendering, %lu taken back after the timeout; the callers waited %lu ms in all, %lu us at most); textures made %lu (%lu off the main thread, %lu DXT1, %lu DXT5)",
+                         "(%lu before use, %lu in the frame budget), dropped %lu, queue now %d (longest %lu); read back after the copy: %lu identical, %lu different; of the locks %lu name a rectangle, %lu have flags, %lu cover less than the whole level, %lu had a row the loader did not write; releases handed over %lu; the main thread waited at the gate %lu times; description checks %lu, wrong %lu; calls run by the main thread for another thread %lu (%lu made at once because the main thread was not rendering, %lu taken back, %lu times because the main thread was waiting for something; the callers waited %lu ms in all, %lu us at most); textures made %lu (%lu off the main thread, %lu DXT1, %lu DXT5)",
                          g_n.offLock.load(), g_n.offUnlock.load(), g_n.offDesc.load(), g_n.passLock.load(), g_n.passUnlock.load(), g_n.passDesc.load(),
                          g_n.applied.load(), g_n.appliedNow.load(), g_n.appliedBudget.load(), g_n.dropped.load(), g_queuedCount.load(), g_n.maxQueue,
-                         g_n.verified.load(), g_n.verifyFailed.load(), g_n.withRect.load(), g_n.withFlags.load(), g_n.partialLevel.load(), g_n.holes.load(), g_n.offRelease.load(), g_n.held.load(), g_n.descChecks.load(), g_n.descWrong.load(), g_marshalled.load(), g_mainIdle.load(), g_takenBack.load(), g_waitUs.load() / 1000, g_waitMaxUs.load(), g_n.created.load(), g_n.createdOff.load(), g_n.createdDxt1.load(), g_n.createdDxt5.load());
+                         g_n.verified.load(), g_n.verifyFailed.load(), g_n.withRect.load(), g_n.withFlags.load(), g_n.partialLevel.load(), g_n.holes.load(), g_n.offRelease.load(), g_n.held.load(), g_n.descChecks.load(), g_n.descWrong.load(), g_marshalled.load(), g_mainIdle.load(), g_takenBack.load(), g_stuck.load(), g_waitUs.load() / 1000, g_waitMaxUs.load(), g_n.created.load(), g_n.createdOff.load(), g_n.createdDxt1.load(), g_n.createdDxt5.load());
 }
 
+bool g_active = false;   // the device has no lock of its own: the gate is needed
+
 }  // namespace
+
+// For another part of this plugin that hooks a method itself and goes on to it seldom: the method with a door in front (the method itself without the gate).
+void* TexFillDoor(void* method) {
+    static struct { void* method; void* door; } made[32];
+    static int n = 0;
+    if (!g_active || !method || !DoorsReady()) return method;
+    for (int i = 0; i < n; ++i)
+        if (made[i].method == method || made[i].door == method) return made[i].door;
+    if (n == 32 || g_doorCount == kDoors) return method;
+    g_doorOf[g_doorCount] = -1;
+    BYTE* c = BuildDoor(g_doors[g_doorCount++], method);
+    FlushInstructionCache(GetCurrentProcess(), c, sizeof(Door::code));
+    made[n++] = {method, c};
+    return c;
+}
+
+// Is a texture seen when its last reference goes, and how many have gone? While the number stands still, every such texture is alive.
+bool TextureWatched(IUnknown* tex) { return tex && (*reinterpret_cast<void***>(tex))[2] == reinterpret_cast<void*>(HookRelease); }
+DWORD TextureDeaths() { return g_deaths; }
 
 void InstallTextureFill() {
     g_mainTid = GetCurrentThreadId();   // (plugins are loaded on the game's main thread; the device creation callback confirms it)
@@ -1075,5 +1191,6 @@ void InstallTextureFill() {
         return;
     }
     hub->SetSingleThread(true);
+    g_active = true;
     ds2::log().Write("SkipDeviceLock: on (the device has no global lock; the texture loader's calls go through the main thread)%s", g_check ? " [check mode]" : "");
 }

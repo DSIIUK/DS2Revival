@@ -86,8 +86,13 @@ int Fill(FileMap* m, BYTE* address) {
     if (!ok) return -1;
     const DWORD room = size + (offset + size == m->size ? kOverrun : 0);
     BYTE* mem = m->base + offset;
-    if (!VirtualAlloc(mem, room, MEM_COMMIT, PAGE_READWRITE)) return -1;
-    std::memcpy(mem, s.buffer, size);
+    // One piece after the other: another thread that reads a page while it is being filled gets no fault and sees zeros. The game has that gap too, for as long
+    // as it reads and unpacks a piece; here it is one copy of a piece, and the pieces behind it still fault and wait at the lock.
+    for (DWORD done = 0; done < size; done += chunk) {
+        const DWORD part = size - done < chunk ? size - done : chunk;
+        if (!VirtualAlloc(mem + done, done + part == size ? room - done : part, MEM_COMMIT, PAGE_READWRITE)) return done ? 1 : -1;
+        std::memcpy(mem + done, s.buffer + done, part);
+    }
     DWORD old;
     if (m->access != PAGE_READWRITE) VirtualProtect(mem, room, m->access, &old);
     InterlockedExchangeAdd(&g_pieces, static_cast<LONG>((size + chunk - 1) / chunk));
@@ -113,7 +118,7 @@ int __fastcall HookInflate(void* self, void*, BYTE* out, DWORD outSize, const BY
     if (!s.inflater) s.inflater = new ds2::Inflater;
     const int n = s.inflater->All(out, outSize, in, inSize);
     InterlockedIncrement(n >= 0 ? &g_blocks : &g_blocksByGame);
-    if (n < 0) return g_inflate(self, out, outSize, in, inSize, error);
+    if (n < 0) return g_inflate(self, out, outSize, s.inflater->Packed(in), inSize, error);   // (the packed data can lie at the end of `out`, and part of it is overwritten by now)
     InterlockedExchangeAdd(&g_unpackedKB, n >> 10);
     return n;
 }

@@ -3,6 +3,7 @@
 #include "presets.h"
 #include "hdpack.h"
 #include "numpos.h"
+#include "language.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -116,6 +117,7 @@ bool Eval(int c) {
 const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
     if (gen::kRows[row].kind == gen::kAction) return ActionGrey(row);
     if (const char* why = HdPackGrey(g_rows[row].ref)) return why;
+    if (const char* why = HdPanelsGrey(g_rows[row].ref, CurrentValue("Display.HdFeatures"), CurrentValue("Display.HdMenuPanels"))) return why;
     for (int i = 0; i < gen::kGreyCount; ++i)
         if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
     return nullptr;
@@ -170,6 +172,8 @@ bool AllDigits(const std::string& t) {
 }
 // The value the row has on the page now: the unsaved choice, else the file's value, else the template default.
 std::string EffectiveValue(const Row& r) { return r.changed ? r.pending : (r.saved.empty() ? std::string(r.g->def) : r.saved); }
+std::string SavedValue(const Row& r) { return r.saved.empty() ? std::string(r.g->def) : r.saved; }
+bool TriedOut(const Row& r) { return r.g->cls == gen::kLive && r.g->kind != gen::kAction && !r.g->atOk; }
 // What the Custom row's number box holds for a value: a plain positive number as it is; a named value (0, refresh, refresh-2) or anything
 // else leaves the box empty (the row then keeps that value until a number is typed).
 std::string CustomBoxFor(const std::string& value) { return AllDigits(value) && std::strtol(value.c_str(), nullptr, 10) > 0 && value.size() <= 4 ? value : std::string(); }
@@ -177,12 +181,17 @@ std::string CustomBoxFor(const std::string& value) { return AllDigits(value) && 
 std::string ShownNow(const Row& r) {
     if (r.offGrid) return r.saved;
     if (r.typedMode) { const std::string v = EffectiveValue(r); return AllDigits(v) ? v + " fps" : v; }
-    return r.choices[r.cur].text;
+    const std::string& text = r.choices[r.cur].text;
+    const std::string game = WithGameValue(r, text);
+    return game == text ? text : std::string(T(text.c_str())) + " (" + game + ")";   // "Default (1)"
 }
 void LoadRowValue(Row& r) {
     const gen::Row& g = *r.g;
     if (g.kind == gen::kAction) return;
     r.saved = GetSetting(g.section, g.key);
+    r.shown = SavedValue(r);
+    r.tried = false;
+    r.neededRestart = NeedsRestart(r.ref);
     r.pending.clear();
     r.changed = false;
     r.offGrid = false;
@@ -298,9 +307,13 @@ int DefaultIndex(int row) {   // the choice / slider position that is the templa
     }
     return -1;
 }
+std::string WithGameValue(const Row& r, const std::string& text) {
+    if (text != "Default" || !*r.g->game) return text;
+    return r.g->game[0] >= '0' && r.g->game[0] <= '9' ? r.g->game + std::string(UnitSuffix(r.g->unit)) : std::string(T(r.g->game));
+}
 std::string DefaultShown(int row) {
     const int i = DefaultIndex(row);
-    if (i >= 0) return g_rows[row].choices[i].text;
+    if (i >= 0) return WithGameValue(g_rows[row], g_rows[row].choices[i].text);
     return *g_rows[row].g->def ? std::string(g_rows[row].g->def) : std::string("Default");
 }
 

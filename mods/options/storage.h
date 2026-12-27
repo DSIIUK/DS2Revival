@@ -12,6 +12,7 @@ std::string GetSetting(const char* section, const char* key);
 bool PutSettings(const Changes& changes);
 void MarkRestart(const std::string& ref);
 bool NeedsRestart(const std::string& ref);
+void SetNeedsRestart(const std::string& ref, bool needs);
 int AskPlugins(const char* section, const char* key, const char* value);
 // The engine fills its resource views from its own access-violation handler (the unhandled-exception filter), so a guard here must not take
 // an access violation: it is passed on (a live apply that rebuilds the device runs d3dx code that faults on purpose, section 8 of the audit).

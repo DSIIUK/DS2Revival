@@ -31,6 +31,7 @@
 #include "../../common/livefeature.h"
 #include "../../common/patch.h"
 #include "../../common/vtable_hook.h"
+#include "../../common/framelimit.h"
 #include "../../menus/bars.h"
 #include <d3d9.h>
 #include <atomic>
@@ -57,6 +58,7 @@ float InterfaceScale();
 }  // namespace widescreen::hud
 
 namespace widescreen::loadfit {   // loadfit.cpp
+void Release();
 bool Setup(const ds2::Ini& ini);
 bool Wanted();
 void SetReady(bool ready);
@@ -570,6 +572,7 @@ void NoteBackBuffer(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool
 void OnBeforeCreate() {
     ReleaseUpscaled();   // the game replaces its device (front end <-> world)
     if (g_hudOn) widescreen::hud::BeforeCreate();
+    else widescreen::loadfit::Release();
     widescreen::bwbackdrop::ReleaseAll();
     g_bigDevice = nullptr;
 }
@@ -577,6 +580,7 @@ void OnBeforeCreate() {
 void OnBeforeReset(IDirect3DDevice9* dev) {
     if (dev == g_bigDevice) ReleaseUpscaled();   // default-pool resources must go before a reset
     if (g_hudOn) widescreen::hud::BeforeReset();
+    else widescreen::loadfit::Release();
     widescreen::bwbackdrop::ReleaseAll();
 }
 
@@ -1147,13 +1151,12 @@ bool HasArg(const char* cmd, const char* key) {
     return false;
 }
 
-// Frame cap: the frame function (sub_5efd3e) waits out each frame to "maxfps" (default 75, AppModule+0x7c) when
+// Frame cap (framelimit.h): the frame function (sub_5efd3e) waits out each frame to "maxfps" (default 75, AppModule+0x7c) when
 // the game runs windowed (flag 0x400000 set by default; 0x200000 is the fullscreen equivalent, set only with an
 // explicit maxfps). Our borderless window is windowed, so every player was held at 75 fps. Pass maxfps on the
 // command line instead: the monitor's refresh rate by default ([Display] MaxFps=refresh), 0 = no cap, or a number.
 // An explicit maxfps on the command line wins.
 char g_maxFps[16] = "refresh";
-int g_startFps = -1;   // the cap given to the game on the command line (-1 = none: the game's own or an explicit maxfps=)
 
 // The monitor's refresh rate, or -1 when it cannot be read.
 int MonitorRate() {
@@ -1258,7 +1261,6 @@ void BuildCommandLine() {
         char cap[24];
         sprintf_s(cap, " maxfps=%d", fps);
         strcat_s(extra, cap);
-        g_startFps = fps;
         ds2::log().Write("display: MaxFps=%s -> frame cap %d fps", g_maxFps, fps);
     }
     sprintf_s(g_cmdline, "%s%s", orig, extra);
@@ -1499,35 +1501,20 @@ bool WideMenusOn() { return g_wideMenus && g_inFrontEnd && !g_nativeWorld; }   /
 // False in the world and when the option is off.
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH) { return FrontEndWideSizes(uiW, uiH, winW, winH); }
 
-// A setting changed while the game runs (camera.cpp's DS2ApplyLiveSetting asks): [Display] MaxFps. The game's frame limiter reads the
-// cap from the AppModule object (+0x7c, see the comment at MaxFpsValue); the member is only written when it still holds exactly the
-// cap this plugin gave the game on the command line (an int or a float of that value), so a wrong offset or an explicit maxfps= on
-// the command line is never written over. 1 = applied, -1 = a restart is needed.
+// A setting changed while the game runs (camera.cpp's DS2ApplyLiveSetting asks): [Display] MaxFps, also with a maxfps= in the launch options (it wins at every
+// start, the page changes this run). The limiter: framelimit.h. 1 = applied, -1 = a restart is needed.
 int ApplyLiveMaxFps(const char* value) {
-    if (g_startFps < 0) return -1;   // the cap was not ours (command line, Mode=off / fullscreen)
+    namespace limit = ds2::framelimit;
     const int fps = MaxFpsOf(value);
-    if (fps < 0 || (fps == 0) != (g_startFps == 0)) return -1;   // "no limit" also switches vsync off on the command line: start-up only
-    auto singleton = reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(GetModuleHandleA(nullptr), "?FUBI_GetClassSingleton@AppModule@@CAPAV1@XZ"));
-    BYTE* app = singleton ? static_cast<BYTE*>(singleton()) : nullptr;
-    if (!app || IsBadWritePtr(app + 0x7c, 4)) return -1;
-    DWORD raw;
-    std::memcpy(&raw, app + 0x7c, 4);
-    float asFloat;
-    std::memcpy(&asFloat, &raw, 4);
-    static int member = 0;   // 1 = int, 2 = float: learnt when the value matched the cap given at start
-    if (!member) member = raw == static_cast<DWORD>(g_startFps) ? 1 : asFloat == static_cast<float>(g_startFps) ? 2 : 0;
-    if (!member) {
-        ds2::log().Write("display: MaxFps live: AppModule+0x7c holds 0x%08lX, not the cap %d given at start - restart needed", raw, g_startFps);
+    BYTE* app = limit::App();
+    if (fps < 0 || g_mode == Mode::Off) return -1;
+    // In exclusive fullscreen "no limit" also switches vsync off, on the command line: start-up only. (Windowed, the game never asks for vsync.)
+    if (g_mode == Mode::Fullscreen && (fps == 0) != (limit::Get(app, limit::kFullscreen) == 0)) return -1;
+    if (!limit::Set(app, fps)) {
+        ds2::log().Write("display: MaxFps live: no frame limiter where it should be - restart needed");
         return -1;
     }
-    if (member == 1) {
-        const DWORD now = static_cast<DWORD>(fps);
-        std::memcpy(app + 0x7c, &now, 4);
-    } else {
-        const float now = static_cast<float>(fps);
-        std::memcpy(app + 0x7c, &now, 4);
-    }
-    ds2::log().Write("display: MaxFps changed live to %s = %d fps (AppModule+0x7c, %s)", value, fps, member == 1 ? "int" : "float");
+    ds2::log().Write("display: MaxFps changed live to %s = %d fps", value, fps);
     return 1;
 }
 
@@ -1878,6 +1865,9 @@ void InstallDisplay(const ds2::Ini& ini) {
                 cb.Created = OnCreated;
                 cb.AfterReset = OnAfterReset;
                 cb.ResetFailed = OnResetFailed;
+            } else {   // the loading screen's textures (its setting can be switched on at any time) must go before a reset or a new device
+                cb.BeforeCreate = widescreen::loadfit::Release;
+                cb.BeforeReset = [](IDirect3DDevice9*) { widescreen::loadfit::Release(); };
             }
             if (borderless || hud || cursorOn) cb.Frame = OnFrame;
             if (borderless || hud || g_winMenus || loadFit) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite

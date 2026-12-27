@@ -1,5 +1,6 @@
 // Tells the player when an HD switch is turned on without DS2Revival-HD.zip, and how to install it (page.cpp shows the text).
 #include "hdpack.h"
+#include "../common/hdfeatures.h"
 #include "language.h"
 #include "storage.h"
 
@@ -74,6 +75,12 @@ bool AsksForMissingHd(const std::string& ref, const std::string& value) {
 }
 const char* HdPackGrey(const std::string& ref) {
     return ref == "Display.HdMenuPanels" && !g_pack.panels ? T("DS2Revival-HD.zip is not installed. Press the button to see how to install it.") : nullptr;
+}
+
+const char* HdPanelsGrey(const std::string& ref, const std::string& all, const std::string& panels) {
+    if (ref != "Display.WideMenus" && ref != "Display.NativeMenus" && ref != "Display.WideMenusBackdrop") return nullptr;
+    if (!g_pack.panels || !ds2::HdOn(ds2::ParseHd(all.c_str()), panels == "1")) return nullptr;
+    return T("The HD menu panels decide this while they are on. To choose it yourself, turn them off in the category HD features.");
 }
 
 std::vector<std::string> HdPackHelp() {

@@ -1,4 +1,6 @@
 // Side geometry for the original 1024-square hall and optional local art.
+// hall.bmp: 1696x768 = the hall continued to the left (columns 0..847) and to the right (848..1695), painted for exactly the texels beside the game's
+// picture (its rows 256..1023), so the walls, the ledge and the rune band run on and the join cannot be seen. Any other size is not used.
 // Included in bwbackdrop.cpp, inside its private namespace.
 constexpr wchar_t kHallArt[] = L"Mods\\DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp", kBookArt[] = L"Mods\\DS2Revival-HD\\art\\revival\\menus\\book.bmp";
 // <game>\name: the shared ASI lives in <game>\scripts for both editions.
@@ -27,7 +29,7 @@ struct ArtFile {
         texture = nullptr;
         tried = false;
     }
-    IDirect3DTexture9* Get(IDirect3DDevice9* d, const wchar_t* name) {
+    IDirect3DTexture9* Get(IDirect3DDevice9* d, const wchar_t* name, int w, int h) {
         if (tried) return texture;
         tried = true;
         wchar_t path[MAX_PATH];
@@ -37,17 +39,17 @@ struct ArtFile {
         BITMAP b{};
         GetObjectW(bmp, sizeof(b), &b);
         IDirect3DTexture9* src = nullptr;
-        if (b.bmWidth == 2172 && b.bmHeight == 724 && b.bmBitsPixel == 24 && b.bmBits &&
-            SUCCEEDED(d->CreateTexture(2172, 724, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &src, nullptr))) {
+        if (b.bmWidth == w && b.bmHeight == h && b.bmBitsPixel == 24 && b.bmBits &&
+            SUCCEEDED(d->CreateTexture(w, h, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &src, nullptr))) {
             D3DLOCKED_RECT lr{};
             if (SUCCEEDED(src->LockRect(0, &lr, nullptr, 0))) {
-                for (int j = 0; j < 724; j++) {
-                    const BYTE* s = static_cast<BYTE*>(b.bmBits) + (723 - j) * b.bmWidthBytes;
+                for (int j = 0; j < h; j++) {
+                    const BYTE* s = static_cast<BYTE*>(b.bmBits) + (h - 1 - j) * b.bmWidthBytes;
                     DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + j * lr.Pitch);
-                    for (int i = 0; i < 2172; i++, s += 3) row[i] = D3DCOLOR_XRGB(s[2], s[1], s[0]);
+                    for (int i = 0; i < w; i++, s += 3) row[i] = D3DCOLOR_XRGB(s[2], s[1], s[0]);
                 }
                 src->UnlockRect(0);
-                if (SUCCEEDED(d->CreateTexture(2172, 724, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &texture, nullptr)) &&
+                if (SUCCEEDED(d->CreateTexture(w, h, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &texture, nullptr)) &&
                     FAILED(d->UpdateTexture(src, texture))) {
                     texture->Release();
                     texture = nullptr;
@@ -56,7 +58,7 @@ struct ArtFile {
             src->Release();
         }
         DeleteObject(bmp);
-        ds2::log().Write("wide art: optional bitmap %s", texture ? "loaded" : "unavailable");
+        ds2::log().Write("wide art: %ls %s", wcsrchr(name, L'\\') + 1, texture ? "loaded" : "not used (another size than this version's: an older HD pack?)");
         return texture;
     }
 };
@@ -128,18 +130,46 @@ void Aisle(const Surface& s, float edge, float reach, bool right) {
         }
     }
 }
-void Hall(IDirect3DDevice9* d, const Fit& fu, const Fit& fv, float xl, float xr, float W, float H) {
+// A piece of the hall's sheet: `x`..`x + w` in the hall's own texels (left of 0 and right of 1024 lie the sides), the visible 768 rows, showing the
+// texels `u`..`u + a` of a picture `size` wide whose first visible row is `top` of `rows`. Eight steps and the sheet's own perspective in each vertex.
+void SheetPiece(IDirect3DDevice9* d, const Plane& sheet, float x, float w, float u, float a, float size, float top, float rows, DWORD left = 0xFFFFFFFF, DWORD right = 0xFFFFFFFF) {
+    constexpr int kSteps = 8;
+    for (int i = 0; i < kSteps; ++i) {
+        Vtx q[4];
+        for (int k = 0; k < 4; ++k) {
+            const float t = static_cast<float>(i + (k & 1)) / kSteps, row = k & 2 ? 768.f : 0.f;
+            Vtx& o = q[k];
+            sheet.At((x + w * t) / 1024.0, (256 + row) / 1024.0, &o.x, &o.y, &o.rhw);
+            o.x -= .5f;
+            o.y -= .5f;
+            o.z = 0;
+            o.color = left == right ? left : t <= 0 ? left : t >= 1 ? right : Grey(left == 0xFFFFFFFF ? 1 - t : t);
+            o.u = (u + a * t) / size;
+            o.v = (top + row) / rows;
+        }
+        d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vtx));
+    }
+}
+void Hall(IDirect3DDevice9* d, const Fit& fu, const Fit& fv, float xl, float xr, float W, float H, const Plane* sheet, float first, float last) {
     ClampArt(d);
     const Surface s{d, fu.ax, fv.ay + fv.by * .25f, fu.bx / 1024.f, fv.by / 1024.f, 1024, 1024, 0, 256};
-    auto picture = g_painted ? g_hall.Get(d, kHallArt) : nullptr;
+    auto picture = g_painted && sheet ? g_hall.Get(d, kHallArt, 1696, 768) : nullptr;
     if (picture) {
+        // The game's own mesh stops some texels short of its picture's edges: a strip of the picture itself lies under it and reaches the sides.
+        SheetPiece(d, *sheet, .5f, first + 8, .5f, first + 8, 1024, 256, 1024);
+        SheetPiece(d, *sheet, last - 8, 1023.5f - last + 8, last - 8, 1023.5f - last + 8, 1024, 256, 1024);
+        // The painted sides are in the hall's own texels and lie on the hall's own sheet. Half a texel at the join and at the outer edge is left out:
+        // bilinear filtering would mix the left side's last column with the right side's first.
         d->SetTexture(0, picture);
-        const float scale = std::max(H / 724.f, std::max(xl, W - xr) / 580.f);
-        const Surface alt{d, 0, (H - 724 * scale) * .5f, scale, scale, 2172, 724, 0, 0};
-        // Register the two independent wings against the original piers.
-        const float L = xl / scale, R = (W - xr) / scale;
-        alt.Panel(-1, 0, L + 2, 724, 583 - L - 1, 0, L + 2, 724, .72f);
-        alt.Panel(xr / scale - 1, 0, R + 2, 724, 1589, 0, R + 2, 724, .72f);
+        SheetPiece(d, *sheet, -847.5f, 848, .5f, 847, 1696, 0, 768);
+        SheetPiece(d, *sheet, 1023.5f, 848, 848.5f, 847, 1696, 0, 768);
+        // Wider than 32:9: the last column runs out into black.
+        float x, y, w;
+        sheet->At(-847.5 / 1024, .625, &x, &y, &w);
+        if (x > 0) SheetPiece(d, *sheet, -1247.5f, 400, .5f, 0, 1696, 0, 768, 0xFF000000, 0xFFFFFFFF);
+        sheet->At(1871.5 / 1024, .625, &x, &y, &w);
+        if (x < W) SheetPiece(d, *sheet, 1871.5f, 400, 1695.5f, 0, 1696, 0, 768, 0xFFFFFFFF, 0xFF000000);
+        (void)H;
     } else {
         Aisle(s, (xl + 2 - s.ox) / s.sx, xl / s.sx, false);
         Aisle(s, (xr - 2 - s.ox) / s.sx, (W - xr) / s.sx, true);
@@ -192,7 +222,7 @@ void EdgeFade(const Surface& a, float x, float y, float w, float h, float u, flo
 void Book(IDirect3DDevice9* d, float w, float h, float cx, float cy) {
     float scale = h / 600.f, pad = .5f * (w / scale - 800);
     Surface s{d, pad * scale, 0, scale, scale, w, h, cx - 400, cy - 300};
-    auto painting = g_painted ? g_book.Get(d, kBookArt) : nullptr;
+    auto painting = g_painted ? g_book.Get(d, kBookArt, 2172, 724) : nullptr;
     if (painting) {
         d->SetTexture(0, painting);
         float k = std::max(h / 724.f, w / 2172.f);

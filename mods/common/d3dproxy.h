@@ -7,6 +7,7 @@
 // to the real device; resources it creates are the real ones.
 #pragma once
 #include "patch.h"
+#include "framelimit.h"
 #include <d3d9.h>
 #include <cstdlib>
 
@@ -72,9 +73,13 @@ public:
     //   schedule's step in percent of a refresh, 0 = every frame is sent). A frame sent takes a back buffer until the screen has moved on, and when the
     //   graphics card is the limit nothing says "queue full": the driver waits for a free buffer and the game with it, seven frames of 5 ms and one of 16,
     //   20 times a second (RTX 4070, 4K, 60 Hz: 160 frames per second, 1% low 60; with the schedule 198 and 125-160; docs/analysis/fps-profiling.md).
+    // - no frame limit, or one well above the screen's rate (LimitAboveScreen): the two rules above hold for every frame that is faster than the screen, and the
+    //   game never waits for it. With the 70% rule alone (found on NVIDIA, whose queue takes two frames per refresh) a Radeon at 165 Hz, whose queue takes
+    //   one, held every game that could do 165 to 236 frames per second at 165.
     // - otherwise (MaxFps=refresh, a slow scene) a skip would cost a whole refresh: a wait for the vertical blank up to kWaitMs, then one blocking Present
     //   (60 Hz, MaxFps=refresh: 7.8 ms to the screen with the wait, 14 ms with skips; Broken World's displayed 1% low 44 with skips).
     // DS2_FLIP_PRESENT (tests): 0 = the device's blocking Present, 1 = always wait, 2 = FORCEIMMEDIATE blocking, 3 = FORCEIMMEDIATE + DONOTWAIT, 4 = always skip, 5 = the above.
+    // DS2_FLIP_QUEUE=1 (tests): the queue takes one frame per refresh, on any card. DS2_FLIP_FREE=0 (tests): without the rule for no frame limit.
     HRESULT STDMETHODCALLTYPE Present(CONST RECT* a, CONST RECT* b, HWND c, CONST RGNDATA* d) override {
         static const int mode = [] {
             char v[8];
@@ -107,33 +112,35 @@ public:
         }
         if (mode == 0) return m_dev->Present(a, b, c, d);
         const DWORD t0 = GetTickCount();
-        const bool fast = FasterThanScreen();
+        const bool fast = FasterThanScreen(), free = LimitAboveScreen();
         static const int pace = [] {
             char v[8];
             return GetEnvironmentVariableA("DS2_FLIP_PACE", v, sizeof(v)) > 0 ? atoi(v) : 100;
         }();
         const LONGLONG step = m_freq * pace / (100 * static_cast<LONGLONG>(m_refresh));
-        const bool paced = pace > 0 && m_frameTime * m_refresh < 0.6;   // (just above the refresh rate every frame counts: held-back ones cost 4% of the refreshes)
-        if (mode == 5 && fast && paced && m_now + static_cast<LONGLONG>(m_frameTime * static_cast<double>(m_freq)) < m_due) {   // the next frame will still be in time
+        const bool paced = pace > 0 && m_frameTime * m_refresh < (free ? 1.0 : 0.6);   // (just above the refresh rate every frame counts: held-back ones cost 4% of the refreshes)
+        if (mode == 5 && (fast || free) && paced && m_now + static_cast<LONGLONG>(m_frameTime * static_cast<double>(m_freq)) < m_due) {   // the next frame will still be in time
             ++g_presentSkips;
             NotShown();
             m_held = true;
             return D3D_OK;
         }
-        HRESULT hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
-        if (mode == 5 && hr == D3DERR_WASSTILLDRAWING && fast) {
+        HRESULT hr = Send(a, b, c, d);
+        if (mode == 5 && hr == D3DERR_WASSTILLDRAWING && (fast || free)) {
             ++g_presentSkips;
             NotShown();
             m_held = true;
             return D3D_OK;
         }
         m_held = false;
-        m_due = (m_due + step > m_now ? m_due : m_now) + step;
+        // Never more than one refresh ahead: frames that are not held back can be shown a little faster than `step` says (59.94 Hz is reported as 59), and
+        // what adds up over an hour of that would keep the picture still for a second as soon as frames are held back again.
+        m_due = (paced && m_due + step > m_now && m_due < m_now + step ? m_due : m_now) + step;
         int waits = 0;
         while (hr == D3DERR_WASSTILLDRAWING && GetTickCount() - t0 < kWaitMs) {
             m_dev->WaitForVBlank(0);
             ++waits;
-            hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+            hr = Send(a, b, c, d);
         }
         g_presentWaits += waits;
         if (hr == D3DERR_WASSTILLDRAWING) {   // the display took nothing for kWaitMs: one blocking Present, as without this code
@@ -147,6 +154,21 @@ public:
         }
         return hr;
     }
+    HRESULT Send(CONST RECT* a, CONST RECT* b, HWND c, CONST RGNDATA* d) {
+        static const bool oneFrameQueue = [] {
+            char v[8];
+            return GetEnvironmentVariableA("DS2_FLIP_QUEUE", v, sizeof(v)) > 0 && atoi(v) == 1;
+        }();
+        if (oneFrameQueue) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            const LONGLONG beat = now.QuadPart / (m_freq / static_cast<LONGLONG>(m_refresh));   // a made-up vertical blank with a fixed beat
+            if (beat == m_sent) return D3DERR_WASSTILLDRAWING;
+            m_sent = beat;
+        }
+        return m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+    }
+    LONGLONG m_sent = 0;   // (DS2_FLIP_QUEUE)
     // True when the time since the last call of Present is under 70% of a refresh. (The refresh rate is read once per 4096 frames.)
     bool FasterThanScreen() {
         LARGE_INTEGER now, freq;
@@ -162,6 +184,21 @@ public:
         m_frameTime += ((seconds < 0.1 ? seconds : 0.1) - m_frameTime) / 8;
         return seconds < 0.7 / m_refresh;
     }
+    // The game's own frame limit (framelimit.h) is off or more than a tenth above the screen's rate (59.94 Hz is reported as 59, and MaxFps=refresh is no wish
+    // for more). FastTeleport lifts it for a moment, which is harmless here. (Looked up once per 64 frames.)
+    bool LimitAboveScreen() {
+        static const bool off = [] {
+            char v[8];
+            return GetEnvironmentVariableA("DS2_FLIP_FREE", v, sizeof(v)) > 0 && atoi(v) == 0;
+        }();
+        if (off) return false;
+        if ((m_frames & 63) == 1) {
+            const float limit = ds2::framelimit::Get(ds2::framelimit::App());
+            m_free = limit == 0 || limit > static_cast<float>(m_refresh) * 1.1f;
+        }
+        return m_free;
+    }
+    bool m_free = false;
     bool m_held = false;   // the last frame drawn was not sent
     // This call of Present and when the next frame is due on the screen, in ticks of the performance counter. Not in seconds: the game's main thread
     // computes with 24 bits, and the time since the PC was switched on in that precision goes in steps of 31 ms after four days (R56).

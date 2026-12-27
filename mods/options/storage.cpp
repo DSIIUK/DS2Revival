@@ -46,6 +46,10 @@ bool PutSettings(const Changes& changes) {
 
 void MarkRestart(const std::string& ref) { g_restartRows.insert(ref); }
 bool NeedsRestart(const std::string& ref) { return g_restartRows.count(ref) != 0; }
+void SetNeedsRestart(const std::string& ref, bool needs) {
+    if (needs) g_restartRows.insert(ref);
+    else g_restartRows.erase(ref);
+}
 
 
 // Asks every loaded Revival plugin (every module of the process that exports DS2ApplyLiveSetting; the first non-zero answer wins).
