@@ -77,6 +77,7 @@ IDirect3DSurface9 *g_aoS = nullptr, *g_ao2S = nullptr, *g_farS = nullptr;
 D3DFORMAT g_aoFormat = D3DFMT_UNKNOWN;
 IDirect3DVertexShader9* g_fullVS = nullptr;
 IDirect3DPixelShader9 *g_aoPS = nullptr, *g_farPS = nullptr, *g_blurSeenPS = nullptr, *g_darkenPS = nullptr, *g_blurPS = nullptr, *g_applyPS = nullptr, *g_debugPS = nullptr;
+IDirect3DPixelShader9* g_depthPS = nullptr;
 bool g_ssaoFailed = false;
 const D3DFORMAT kIntz = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
 const D3DFORMAT kResz = static_cast<D3DFORMAT>(MAKEFOURCC('R', 'E', 'S', 'Z'));
@@ -88,9 +89,10 @@ IDirect3DSurface9* g_depthOrig = nullptr;
 //   Resz: the multisampled depth is resolved into the INTZ texture with the RESZ vendor call (AMD, Intel, DXVK);
 //   NvApi: the same with a call of NVIDIA's driver (nvdepth.h);
 //   Copy: with the ordinary copy command (depthcopy.h: DXVK on an NVIDIA card);
-//   Replay: every world draw that writes depth is drawn a second time into the INTZ depth (none of the three, and SSAA).
-enum class DepthSource { None, Resz, NvApi, Copy, Replay };
-const char* const kDepthSource[] = {"none", "RESZ", "NVAPI", "copy command", "replay"};
+//   Replay: every world draw that writes depth is drawn a second time into the INTZ depth (none of the three, and SSAA);
+//   Same: no multisampling (g_plain): the world is drawn with the INTZ depth itself.
+enum class DepthSource { None, Resz, NvApi, Copy, Replay, Same };
+const char* const kDepthSource[] = {"none", "RESZ", "NVAPI", "copy command", "replay", "the same buffer"};
 DepthSource g_msDepth = DepthSource::None;
 IDirect3DSurface9* g_twinRt = nullptr;          // (experiment) a smaller colour target for the repeated draws
 const DWORD kReszCode = 0x7FA05000;             // D3DRS_POINTSIZE value that triggers the RESZ resolve
@@ -114,6 +116,10 @@ void Release(T*& p) {
 
 // ---- MSAA ([Graphics] AntiAliasing=msaa2|msaa4|msaa8, optionally +smaa) --------------------------------------------------------
 int g_msaa = 0;                       // requested sample count, 0 = none
+// AntiAliasing=off and smaa with contact shadows: the world goes into a target of ours all the same, without multisampling, for the alpha channel
+// that keeps the shadows under smoke (veil.h) and for leaving faded trees out of their depth. The back buffer has no alpha.
+bool g_plain = false;
+bool OwnTarget() { return g_msaa > 0 || g_plain; }
 // Front end (the menu device: hero selection / creation 3D scenes): SMAA on the scene, drawn before its interface. The game draws a
 // frame as: clear, background (indexed draws), clear depth (+ the hero's viewport rect), hero (indexed draws), then the interface and
 // particles (non-indexed draws). The pass runs at the first non-indexed draw that follows the hero. (MSAA does not work there: with
@@ -125,6 +131,7 @@ IDirect3DDevice9* g_worldDev = nullptr;   // the device that has run the world-f
 struct MsTargets {
     IDirect3DSurface9 *rt = nullptr, *ds = nullptr;   // multisampled colour and depth
     IDirect3DSurface9 *bb = nullptr, *depth = nullptr; // the device's real back buffer and depth surface (references held)
+    IDirect3DSurface9* second = nullptr;   // (g_plain) the world's depth from the first faded model of a frame on: SplitDepth
     int samples = 0;
 } g_ms;
 enum class Phase { Idle, World, Done };   // Idle: between frames; World: the world is drawn into g_ms; Done: world-finished passed
@@ -192,7 +199,7 @@ void ReleaseMs(bool unbind) {
     }
     nvdepth::Release();
     depthcopy::Release();
-    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth), Release(g_twinRt);
+    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth), Release(g_ms.second), Release(g_twinRt);
     g_ms.samples = 0;
     g_msDepth = DepthSource::None;
     g_veil = {};
@@ -208,7 +215,7 @@ void ReleaseAll() {
     Release(g_area), Release(g_search);
     Release(g_edgeVS), Release(g_blendVS), Release(g_neighborVS);
     Release(g_edgePS), Release(g_blendPS), Release(g_neighborPS);
-    Release(g_fullVS), Release(g_aoPS), Release(g_farPS), Release(g_blurSeenPS), Release(g_darkenPS), Release(g_blurPS), Release(g_applyPS), Release(g_debugPS);
+    Release(g_fullVS), Release(g_aoPS), Release(g_farPS), Release(g_blurSeenPS), Release(g_darkenPS), Release(g_blurPS), Release(g_applyPS), Release(g_debugPS), Release(g_depthPS);
     Release(g_casVS), Release(g_casPS);
 }
 
@@ -293,6 +300,7 @@ bool CreateSsao(IDirect3DDevice9* dev, UINT w, UINT h) {
                       FAILED(hr = dev->CreatePixelShader(g_ssaoBlurPS, &g_blurPS)) ||
                       FAILED(hr = dev->CreatePixelShader(g_ssaoBlurSeenPS, &g_blurSeenPS)) ||
                       FAILED(hr = dev->CreatePixelShader(g_ssaoDarkenPS, &g_darkenPS)) ||
+                      FAILED(hr = dev->CreatePixelShader(g_ssaoDepthPS, &g_depthPS)) ||
                       FAILED(hr = dev->CreatePixelShader(g_ssaoApplyPS, &g_applyPS)) ||
                       FAILED(hr = dev->CreatePixelShader(g_ssaoDebugPS, &g_debugPS))))
         return SsaoFail("shaders", hr);
@@ -454,21 +462,26 @@ bool CopyCommandWorks(IDirect3DDevice9* dev) {
     IDirect3DSurface9 *rt = nullptr, *ds = nullptr;
     D3DVIEWPORT9 vp{};
     RECT scissor{};
-    if (!g_state || FAILED(dev->GetRenderTarget(0, &rt))) return false;
+    IDirect3DStateBlock9* keep = nullptr;   // (its own: after a reset or a live change g_state is made only at the end of the first frame)
+    if (FAILED(dev->GetRenderTarget(0, &rt))) return false;
+    if (FAILED(dev->CreateStateBlock(D3DSBT_ALL, &keep))) {
+        Release(rt);
+        return false;
+    }
     dev->GetDepthStencilSurface(&ds);
     dev->GetViewport(&vp);
     dev->GetScissorRect(&scissor);
     const bool internal = g_internal;
     g_internal = true;
-    g_state->Capture();
+    keep->Capture();
     const bool works = depthcopy::Use(dev, g_ms.ds, g_depth);
     dev->SetRenderTarget(0, rt);
     dev->SetDepthStencilSurface(ds);
-    g_state->Apply();
+    keep->Apply();
     dev->SetViewport(&vp);
     dev->SetScissorRect(&scissor);
     g_internal = internal;
-    Release(rt), Release(ds);
+    Release(rt), Release(ds), Release(keep);
     return works;
 }
 
@@ -499,9 +512,10 @@ DepthSource ChooseDepthSource(IDirect3DDevice9* dev, D3DFORMAT adapterFormat) {
 }
 
 bool MsFail(const char* what, HRESULT hr) {
-    ds2::log().Write("post: %s %s (0x%08lX), SMAA instead", ssaa::requested ? "SSAA" : "MSAA", what, static_cast<unsigned long>(hr));
+    if (g_plain) ds2::log().Write("post: contact shadows under effects: a target of our own %s (0x%08lX), drawn over effects instead", what, static_cast<unsigned long>(hr));
+    else ds2::log().Write("post: %s %s (0x%08lX), SMAA instead", ssaa::requested ? "SSAA" : "MSAA", what, static_cast<unsigned long>(hr));
     g_msFailed = true;
-    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth);
+    Release(g_ms.rt), Release(g_ms.ds), Release(g_ms.bb), Release(g_ms.depth), Release(g_ms.second);
     return false;
 }
 
@@ -535,23 +549,32 @@ bool EnsureMs(IDirect3DDevice9* dev) {
     // (the INTZ depth the device runs with for SSAO cannot be multisampled: its twin has the format of the buffer it replaced)
     const D3DFORMAT dsFormat = g_depth ? g_depthOrigFormat : dd.Format;
     const UINT scale = ssaa::requested ? 2 : 1;
-    int n = ssaa::requested ? 4 : SupportedSamples(dev, bd.Format, dsFormat, g_msaa);
-    if (n < 2) {
+    if (g_plain && (!g_depthS || depth != g_depthS)) {
+        Release(bb), Release(depth);
+        return MsFail("needs the readable depth", D3DERR_INVALIDCALL);
+    }
+    int n = g_plain ? 1 : ssaa::requested ? 4 : SupportedSamples(dev, bd.Format, dsFormat, g_msaa);
+    if (n < 2 && !g_plain) {
         Release(bb), Release(depth);
         return MsFail("is not supported by the graphics card for this format", D3DERR_NOTAVAILABLE);
     }
-    auto type = ssaa::requested ? D3DMULTISAMPLE_NONE : static_cast<D3DMULTISAMPLE_TYPE>(n);
+    auto type = ssaa::requested || g_plain ? D3DMULTISAMPLE_NONE : static_cast<D3DMULTISAMPLE_TYPE>(n);
     g_veil = {};
     if (g_veilWanted && (g_ssao == Ssao::On || g_ssao == Ssao::Lit) && bd.Format == D3DFMT_X8R8G8B8 && VeilFormats(dev) &&
-        (ssaa::requested || SupportedSamples(dev, D3DFMT_A8R8G8B8, dsFormat, n) == n) &&
+        (ssaa::requested || g_plain || SupportedSamples(dev, D3DFMT_A8R8G8B8, dsFormat, n) == n) &&
         SUCCEEDED(dev->CreateRenderTarget(bd.Width * scale, bd.Height * scale, D3DFMT_A8R8G8B8, type, 0, FALSE, &g_ms.rt, nullptr))) {
         // Some drivers may refuse to resolve into a picture without alpha: tried once here.
         g_veil.target = SUCCEEDED(dev->StretchRect(g_ms.rt, nullptr, bb, nullptr, ssaa::requested ? D3DTEXF_LINEAR : D3DTEXF_NONE));
         if (!g_veil.target) Release(g_ms.rt);
         ds2::log().Write("post: contact shadows under effects: %s", g_veil.target ? "on (the world's target has an alpha channel)" : "not on this graphics card");
     }
+    if (g_plain && !g_veil.target && (g_ssao == Ssao::On || g_ssao == Ssao::Lit)) {   // no alpha, no gain
+        Release(bb), Release(depth);
+        return MsFail("with an alpha channel is not available", D3DERR_NOTAVAILABLE);
+    }
     hr = g_ms.rt ? D3D_OK : dev->CreateRenderTarget(bd.Width * scale, bd.Height * scale, bd.Format, type, 0, FALSE, &g_ms.rt, nullptr);
-    if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width * scale, dd.Height * scale, dsFormat, type, 0, FALSE, &g_ms.ds, nullptr);
+    if (SUCCEEDED(hr)) hr = dev->CreateDepthStencilSurface(dd.Width * scale, dd.Height * scale, dsFormat, type, 0, FALSE, g_plain ? &g_ms.second : &g_ms.ds, nullptr);
+    if (SUCCEEDED(hr) && g_plain) g_ms.ds = depth, depth->AddRef();
     if (SUCCEEDED(hr) && ssaa::requested) {
         // Validate the driver's linear downsample path without displaying an uninitialized target.
         hr = dev->StretchRect(bb, nullptr, g_ms.rt, nullptr, D3DTEXF_NONE);
@@ -564,6 +587,11 @@ bool EnsureMs(IDirect3DDevice9* dev) {
     g_ms.bb = bb;
     g_ms.depth = depth;
     g_ms.samples = n;
+    if (g_plain) {
+        g_msDepth = DepthSource::Same;
+        ds2::log().Write("post: the world is drawn into a target of our own, %ux%u, one sample, with the readable depth", bd.Width, bd.Height);
+        return true;
+    }
     if (ssaa::requested)
         ds2::log().Write("post: SSAA 4x: %ux%u world -> %ux%u before UI", bd.Width * scale, bd.Height * scale, bd.Width, bd.Height);
     else ds2::log().Write("post: MSAA %dx%s: render target %ux%u (format %d), depth %ux%u (format %d)", n,
@@ -711,6 +739,36 @@ bool TakeDepth(IDirect3DDevice9* dev) {
     return false;
 }
 
+// Without multisampling the world and the contact shadows share one depth buffer. Before the first faded model of a frame it is copied into a
+// second one (a full-screen draw that writes depth), and the world goes on with that: the readable one keeps the world without faded models.
+void UseWorldDepth(IDirect3DSurface9* s) {
+    if (s == g_ms.ds) return;
+    s->AddRef();
+    Release(g_ms.ds);
+    g_ms.ds = s;
+}
+
+bool SplitDepth(IDirect3DDevice9* dev) {
+    if (!g_ms.second || !g_depthPS) return false;
+    g_state->Capture();
+    dev->SetDepthStencilSurface(g_ms.second);
+    D3DSURFACE_DESC d{};
+    g_ms.rt->GetDesc(&d);
+    const float metrics[4] = {1.0f / d.Width, 1.0f / d.Height, static_cast<float>(d.Width), static_cast<float>(d.Height)};
+    dev->SetVertexShaderConstantF(0, metrics, 1);
+    PassStates(dev);
+    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    Sampler(dev, 0, g_depth, D3DTEXF_POINT);
+    Pass(dev, g_ms.rt, false, g_fullVS, g_depthPS);
+    dev->SetTexture(0, nullptr);
+    g_state->Apply();
+    UseWorldDepth(g_ms.second);
+    return true;
+}
+
 // Replay: a draw that writes depth (and the world's depth clears) is repeated into the INTZ depth - single-sampled, with the back buffer
 // as a colour target that is not written - right after the game drew it into the multisampled targets. The game's state is the same for
 // both; only the targets (and their viewport / scissor rectangle, which a target change resets) and the colour mask differ.
@@ -728,7 +786,7 @@ void BeforeFadedDraw(IDirect3DDevice9* dev) {
     dev->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
     if (!zWrite) return;
     g_internal = true;
-    g_depthTaken = TakeDepth(dev);
+    g_depthTaken = g_msDepth == DepthSource::Same ? SplitDepth(dev) : TakeDepth(dev);
     g_internal = false;
 }
 
@@ -803,7 +861,7 @@ HRESULT STDMETHODCALLTYPE HookSetDepthStencilSurface(IDirect3DDevice9* dev, IDir
     auto real = g_setDsHook.Original<SetDepthStencilSurface_t>(dev);
     if (!g_internal && g_depthOrig && surface == g_depthOrig) surface = g_depthS;
     if (g_internal || dev != g_worldDev || !g_ms.rt) return real(dev, surface);
-    g_dsDefault = surface && (surface == g_ms.depth || surface == g_ms.ds);
+    g_dsDefault = surface && (surface == g_ms.depth || surface == g_ms.ds || surface == g_ms.second);
     if (g_dsDefault) surface = g_rtMs ? g_ms.ds : g_ms.depth;
     return real(dev, surface);
 }
@@ -936,11 +994,12 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
             g_menuPending = false;
         }
     }
-    if (g_msaa && dev == g_worldDev && g_phase == Phase::Idle && !g_inPortrait && !g_internal && (flags & D3DCLEAR_ZBUFFER) && !g_msFailed && EnsureMs(dev)) {
+    if (OwnTarget() && dev == g_worldDev && g_phase == Phase::Idle && !g_inPortrait && !g_internal && (flags & D3DCLEAR_ZBUFFER) && !g_msFailed && EnsureMs(dev)) {
         IDirect3DSurface9 *rt = nullptr, *ds = nullptr;
         dev->GetRenderTarget(0, &rt);
         dev->GetDepthStencilSurface(&ds);
         if (rt == g_ms.bb && ds == g_ms.depth) {
+            if (g_plain) UseWorldDepth(g_ms.depth);
             SwapTargets(dev, g_ms.rt, g_ms.ds);
             g_rtMs = true;
             g_dsDefault = true;
@@ -955,7 +1014,7 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
                     g_internal = false;
                     ds2::log().Write("post: SSAA active, physical viewport %ux%u", actual.Width, actual.Height);
                 }
-                else ds2::log().Write("post: MSAA %dx active (world drawn multisampled, resolved at the world-finished point)", g_ms.samples);
+                else if (!g_plain) ds2::log().Write("post: MSAA %dx active (world drawn multisampled, resolved at the world-finished point)", g_ms.samples);
             }
         } else {
             static int shown = 0;
@@ -1028,7 +1087,6 @@ bool g_reconfigure = false;
 
 void Configure() {
     gfx::post::ParseAntiAliasing(g_text.aa.c_str());
-    if (g_msaa) InstallPortraitGuard();
     g_surfaceLighting = ds2::HdOn(g_text.hd, g_text.lighting);
     // MenuAntiAliasing=auto|smaa|off: the front end's 3D scenes (hero selection / creation). auto = SMAA unless AntiAliasing=off.
     const char* m = g_text.menuAa.c_str();
@@ -1037,8 +1095,9 @@ void Configure() {
     g_ssao = _stricmp(v, "on") == 0 ? Ssao::On : _stricmp(v, "lit") == 0 ? Ssao::Lit
            : _stricmp(v, "debug-depth") == 0 ? Ssao::DebugDepth
            : _stricmp(v, "debug-ao") == 0 ? Ssao::DebugAo : _stricmp(v, "debug-zpack") == 0 ? Ssao::DebugZPack : Ssao::Off;
-    if (g_msaa && g_ssao != Ssao::Off) InstallFadeWatch();
-    if (g_msaa && g_ssao != Ssao::Off) InstallVeil();
+    if (g_ssao != Ssao::Off) InstallFadeWatch(), InstallVeil();
+    g_plain = !g_msaa && g_ssao != Ssao::Off && g_veilWanted;
+    if (OwnTarget()) InstallPortraitGuard();
 }
 
 }  // namespace
@@ -1111,12 +1170,12 @@ bool MsaaWanted() { return g_surfaceLighting || g_msaa > 0 || g_menuAa || g_ssao
 
 void InstallMsHooks(IDirect3DDevice9* dev) {
     if (!dev) return;
-    if (g_msaa) {
+    if (OwnTarget()) {
         if (ssaa::requested) ssaa::Install(dev);
         g_setRtHook.Install(dev);
     }
-    if (g_msaa || g_depthOrig) g_setDsHook.Install(dev);
-    if (g_msaa || g_menuAa) g_clearHook.Install(dev);
+    if (OwnTarget() || g_depthOrig) g_setDsHook.Install(dev);
+    if (OwnTarget() || g_menuAa) g_clearHook.Install(dev);
     if (ssaa::requested || gfx::surface::Active() || g_menuAa || g_ssao != Ssao::Off) {   // (SSAO: the fader guard, and with MSAA the draws that may be repeated into the depth twin)
         g_dpHook.Install(dev);
         g_dipHook.Install(dev);
@@ -1275,11 +1334,11 @@ void WorldDone(IDirect3DDevice9* dev) {
     g_worldDev = dev;   // a device that runs the interface pass is a world device (not the front end)
     g_menuArmed = g_menuPending = false;
     // MSAA: the world was drawn into the multisampled twins. From here on, the real back buffer and depth are the game's again.
-    bool ms = g_msaa && g_phase == Phase::World && g_rtMs && g_ms.rt && g_ms.bb;
+    bool ms = OwnTarget() && g_phase == Phase::World && g_rtMs && g_ms.rt && g_ms.bb;
     const bool supersampled = ssaa::requested && (ms || (g_phase == Phase::Done && !g_msFailed));
     const bool multisampled = ms;
     bool inCopy = false;   // the picture is in g_color, not in the back buffer
-    if (g_msaa) g_phase = Phase::Done;   // (our own passes below name the real back buffer: they must not be redirected)
+    if (OwnTarget()) g_phase = Phase::Done;   // (our own passes below name the real back buffer: they must not be redirected)
     // SSAO: with MSAA the world is resolved into the real back buffer first (the occlusion is applied to the resolved picture; SMAA follows),
     // and the single-sampled depth is made while the multisampled depth is still bound.
     if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed && (!ms || g_msDepth != DepthSource::None)) {
@@ -1303,7 +1362,7 @@ void WorldDone(IDirect3DDevice9* dev) {
                     ticksSum += g_twinTicks;
                     if (g_twinDraws > drawsMax) drawsMax = g_twinDraws;
                     if (logged++ < 3)
-                        ds2::log().Write("post: SSAO with %s (%s): %d depth draws and %d clears repeated this frame", ssaa::requested ? "SSAA" : "MSAA",
+                        ds2::log().Write("post: SSAO with %s (%s): %d depth draws and %d clears repeated this frame", ssaa::requested ? "SSAA" : g_plain ? "one sample" : "MSAA",
                                          kDepthSource[static_cast<int>(g_msDepth)], g_twinDraws, g_twinClears);
                     else if (g_msDepth == DepthSource::Replay && frames % 3000 == 0) {   // (a long session's draw count, for the soak tests)
                         LARGE_INTEGER freq;

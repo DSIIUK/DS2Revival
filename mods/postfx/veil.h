@@ -2,14 +2,14 @@
 //
 // The occlusion is made from the depth and multiplied into the finished picture. Smoke writes no depth: the corner behind it was darkened on top of
 // the smoke. The game draws effects between walls, floors and roofs, all from far to near (siege::SiegeWalker::RenderScene, Steam 0x6da860), so there
-// is no moment in the frame at which every surface is drawn and no effect yet. Instead the multisampled target gets an alpha channel, and from the
+// is no moment in the frame at which every surface is drawn and no effect yet. Instead the target of the world gets an alpha channel, and from the
 // first effect of a frame on it says how much of the surface can still be seen in a pixel:
 //   an effect or a name that covers (DESTBLEND = INVSRCALPHA)   alpha *= 1 - its own alpha
 //   a surface drawn over it (a roof, a fence)                   alpha = alpha * (1 - its own alpha) + its own alpha
 //   light that is added (DESTBLEND = ONE)                       unchanged
 // ApplyPS weakens the shadow by it. Blending of the colours is not touched (D3DRS_SEPARATEALPHABLENDENABLE). The game and its effect files never set
 // the four states used here. Up to the first effect alpha stays 1, as the target without the channel reads: glow.fx and heatshimmer.fx blend with it.
-// Without multisampling (AntiAliasing=off, smaa) the world is drawn into the back buffer, which has no alpha: the shadows are as before.
+// The back buffer has no alpha. Without multisampling (AntiAliasing=off, smaa) the world therefore goes into a target of ours too (g_plain).
 
 constexpr DWORD kRgb = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
 

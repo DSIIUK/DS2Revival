@@ -127,6 +127,12 @@ float4 BlurSeenPS(float2 uv : TEXCOORD0) : COLOR {
     c.r = lerp(1, c.r, tex2Dlod(pictureTex, float4(uv, 0, 0)).a);
     return c;
 }
+// The depth of the world into a second depth buffer (post.cpp, SplitDepth). A pixel shader has to write a colour too; it is masked out.
+void DepthPS(float2 uv : TEXCOORD0, out float4 colour : COLOR0, out float depth : DEPTH) {
+    colour = 0;
+    depth = tex2Dlod(depthTex, float4(uv, 0, 0)).r;
+}
+
 float4 DarkenPS(float2 uv : TEXCOORD0) : COLOR { return float4(tex2Dlod(aoTex, float4(uv, 0, 0)).rrr, 1); }
 
 // The small material field is in view space. Empty pixels have z=0.
