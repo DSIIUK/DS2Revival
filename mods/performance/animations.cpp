@@ -501,13 +501,10 @@ void InstallDormantAnimations(const ds2::Ini& ini) {
             auto nt = ds2::ExeHeaders();
             auto sec = IMAGE_FIRST_SECTION(nt);
             auto text = reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr)) + sec->VirtualAddress;
-            for (size_t i = 0; i + 5 <= sec->Misc.VirtualSize; ++i) {
-                if (text[i] != 0xE8) continue;
-                DWORD site = reinterpret_cast<DWORD>(text + i);
-                if (fixes::Rel32Target(site) != g_getAspectPtr) continue;
+            ds2::ForEachCall(text, sec->Misc.VirtualSize, g_getAspectPtr, [&](DWORD site) {
                 DWORD rel = reinterpret_cast<DWORD>(&HookGetAspectPtr) - (site + 5);
                 if (ds2::live::Write(site + 1, &rel, 4)) ++patched;   // (stops the other threads when installed mid-game)
-            }
+            });
             FlushInstructionCache(GetCurrentProcess(), text, sec->Misc.VirtualSize);
         }
         ds2::log().Detail("dormant animations: GetAspectPtr %08lX, %d call sites redirected", g_getAspectPtr, patched);

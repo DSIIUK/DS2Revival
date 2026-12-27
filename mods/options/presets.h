@@ -7,6 +7,6 @@ namespace options {
 const char* ActionGrey(int row);     // why the button does nothing (null = it works)
 std::string ActionText(int row);     // the button: "Use", "In use", "Load", "Save", "Replace?"
 std::string ActionNote(int row);     // the line under the help: what OK will do
-void PressAction(int row);
+bool PressAction(int row);           // true = it switched every HD feature on, so the page looks for the HD pack
 void DisarmSave();                   // any other press: the "Replace?" question is withdrawn
 }  // namespace options

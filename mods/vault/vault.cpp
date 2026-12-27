@@ -147,24 +147,14 @@ const char kCommitSig[] = "55 8B EC 51 33 C0 38 45 0C 56 8B F1 88 45 FF 74 1A E8
 
 // The first occurrence of an IDA-style pattern in the main exe's code section (ds2::FindUnique wants a single one).
 DWORD FindFirst(const char* pattern) {
-    BYTE bytes[64];
-    bool any[64];
-    size_t n = 0;
-    for (const char* p = pattern; *p && n < sizeof(bytes);) {
-        if (*p == ' ') { ++p; continue; }
-        if (p[0] == '?') { any[n] = true, bytes[n++] = 0; p += p[1] == '?' ? 2 : 1; }
-        else { any[n] = false, bytes[n++] = static_cast<BYTE>(std::strtoul(std::string(p, 2).c_str(), nullptr, 16)); p += 2; }
-    }
-    const BYTE* mod = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(mod + reinterpret_cast<const IMAGE_DOS_HEADER*>(mod)->e_lfanew);
-    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    const BYTE* start = mod + sec->VirtualAddress;
-    for (size_t i = 0; n && i + n <= sec->Misc.VirtualSize; ++i) {
-        size_t k = 0;
-        while (k < n && (any[k] || start[i + k] == bytes[k])) ++k;
-        if (k == n) return reinterpret_cast<DWORD>(start + i);
-    }
-    return 0;
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(ds2::ExeHeaders());
+    const BYTE* start = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr)) + sec->VirtualAddress;
+    const BYTE* first = nullptr;
+    ds2::ForEachMatch(start, sec->Misc.VirtualSize, ds2::ParsePattern(pattern), [&](const BYTE* at) {
+        first = at;
+        return false;
+    });
+    return reinterpret_cast<DWORD>(first);
 }
 
 // The target of a rel32 CALL at `site`, or 0 when `site` holds no CALL.

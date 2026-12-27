@@ -32,7 +32,7 @@ The main download has no replacement artwork. When the interface is scaled up, i
 
 ## Settings and presets
 
-**Options → Revival** in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. If that is more than you want to look through, start with the first category, **Presets**: **Recommended**, **Just multiplayer**, **Just the Bestiary**, **Just the fixes**, **Original look** or **Best performance**. You can save three presets of your own. They are small files in the folder `DS2Revival presets`, so you can copy or share them.
+**Options → Revival** in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. If that is more than you want to look through, start with the first category, **Presets**: **Recommended**, **HD UI**, **Just multiplayer**, **Just the Bestiary**, **Just the fixes**, **Original look** or **Best performance**. You can save three presets of your own. They are small files in the folder `DS2Revival presets`, so you can copy or share them.
 
 ## Native menus
 

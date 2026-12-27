@@ -26,6 +26,7 @@ void InstallCrashNote();                                                 // cras
 void InstallMaxBuffsMessage();                   // buffmessage.cpp
 void InstallLargeMesh(ds2::Exe exe);             // large_mesh.cpp
 void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
+void InstallFastStart();                         // effectscripts.cpp, scriptstore.cpp
 void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
 int ApplyTtfLive(const char* key, const char* value);   // ttfcache.cpp
 int ApplyLiveSessionLog(const char* key, const char* value);   // sessionlog.cpp
@@ -104,6 +105,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "SkipDeviceLock", true) || GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0)) InstallTextureFill();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
+    if (ini.Bool("Fixes", "FastStart", true)) InstallFastStart();
     g_radarSave.Start(ini.Bool("Fixes", "SafeRadarSave", true));
     g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", true));
     g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", true));

@@ -1482,18 +1482,15 @@ int RedirectProjections(DWORD labelSite, DWORD target) {
     static constexpr BYTE kPlayerNames[10] = {0x8D, 0x85, 0x34, 0xFF, 0xFF, 0xFF, 0x50, 0x8D, 0x4D, 0x84};
     DWORD sites[5];
     int n = 0, players = 0;
-    for (DWORD i = 0; i + 5 <= text->Misc.VirtualSize; ++i) {
-        if (code[i] != 0xE8 || base + i == labelSite) continue;
-        LONG rel;
-        std::memcpy(&rel, code + i + 1, 4);
-        if (base + i + 5 + static_cast<DWORD>(rel) != target) continue;
-        if (i >= sizeof(kPlayerNames) && !std::memcmp(code + i - sizeof(kPlayerNames), kPlayerNames, sizeof(kPlayerNames))) {
+    ds2::ForEachCall(code, text->Misc.VirtualSize, target, [&](DWORD site) {
+        if (site == labelSite) return;
+        if (site - base >= sizeof(kPlayerNames) && !std::memcmp(reinterpret_cast<const BYTE*>(site) - sizeof(kPlayerNames), kPlayerNames, sizeof(kPlayerNames))) {
             ++players;
-            continue;
+            return;
         }
-        if (n < 5) sites[n] = base + i;
+        if (n < 5) sites[n] = site;
         ++n;
-    }
+    });
     if (players != 1) return -1;
     if (n == 5)
         for (DWORD site : sites) ds2::RedirectCall(site, target, reinterpret_cast<DWORD>(&HookLabelProject), "hud: position of a bar or name at the party");

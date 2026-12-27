@@ -64,7 +64,7 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 Settings and presets
 --------------------
-Options > Revival in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. The first category, Presets, sets everything in one go: Recommended, Just multiplayer, Just the Bestiary, Just the fixes, Original look or Best performance. You can also save three presets of your own.
+Options > Revival in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. The first category, Presets, sets everything in one go: Recommended, HD UI, Just multiplayer, Just the Bestiary, Just the fixes, Original look or Best performance. You can also save three presets of your own.
 
 Widescreen menus
 ----------------

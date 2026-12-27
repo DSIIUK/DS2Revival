@@ -62,7 +62,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);   // [Graphics]; older files keep the keys in [Display] (read as the fallback)
     gfx::glow::Install(ini);   // code patch too (FinerGlow)
-    gfx::tweaks::Configure(ini);   // the code patches (Shaders, PortraitFix, ShadowSize) and the sampler settings
+    gfx::tweaks::Configure(ini);   // the code patches (Shaders, PortraitFix, the shadows) and the sampler settings
     gfx::post::Read(ini);
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2Graphics");
     if (!hub) return TRUE;

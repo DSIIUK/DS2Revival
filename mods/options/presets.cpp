@@ -60,20 +60,25 @@ bool Save(int n) {
     return true;
 }
 
-void Load(int n) {
+bool AllHd(const Row& r, const std::string& value) { return r.ref == "Display.HdFeatures" && value == "on"; }
+
+bool Load(int n) {
     std::string bytes, value;
     ds2::settings::Doc doc;
     if (!ds2::settings::ReadAll(File(n).c_str(), bytes) || !ds2::settings::Parse(bytes, doc)) {
         ds2::log().Write("revivalui: preset %s could not be read", File(n).c_str());
-        return;
+        return false;
     }
     int taken = 0, refused = 0;
+    bool hd = false;
     for (int i = 0; i < gen::kSettingCount; ++i) {
         if (Personal(g_rows[i]) || !ds2::settings::GetValue(doc, gen::kRows[i].section, gen::kRows[i].key, value)) continue;
-        if (StageValue(g_rows[i], ds2::settings::Trim(value))) ++taken;
+        const std::string v = ds2::settings::Trim(value);
+        if (StageValue(g_rows[i], v)) { ++taken; hd = hd || AllHd(g_rows[i], v); }
         else { ++refused; ds2::log().Write("revivalui: preset value ignored: %s=%s", g_rows[i].ref.c_str(), value.c_str()); }
     }
     ds2::log().Write("revivalui: preset %d loaded: %d settings, %d ignored", n, taken, refused);
+    return hd;
 }
 
 const char* Wanted(const gen::Preset& p, int row) {   // the value the preset gives a setting (null = it leaves it alone)
@@ -120,24 +125,26 @@ std::string ActionNote(int row) {
 
 void DisarmSave() { g_replace = g_done = -1; }
 
-void PressAction(int row) {
+bool PressAction(int row) {
     bool save;
     const int n = Own(row, &save);
     const bool confirmed = g_replace == row;
     DisarmSave();
     if (n && save) {
-        if (Exists(File(n)) && !confirmed) { g_replace = row; return; }
+        if (Exists(File(n)) && !confirmed) { g_replace = row; return false; }
         if (Save(n)) g_done = row;
-        return;
+        return false;
     }
-    if (n) { Load(n); return; }
+    if (n) return Load(n);
     const gen::Preset* p = Ready(row);
-    if (!p) return;
+    if (!p) return false;
     int set = 0;
+    bool hd = false;
     for (int i = 0; i < gen::kSettingCount; ++i)
         if (const char* v = Wanted(*p, i))
-            if (StageValue(g_rows[i], v)) ++set;
+            if (StageValue(g_rows[i], v)) { ++set; hd = hd || AllHd(g_rows[i], v); }
     ds2::log().Write("revivalui: preset %s: %d settings filled in", p->key, set);
+    return hd;
 }
 
 }  // namespace options

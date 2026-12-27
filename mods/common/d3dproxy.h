@@ -112,9 +112,9 @@ public:
             char v[8];
             return GetEnvironmentVariableA("DS2_FLIP_PACE", v, sizeof(v)) > 0 ? atoi(v) : 100;
         }();
-        const double step = pace / 100.0 / m_refresh;   // seconds
+        const LONGLONG step = m_freq * pace / (100 * static_cast<LONGLONG>(m_refresh));
         const bool paced = pace > 0 && m_frameTime * m_refresh < 0.6;   // (just above the refresh rate every frame counts: held-back ones cost 4% of the refreshes)
-        if (mode == 5 && fast && paced && m_now + m_frameTime < m_due) {   // the next frame will still be in time
+        if (mode == 5 && fast && paced && m_now + static_cast<LONGLONG>(m_frameTime * static_cast<double>(m_freq)) < m_due) {   // the next frame will still be in time
             ++g_presentSkips;
             NotShown();
             m_held = true;
@@ -158,12 +158,15 @@ public:
         }
         const double seconds = static_cast<double>(now.QuadPart - m_lastPresent) / freq.QuadPart;
         m_lastPresent = now.QuadPart;
-        m_now = static_cast<double>(now.QuadPart) / freq.QuadPart;
+        m_now = now.QuadPart, m_freq = freq.QuadPart;
         m_frameTime += ((seconds < 0.1 ? seconds : 0.1) - m_frameTime) / 8;
         return seconds < 0.7 / m_refresh;
     }
     bool m_held = false;   // the last frame drawn was not sent
-    double m_now = 0, m_due = 0, m_frameTime = 0;   // seconds: this call of Present, when the next frame is due on the screen, smoothed time between two calls
+    // This call of Present and when the next frame is due on the screen, in ticks of the performance counter. Not in seconds: the game's main thread
+    // computes with 24 bits, and the time since the PC was switched on in that precision goes in steps of 31 ms after four days (R56).
+    LONGLONG m_now = 0, m_due = 0, m_freq = 1;
+    double m_frameTime = 0;   // seconds: smoothed time between two calls
     unsigned m_frames = 0, m_refresh = 60;
     LONGLONG m_lastPresent = 0;
     static inline long g_presentWaits = 0, g_presentFallbacks = 0, g_presentSkips = 0, g_presentIdle = 0;

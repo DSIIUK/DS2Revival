@@ -477,9 +477,14 @@ inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PAR
 // let go of it (an overlay or capture tool holding a reference) leaves its driver threads and memory behind, so the threads climb by
 // about 15 per device and the free address space shrinks until an allocation fails (docs/handoff/bw-crash-load-after-mp.md). A report
 // whose log shows that climb names the cause without a debugger.
-inline void LogProcessState(const char* what) {
-    static int created = 0;
-    ++created;
+// Counting takes 0.13 s (the snapshot holds every thread of the whole system), so a worker thread does it.
+struct ProcessState {
+    const char* what;
+    int created;
+};
+inline DWORD WINAPI CountProcessState(void* arg) {
+    const ProcessState state = *static_cast<ProcessState*>(arg);
+    delete static_cast<ProcessState*>(arg);
     int threads = 0;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
@@ -501,8 +506,14 @@ inline void LogProcessState(const char* what) {
         }
         at = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
     }
-    ds2::log().Write("d3dhub: %s #%d: %d threads, %u MB free address space (largest block %u MB)", what, created, threads,
+    ds2::log().Write("d3dhub: %s #%d: %d threads, %u MB free address space (largest block %u MB)", state.what, state.created, threads,
                      static_cast<unsigned>(freeBytes >> 20), static_cast<unsigned>(largest >> 20));
+    return 0;
+}
+inline void LogProcessState(const char* what) {   // `what`: a string literal
+    static int created = 0;
+    auto* state = new ProcessState{what, ++created};
+    if (!QueueUserWorkItem(CountProcessState, state, WT_EXECUTELONGFUNCTION)) CountProcessState(state);
 }
 
 // ReuseDevice: the game replaces its Direct3D device at every menu <-> world change. A device that something outside the game keeps

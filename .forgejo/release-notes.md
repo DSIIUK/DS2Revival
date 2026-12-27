@@ -1,6 +1,6 @@
-# DS2 Revival {tag} · Faster Broken World areas, and inventory pages keep every item
+# DS2 Revival {tag} · The game starts three times as fast, and cleaner shadows
 
-This is a test build, and this page lists what changed since [v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
+This is a test build, and this page lists what changed since [v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
 
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
@@ -8,19 +8,30 @@ This is a test build, and this page lists what changed since [v1.6.3-beta2]({rep
 
 On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-## Faster
+## The game starts three times as fast
 
-- **Broken World areas with shining ground need less processor time.** The game saved the graphics card's settings and put them all back around every piece of that ground, often more than 200 times a frame. Now only what really changed is put back, and the picture is the same. In the areas we measured (Dryad Outpost, Arinth's Gorge and Glorydeep) this saves 4 to 9% of the processor's work per frame. Other areas and the original game are not affected. The switch is **Faster ground in Broken World** under **Options → Revival → Performance**. It is on by default and works without a restart.
+On our test PC the main menu of Dungeon Siege II is there after 3.5 seconds instead of 10, and Broken World's after 5 seconds instead of 16. This is on by default.
+
+- **Compiled scripts are kept.** The game compiled all of its scripts at every start, including those of every spell effect. The results now stay in `scripts\cache` (about 20 MB for both games, 50 MB on Linux). A changed script or mod is noticed, and you can delete `scripts\cache` at any time.
+- **Files are read in larger pieces** and unpacked faster. This also helps a little when you load a game.
+- **Broken World's main menu no longer stands still** after it has opened. The game looked up a nonsense host name there, which took 2.7 seconds on our PC.
+
+To go back to the game's own start, turn off **Faster game start** under **Options → Revival → Performance**. A player with it and one without can play together.
+
+## Cleaner shadows
+
+- **Cleaner shadows** (Image quality, off by default). The game smears the shadows of characters and objects. With this setting they are crisp, with smooth edges. It applies the next time you load a game.
+- **New preset HD UI.** It turns on the HD portraits, menus and text, the cleaner shadows and smooth edges in one go. If the HD pack is missing, it shows how to install it. The preset **Recommended** also turns on the cleaner shadows.
 
 ## Fixed
 
-- **Inventory pages keep every item.** If you use more than one inventory page (off by default), a page change made items disappear that the game never writes into a save, such as Drevin's own resurrect spell. They came back with the next load. They stay now.
+- **Frame pacing without a frame limit, when your PC has been on for days.** Beta 2 made borderless mode smoother without a frame limit. That worked less and less the longer Windows had been running, because our clock became too coarse. It no longer depends on that.
 
 ## Please test
 
-We tested the new ground code in Broken World on an AMD card in Windows, in single player and multiplayer. Reports help most from NVIDIA and Intel cards, and from Linux and Steam Deck. If the ground or the water in Broken World looks wrong, turn off **Faster ground in Broken World** and tell us whether that helps. Please send us `scripts\logs\DS2Revival.log` from the game folder with your report.
+We tested the faster start in both games on Windows, in single player and multiplayer, and on one Linux machine with DXVK. Reports help most about the first start after switching the PC on, games on a hard disk, translated games and the Steam Deck. If a game does not start, set `FastStart=0` in `DS2Revival.ini` and tell us whether that helps. We tested the cleaner shadows on one AMD card in Windows. If the frame rate drops or a shadow looks wrong, turn them off and tell us which graphics card you have. Please send us `scripts\logs\DS2Revival.log` from the game folder with your report.
 
-**Still in this build from the earlier test builds:** the fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
+**Still in this build from the earlier test builds:** faster ground in Broken World and inventory pages that keep every item ([v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3)). The fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
 
 ## If Windows blocks the plugins
 

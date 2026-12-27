@@ -549,6 +549,18 @@ void ShowSlot(Slot& s) {
         SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
     }
 }
+// Where each page of a category begins in its rows, then their number. kSlots rows to a page; the "Save as my preset" rows keep together, so
+// that the last of them does not stand alone on a page.
+std::vector<int> PageStarts(const std::vector<int>& rows) {
+    std::vector<int> starts{0};
+    const int n = static_cast<int>(rows.size());
+    int save = 0;
+    while (save < n && !(gen::kRows[rows[save]].kind == gen::kAction && !std::strncmp(gen::kRows[rows[save]].key, "Save", 4))) ++save;
+    for (int i = 1; i < n; ++i)
+        if (i - starts.back() == kSlots || (i == save && n - starts.back() > kSlots)) starts.push_back(i);
+    starts.push_back(n);
+    return starts;
+}
 // The rows of the chosen category and page into the slots; the selector, the page strip and the help follow.
 void ShowConfirm();
 void ShowNotice();
@@ -570,12 +582,13 @@ void RefreshPage() {
     SetVis(g_act[1], true);
     SetVis(g_act[2], g_cat != 0);   // the presets have no defaults: "Recommended" is that button for the whole page
     const std::vector<int> rows = CatRows(g_cat);
-    const int n = static_cast<int>(rows.size()), pages = n ? (n + kSlots - 1) / kSlots : 1;
+    const std::vector<int> starts = PageStarts(rows);
+    const int n = static_cast<int>(rows.size()), pages = static_cast<int>(starts.size()) - 1;
     if (g_page >= pages) g_page = pages - 1;
     if (g_page < 0) g_page = 0;
     for (int i = 0; i < kSlots; ++i) {
-        const int idx = g_page * kSlots + i;
-        g_slots[i].row = idx < n ? rows[idx] : -1;
+        const int idx = starts[g_page] + i;
+        g_slots[i].row = idx < starts[g_page + 1] ? rows[idx] : -1;
         ShowSlot(g_slots[i]);
     }
     if (g_nbFocus >= 0 && !g_slots[g_nbFocus].nbOn) { g_nbFocus = -1; g_nbClear = g_nbBlur = false; }   // the box that held the keyboard left the screen
@@ -583,7 +596,7 @@ void RefreshPage() {
     if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
     SetText(g_catBtnText, T(gen::kCategories[g_cat]));
     char buf[64];
-    const int a = g_page * kSlots + 1, b = std::min(n, (g_page + 1) * kSlots);
+    const int a = n ? starts[g_page] + 1 : 0, b = starts[g_page + 1];
     std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(g_cat ? "Settings" : "Presets"), a, b, n);
     SetText(g_pageLabel, buf);
     std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
@@ -959,10 +972,7 @@ void Discard() {
     g_loaded = false;
 }
 
-int PageCount() {
-    const int n = static_cast<int>(CatRows(g_cat).size());
-    return n ? (n + kSlots - 1) / kSlots : 1;
-}
+int PageCount() { return static_cast<int>(PageStarts(CatRows(g_cat)).size()) - 1; }
 
 // ---- the action buttons -----------------------------------------------------------------------------------------------------------
 bool g_noActivate;   // test only (DS2_REVIVALUI_NOACTIVATE): open windows minimised without taking the focus
@@ -1134,7 +1144,8 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             return true;
         }
         if (r.g->kind == gen::kAction) {
-            PressAction(s->row);
+            if (PressAction(s->row))
+                if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
             RefreshPage();
             return true;
         }
