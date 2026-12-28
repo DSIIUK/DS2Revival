@@ -2,6 +2,8 @@
 
 This page lists what changed since [v1.6.2]({repo_url}/releases/tag/v1.6.2).
 
+**Multiplayer does not need OpenSpy**, whose public servers shut down in December 2026. DS2 Revival runs on its own free server and relay, so its multiplayer works as before.
+
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
 **The optional HD artwork has a new picture for Broken World's menus.** If you use the artwork, download it again: extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. Its pictures are made new to match the originals, not upscaled. The v1.6.2 page explains [what HD means here]({repo_url}/releases/tag/v1.6.2).

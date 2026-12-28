@@ -4,6 +4,8 @@
 
 DS2 Revival restores online and LAN play for Dungeon Siege II on Steam, adds widescreen support and lets you launch your own copy of Broken World. The plugins run inside the game. Your original executable stays intact.
 
+**Multiplayer does not need OpenSpy.** [OpenSpy's public servers shut down](https://openspy.net/) in December 2026. DS2 Revival runs on its own free server and relay, so its multiplayer works as before.
+
 ## Start playing
 
 1. In Steam, right-click Dungeon Siege II and choose **Manage → Browse local files**.
@@ -16,7 +18,7 @@ For Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=
 
 **DS2Revival.zip** includes multiplayer, fixes, the scaled HUD and HD portraits for heroes, companions and pets. Companion and pet portraits can also be drawn from the 3D models in your installed game files. To try that, turn on **3D companion and pet portraits** under **Options → Revival → HD features**.
 
-**DS2Revival-HD.zip** is optional HD artwork. See [What HD means here](#what-hd-means-here). Its README lists the replacements in that build. Everything in it is on as soon as it is installed: the companion and pet portraits, the loading screen panels and the Broken World hall panels. The panels need borderless mode and make the menus use the full width of the screen. **HD menu panels** under **Options → Revival → HD features** turns them off (`HdMenuPanels=0` in `[Display]`). **All HD features** on the same page switches everything HD on or off at once. If the pack is missing or in the wrong folder, that page says so and explains how to install it. Extract it to the same game folder and leave the mod loader enabled. To update or remove it, close the game and remove the HD folders listed in its README. Keep your other mods.
+**DS2Revival-HD.zip** is optional HD artwork. See [What HD means here](#what-hd-means-here). Its README lists the replacements in that build. Everything in it is on as soon as it is installed: the companion and pet portraits and the side panels of Broken World's main menu. The panels need borderless mode and make the menus use the full width of the screen. **HD menu panels** under **Options → Revival → HD features** turns them off (`HdMenuPanels=0` in `[Display]`). **All HD features** on the same page switches everything HD on or off at once. If the pack is missing or in the wrong folder, that page says so and explains how to install it. Extract it to the same game folder and leave the mod loader enabled. To update or remove it, close the game and remove the HD folders listed in its README. Keep your other mods.
 
 Each ZIP has a matching `.sha256` file. You only need the checksum for the download you want to verify.
 
@@ -26,7 +28,7 @@ The goal is the game you remember, one to one in look and feel, only sharper.
 
 - **Regenerated, not upscaled.** The artwork in `DS2Revival-HD.zip` is made new at a higher resolution with AI image tools. It is not the old files run through an upscaler. The aim is to match the original picture as exactly as possible, 1:1: the same pose, camera angle, shapes and colours, with more detail.
 - **Curated.** The original game is the reference. Each piece is picked by hand and checked in the game, and anything that changes the character of the original stays out.
-- **Piece by piece.** This is not a full HD remake. So far the pack has the portraits of every companion and pet in both games and the side panels for the loading screens and the Broken World menu hall. The panels fill the space beside the original 4:3 picture, which stays as it was.
+- **Piece by piece.** This is not a full HD remake. So far the pack has the portraits of every companion and pet in both games and the side panels for the Broken World menu hall. The panels fill the space beside the original 4:3 picture, which stays as it was.
 
 The main download has no replacement artwork. When the interface is scaled up, it draws the text from TrueType fonts and renders hero portraits at 256×256 instead of 64×64. Without the HD pack, companion and pet portraits do not meet the goal. They are the game's own 64-pixel pictures, enlarged and cleaned up by the plugin, so they look sharper but gain no new detail.
 
