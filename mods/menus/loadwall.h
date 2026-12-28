@@ -80,8 +80,14 @@ struct LoadWall {
     }
 };
 LoadWall g_wall;
+// How the wall's light goes on falling beyond the picture's edges (columns 64 and 704), as it does towards them: to 22% over about this many units.
+constexpr float kWallFall = 330, kDragonFall = 560;   // (with the dragons slower: a wide screen shows them whole)
+float SideLight(float x, float fall) {
+    const float far_ = std::max(0.f, std::max(64 - x, x - 704));
+    return .22f + .78f * std::exp(-far_ / fall);
+}
 // Both sides of the picture, up to `reach` units beside the 800 units of the screen.
-void DrawWall(const Surface& a, IDirect3DTexture9* wall, float reach) {
+void DrawWall(const Surface& a, IDirect3DTexture9* wall, float reach, float fall) {
     a.dev->SetTexture(0, wall);
     a.dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE2X);
     const auto bay = [&](int k) {
@@ -92,8 +98,7 @@ void DrawWall(const Surface& a, IDirect3DTexture9* wall, float reach) {
             if (x[1] + kTileX < -reach || x[0] + kTileX > 800 + reach) continue;
             Vtx q[40];
             for (int side = 0; side < 2; ++side) {
-                // The light goes on falling as it does towards the picture's edges.
-                const float far_ = std::max(0.f, std::max(64 - x[side], x[side] - 704)), light = .22f + .78f * std::exp(-far_ / 330);
+                const float light = SideLight(x[side], fall);
                 for (int row = 0; row < 20; ++row)
                     q[row * 2 + side] = {a.ox + (x[side] + kTileX) * a.sx - .5f, a.oy + (row * 32 + kTileY) * a.sy - .5f, 0, 1, Grey(.5f * light * WallLight(uv[side], row)),
                                          uv[side] / 1024, row / 32.f};
@@ -104,4 +109,37 @@ void DrawWall(const Surface& a, IDirect3DTexture9* wall, float reach) {
     for (int k = 0; kBayFrom + (k + 1) * kBay + kTileX > -reach; --k) bay(k);
     for (int k = 1; kBayFrom + k * kBay + kTileX < 800 + reach; ++k) bay(k);
     a.dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+}
+// The optional HD pack's dragons (Mods\DS2Revival-HD\art\revival\menus\dragons.bmp): one relief, laid over the player's own wall on both sides, mirrored, so that
+// they face the picture. 1000 x 1200 pixels with premultiplied alpha, two to a unit: columns -420 to 80 of the tiles, all 600 rows. The painting is brighter than the
+// wall is (its numbers are 2.125 times the picture's), so that the dark tones keep their steps.
+constexpr wchar_t kDragonArt[] = L"Mods\\DS2Revival-HD\\art\\revival\\menus\\dragons.bmp";
+constexpr int kDragonW = 1000, kDragonH = 1200;
+constexpr float kDragonFrom = -420, kDragonLight = .4706f;
+ArtFile g_dragons;
+bool g_dragonsOn = false;   // [Display] LoadingDragons, or HdFeatures for all of them
+void DrawDragons(const Surface& a, IDirect3DTexture9* relief) {
+    a.dev->SetTexture(0, relief);
+    a.dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    a.dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+    a.dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    a.dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    a.dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    a.dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    a.dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    constexpr int kSteps = 25;
+    const float y0 = a.oy + kTileY * a.sy - .5f, y1 = y0 + kDragonH * .5f * a.sy;
+    for (int side = 0; side < 2; ++side) {
+        Vtx q[(kSteps + 1) * 2];
+        for (int i = 0; i <= kSteps; ++i) {
+            const float u = float(i) / kSteps, col = kDragonFrom + u * kDragonW * .5f, x = side ? 768 - col : col;
+            const DWORD c = Grey(kDragonLight * SideLight(col, kDragonFall));
+            const float sx = a.ox + (x + kTileX) * a.sx - .5f;
+            q[i * 2] = {sx, y0, 0, 1, c, u, 0};
+            q[i * 2 + 1] = {sx, y1, 0, 1, c, u, 1};
+        }
+        a.dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, kSteps * 2, q, sizeof(Vtx));
+    }
+    a.dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
+    a.dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }

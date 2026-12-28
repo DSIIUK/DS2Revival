@@ -190,6 +190,7 @@ To switch every HD feature on or off at once, use All HD features under Options 
 The side panels fill the space beside the original 4:3 picture of Broken World's main menu, which stays as it was.
 The panels also appear at once, in borderless mode. Both games' menus then use the full width of the screen. To turn them off, use HD menu panels on the same page (HdMenuPanels=0 in [Display]).
 Enable the mod loader and loose files. Broken World also needs BaseGameMods enabled.
+Two dragons are carved into the wall beside the original loading picture. They are new, in the colour and light of that picture, which stays as it was. To turn them off, use Loading screen dragons on the same page (LoadingDragons=0 in [Display]).
 To update or remove the pack, close the game and remove only the following folders from Mods before restarting.
 %s
 Keep your other mods and DS2Revival.ini. The game then shows its own companion and pet portraits again, enlarged.

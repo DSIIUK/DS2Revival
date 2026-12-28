@@ -21,6 +21,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_asleep = options::Asleep();
         return 0;
     }
+    // Ctrl+F on the Revival page: into its search box (not AltGr+F, which is Ctrl and Alt).
+    if (m == WM_KEYDOWN && w == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && options::SearchKey()) return 0;
     return CallWindowProcA(g_prevProc, h, m, w, l);
 }
 

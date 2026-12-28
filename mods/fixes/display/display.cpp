@@ -68,6 +68,7 @@ void Release();
 bool Setup(const ds2::Ini& ini);
 bool Wanted();
 void SetReady(bool ready);
+bool Ready();
 bool BeforePresent(IDirect3DDevice9* d, bool bw, bool corner = false);
 void AfterPresent(IDirect3DDevice9* d);
 bool Drawn();   // the frame about to be presented is the loading screen at the screen's size
@@ -91,11 +92,14 @@ namespace widescreen::bwbackdrop {
 bool Setup(const char* value);
 void MenuArt(bool enabled,bool painted);
 bool HavePaintings();   // the HD pack's painted panels for this game are installed
+bool LoadingDragons(bool on);   // the HD pack's dragons beside the loading picture; false = wanted, but not installed
 bool SetupSky();
 void ReleaseAll();
 void DeviceCreated(IDirect3DDevice9* dev);
 void Frame(IDirect3DDevice9* dev);
 bool Drawn();   // the frame about to be presented is the loading screen with its wall
+void Restore(IDirect3DDevice9* dev);   // after it: the game's own picture again
+void EndLoading();
 }  // namespace widescreen::bwbackdrop
 
 namespace widescreen::photo {
@@ -456,7 +460,12 @@ bool g_hudOn = false;   // the HUD scale hooks are installed (hud::DeviceCreated
 HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
     const bool fit = !g_hudOn && !widescreen::MenuDevice(dev) && widescreen::loadfit::BeforePresent(dev, ds2::ExeKind() == ds2::Exe::BrokenWorld);
     HRESULT hr = DisplayPresentMain(dev, present);
-    if (fit) widescreen::loadfit::AfterPresent(dev);
+    if (fit) {
+        widescreen::loadfit::AfterPresent(dev);
+        widescreen::bwbackdrop::Restore(dev);   // (the wall: without this the next loading frames were drawn on black, in the modes without an enlarged interface)
+    } else if (!g_hudOn) {
+        widescreen::bwbackdrop::EndLoading();
+    }
     return hr;
 }
 
@@ -771,6 +780,7 @@ struct MenuSettings {
     char look[32] = "bars";
     ds2::Hd hd = ds2::Hd::Custom;   // [Display] HdFeatures
     bool panels = true;             // [Display] HdMenuPanels
+    bool dragons = true;            // [Display] LoadingDragons
 } g_menuWant;
 // What of it is used: the settings themselves, or the HD pack's painted panels with all they need when the HD switches ask for them.
 struct MenuLook {
@@ -1681,11 +1691,17 @@ int ApplyLiveDisplay(const char* key, const char* value) {
         ds2::log().Write("display: %s changed live to %s", key, value);
         return 1;
     }
+    if (!_stricmp(key, "LoadingDragons")) {   // read at every loading screen
+        g_menuWant.dragons = on;
+        const bool have = widescreen::bwbackdrop::LoadingDragons(ds2::HdOn(g_menuWant.hd, on));
+        ds2::log().Write("display: LoadingDragons changed live to %d%s", on ? 1 : 0, have ? "" : " (DS2Revival-HD.zip is not installed)");
+        return !widescreen::loadfit::Wanted() || widescreen::loadfit::Ready() ? 1 : -1;
+    }
     const bool wideKey = !_stricmp(key, "WideMenus"), nativeKey = !_stricmp(key, "NativeMenus"), aspectKey = !_stricmp(key, "WideMenusMaxAspect");
     const bool hdKey = !_stricmp(key, "HdFeatures"), panelKey = !_stricmp(key, "HdMenuPanels");
     if (wideKey || nativeKey || aspectKey || hdKey || panelKey || !_stricmp(key, "WideMenusBackdrop")) {
         if (wideKey) g_menuWant.wide = on;
-        else if (hdKey) g_menuWant.hd = ds2::ParseHd(value);
+        else if (hdKey) g_menuWant.hd = ds2::ParseHd(value), widescreen::bwbackdrop::LoadingDragons(ds2::HdOn(g_menuWant.hd, g_menuWant.dragons));
         else if (panelKey) g_menuWant.panels = on;
         else if (nativeKey) g_menuWant.native = on;
         else if (aspectKey) g_menuWant.maxAspect = std::atof(value);
@@ -1796,6 +1812,9 @@ void InstallDisplay(const ds2::Ini& ini) {
     if (len && len < sizeof(envLook)) strcpy_s(g_menuWant.look, envLook);
     g_menuWant.hd = ds2::ReadHd(ini);
     g_menuWant.panels = ini.Bool("Display", "HdMenuPanels", true);
+    g_menuWant.dragons = ini.Bool("Display", "LoadingDragons", true);
+    if (!widescreen::bwbackdrop::LoadingDragons(ds2::HdOn(g_menuWant.hd, g_menuWant.dragons)))
+        ds2::log().Write("display: LoadingDragons: the picture is not in Mods (DS2Revival-HD.zip is not installed there)");
     if (ds2::HdOn(g_menuWant.hd, g_menuWant.panels) && !widescreen::bwbackdrop::HavePaintings())
         ds2::log().Write("display: HD menu panels: the panel for this game is not in Mods (DS2Revival-HD.zip is not installed there)");
     const MenuLook menuLook = WantedMenus();
@@ -1916,8 +1935,14 @@ void InstallDisplay(const ds2::Ini& ini) {
                 cb.AfterReset = OnAfterReset;
                 cb.ResetFailed = OnResetFailed;
             } else {   // the loading screen's textures (its setting can be switched on at any time) must go before a reset or a new device
-                cb.BeforeCreate = widescreen::loadfit::Release;
-                cb.BeforeReset = [](IDirect3DDevice9*) { widescreen::loadfit::Release(); };
+                cb.BeforeCreate = [] {
+                    widescreen::loadfit::Release();
+                    widescreen::bwbackdrop::ReleaseAll();   // (the wall and the dragons)
+                };
+                cb.BeforeReset = [](IDirect3DDevice9*) {
+                    widescreen::loadfit::Release();
+                    widescreen::bwbackdrop::ReleaseAll();
+                };
             }
             if (borderless || hud || cursorOn) cb.Frame = OnFrame;
             if (borderless || hud || g_winMenus || loadFit) cb.Present = DisplayPresent;   // Present into the fitted rectangle, the HUD layer composite

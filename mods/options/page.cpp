@@ -21,6 +21,7 @@
 #include "language.h"
 #include "numpos.h"
 #include "editbox.h"
+#include "search.h"
 #include "../common/vtable_hook.h"
 #include <algorithm>
 #include <cmath>
@@ -177,6 +178,19 @@ bool g_fpsOnPage;     // the page shows the box (the Frame rate row is on screen
 bool g_fpsUnderTip;   // the box is hidden because the tooltip covers it (an edit box draws over the tooltip's interface, Finoderi 2026-12-07)
 int g_fpsL, g_fpsR, g_fpsT, g_fpsB;   // the box's frame rectangle
 constexpr int kFpsMax = 2000;
+// The search box in the category strip: a frame and an edit box like the number boxes', which holds a grey hint while it is empty, an X while it is not,
+// and the line that says that nothing was found. While it holds a word, the rows are the matches of every category (search.h); g_cat and g_page stay.
+void *g_findFrame, *g_findEdit, *g_findClear, *g_findNone;
+bool g_findHinted;               // the box holds the hint, not typing
+int g_findColor = -1;            // the box's own text colour
+std::string g_query;            // what the box holds
+std::vector<int> g_hits;        // the rows found, best first
+int g_findPage;
+bool g_findFocus;               // the box holds the keyboard
+bool g_findUnderTip, g_findStale;   // hidden under the tooltip; the search was dropped while the page was down, so the rows are old
+DWORD g_findBoxAt, g_findOtherAt, g_findEnterAt;   // when a press last reached the box / any other window
+int g_findL, g_findR, g_findT, g_findB;
+constexpr int kFindChars = 24;
 void *g_catLabel, *g_catPrev, *g_catBtn, *g_catBtnText, *g_catNext;
 void *g_pageLabel, *g_pagePrev, *g_pageBtn, *g_pageBtnText, *g_pageNext;
 void* g_help[4];
@@ -195,7 +209,10 @@ const char* const kCatHelp = "Category: the group of settings this page shows. P
 const char* const kListHelp = "Choose the group of settings you want to see. Esc closes this list.";
 constexpr int kHelpPage = -3;   // the same for the page strip (Settings n-m / total, Page n / m and its arrows)
 const char* const kPageHelp = "Pages: this category has more settings than fit on one page; use the arrows to see the rest.";
-constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage; }
+constexpr int kHelpFind = -4;   // ... and for the search box
+constexpr int kCentered = 2;    // UIText justification (0 = left, 1 = right)
+const char* const kFindHelp = "Search: type a few words to see the matching settings of every category. Esc or the X goes back to where you were. Ctrl+F puts the keyboard here.";
+constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage || r == kHelpFind; }
 bool g_catList;   // the list of all categories is open, in place of the rows
 void *g_catItem[gen::kCategoryCount], *g_catItemText[gen::kCategoryCount];
 std::string g_lastTab;   // the tab that was up last ("revival", "video", "audio", "input", "game"; empty = none yet)
@@ -278,6 +295,11 @@ void HideTip(bool force = false) {
         g_fpsUnderTip = false;
         if (g_fpsOnPage) { SetVis(g_fpsFrame, true); SetVis(g_fpsEdit, true); }
     }
+    if (g_findUnderTip) {   // ... and the search box
+        g_findUnderTip = false;
+        SetVis(g_findFrame, true);
+        SetVis(g_findEdit, true);
+    }
     for (Slot& s : g_slots)   // the number boxes likewise
         if (s.nbUnderTip) { s.nbUnderTip = false; if (s.nbOn) { SetVis(s.nbFrame, true); SetVis(s.nbEdit, true); } }
 }
@@ -295,6 +317,9 @@ const char* WhenText(const Row& r) {
     return r.g->cls == gen::kStart ? T("Only matters while the game starts.") : T("Applies at the next game start.");
 }
 
+bool Searching() { return g_query.find_first_not_of(' ') != std::string::npos; }
+const char* StripHelp(int r) { return r == kHelpCat ? kCatHelp : r == kHelpPage ? kPageHelp : kFindHelp; }
+
 void UpdateHelp() {
     if (!g_built) return;
     int hr = -1;
@@ -307,10 +332,11 @@ void UpdateHelp() {
         text = T(kListHelp);
         hr = kHelpCat;
     } else if (IsStripHelp(hr)) {
-        text = T(hr == kHelpCat ? kCatHelp : kPageHelp);
+        text = T(StripHelp(hr));
     } else if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
-        if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
+        if (Searching()) text = std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]) + ". ";   // the matches come from all over the page
+        if (const char* why = GreyReason(hr)) text += std::string(T("No effect now: ")) + why + " ";
         if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
         else text += ActionLead(hr);
         text += g.help;
@@ -374,7 +400,7 @@ void PlaceFpsBox(Slot& s, const Row& r, bool grey) {
     SetFpsBoxText(r.customText);
     static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
     g_fpsGrey = grey;
-    if (setAllow) setAllow(g_fpsEdit, !grey);
+    if (setAllow) setAllow(g_fpsEdit, !grey && !g_findFocus);
     SetVis(g_fpsFrame, true);
     SetVis(g_fpsEdit, true);
     g_fpsOnPage = true;
@@ -520,7 +546,7 @@ void NbApplyAllow() {
     if (!getAllow) return;
     for (Slot& s : g_slots) {
         if (!s.nbEdit) continue;
-        const bool want = s.nbOn && !s.nbGrey && (g_nbFocus == SlotIndex(s) || (g_nbFocus < 0 && g_padFocusedWin == s.nbEdit));   // allowed only while typed in (or pad-focused): the caret shows on that box alone
+        const bool want = s.nbOn && !s.nbGrey && !g_findFocus && (g_nbFocus == SlotIndex(s) || (g_nbFocus < 0 && g_padFocusedWin == s.nbEdit));   // allowed only while typed in (or pad-focused): the caret shows on that box alone
         if (getAllow(s.nbEdit) != want) NbAllow(s, want);
     }
 }
@@ -598,6 +624,107 @@ void ShowSlot(Slot& s) {
         SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
     }
 }
+// ---- the search box -----------------------------------------------------------------------------------------------------------------------
+// While the box is empty and not typed in it holds the grey hint. (A text window cannot lie over it: the frame and the edit box are drawn over
+// every text.)
+void FindLook() {
+    if (!g_findEdit || !g_editSet) return;
+    static auto setColor = Export<void(__thiscall*)(void*, int)>("?SetColor@UIEditBox@@QAEXH@Z");
+    const bool hint = !g_findFocus && g_query.empty();
+    if (hint || g_findHinted) {
+        GStr text(hint ? T("Search settings") : "");
+        g_editSet(g_findEdit, text.p());
+        g_findHinted = hint;
+    }
+    if (setColor) setColor(g_findEdit, hint ? static_cast<int>(Dim(static_cast<unsigned>(g_findColor))) : g_findColor);
+}
+std::string FindBoxText() {
+    if (!g_findEdit || !g_editGet) return "";
+    GStr g("");
+    g_editGet(g_findEdit, g.b);
+    const char* c = *reinterpret_cast<const char* const*>(g.b);
+    return c && !IsBadReadPtr(c, 1) ? std::string(c, strnlen(c, kFindChars)) : "";
+}
+void SetAllow(void* edit, bool on) {
+    static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+    if (edit && setAllow) setAllow(edit, on);
+}
+void GiveKeyboard(void* edit) {
+    static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
+    if (edit && give) give(edit);
+}
+// Takes the keyboard to the search box or lets it go. Only one box listens at a time: the engine gives a character to every box that allows input.
+void FindFocus(bool on) {
+    if (!g_findEdit || on == g_findFocus) return;
+    if (on) {
+        if (g_nbFocus >= 0) { g_nbCommitSlot = g_nbFocus; g_nbFocus = -1; g_nbClear = g_nbBlur = false; }   // taken at the next frame
+        if (g_fpsFocus) { g_fpsFocus = g_fpsClear = g_fpsBlur = false; FpsCommit(); }
+        for (Slot& s : g_slots) NbAllow(s, false);
+        SetAllow(g_fpsEdit, false);
+    }
+    g_findFocus = on;
+    FindLook();
+    SetAllow(g_findEdit, on);
+    if (on) GiveKeyboard(g_findEdit);
+    ds2::log().Write("revivalui: search box %s the keyboard", on ? "has" : "gave up");
+}
+void FindShow(bool on) {
+    if (!on) FindFocus(false);
+    SetVis(g_findFrame, on);
+    SetVis(g_findEdit, on);
+    SetVis(g_findClear, on && !g_query.empty());
+}
+// The search is over: the box is empty and the page shows its category again (the caller lays it out).
+void ClearSearch() {
+    if (!g_findEdit) return;
+    FindFocus(false);
+    if (g_query.empty()) return;
+    g_query.clear();
+    FindLook();
+    g_hits.clear();
+    g_findPage = 0;
+    g_helpRow = -1;
+    ds2::log().Write("revivalui: search ended");
+}
+void EndSearch() {
+    const bool had = !g_query.empty();
+    ClearSearch();
+    if (had) ds2::log().Write("revivalui: back to category %s, page %d", gen::kCategories[g_cat], g_page + 1);
+    RefreshPage();
+}
+// What the box holds changed.
+void Search(const std::string& text) {
+    g_query = text;
+    g_findPage = 0;
+    g_catList = false;
+    g_helpRow = -1;
+    RefreshPage();
+    std::string found;
+    for (size_t i = 0; i < g_hits.size() && i < 12; ++i) found += " " + g_rows[g_hits[i]].ref;
+    ds2::log().Write("revivalui: search '%s': %zu matches:%s", g_query.c_str(), g_hits.size(), found.c_str());
+}
+// Typing ends and the matches stay: what was typed since the last frame is taken first (Enter can come in the same frame as the last letter).
+void FindDone() {
+    if (!g_findFocus) return;
+    const std::string text = FindBoxText();
+    if (text != g_query) Search(text);
+    FindFocus(false);
+}
+// Ctrl+F, or a press on the box.
+bool FocusFind() {
+    if (!g_pageUp || !g_built || g_failed || !g_findEdit || g_confirm || g_notice) return false;
+    g_findBoxAt = GetTickCount();
+    FindFocus(true);
+    return true;
+}
+// Where each page of the matches begins, then their number.
+std::vector<int> HitStarts() {
+    std::vector<int> starts{0};
+    const int n = static_cast<int>(g_hits.size());
+    for (int i = kSlots; i < n; i += kSlots) starts.push_back(i);
+    starts.push_back(n);
+    return starts;
+}
 // Where each page of a category begins in its rows, then their number. kSlots rows to a page; the "Save as my preset" rows keep together, so
 // that the last of them does not stand alone on a page.
 std::vector<int> PageStarts(const std::vector<int>& rows) {
@@ -615,6 +742,7 @@ void ShowConfirm();
 void ShowNotice();
 // The list of all categories, in place of the rows and the page strip: three columns, the present one marked.
 void ShowCatList() {
+    SetVis(g_findNone, false);
     for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
     for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_act[0], g_act[1], g_act[2]}) SetVis(w, false);
     for (int i = 0; i < gen::kCategoryCount; ++i) {
@@ -636,11 +764,14 @@ void RefreshPage() {
     if (g_confirm || g_notice) g_catList = false;
     if (!g_catList)
         for (void* w : g_catItem) SetVis(w, false);
+    FindShow(!g_confirm && !g_notice);
+    if (g_confirm || g_notice) SetVis(g_findNone, false);
     if (g_confirm) { ShowConfirm(); return; }
     if (g_notice) { ShowNotice(); return; }
     for (void* w : g_noticeText) SetVis(w, false);
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
-    SetText(g_catBtnText, std::string(T(gen::kCategories[g_cat])) + (g_catList ? "  ^" : "  v"));
+    const bool searching = Searching();
+    SetText(g_catBtnText, std::string(T(searching ? "All categories" : gen::kCategories[g_cat])) + (g_catList ? "  ^" : "  v"));
     if (g_catList) {
         g_nbFocus = -1;
         g_nbClear = g_nbBlur = g_fpsFocus = g_fpsClear = g_fpsBlur = false;
@@ -652,25 +783,29 @@ void RefreshPage() {
     SetText(g_actText[1], T("Open game folder"));
     SetText(g_actText[2], T("Restore defaults"));
     SetVis(g_act[1], true);
-    SetVis(g_act[2], g_cat != 0);   // the presets have no defaults: "Recommended" is that button for the whole page
-    const std::vector<int> rows = CatRows(g_cat);
-    const std::vector<int> starts = PageStarts(rows);
+    SetVis(g_act[2], g_cat != 0 && !searching);   // the presets have no defaults: "Recommended" is that button for the whole page
+    if (searching) g_hits = SearchRows(g_query);
+    const std::vector<int> rows = searching ? g_hits : CatRows(g_cat);
+    const std::vector<int> starts = searching ? HitStarts() : PageStarts(rows);
     const int n = static_cast<int>(rows.size()), pages = static_cast<int>(starts.size()) - 1;
-    if (g_page >= pages) g_page = pages - 1;
-    if (g_page < 0) g_page = 0;
+    int& page = searching ? g_findPage : g_page;
+    if (page >= pages) page = pages - 1;
+    if (page < 0) page = 0;
+    SetVis(g_findNone, searching && !n);
+    SetText(g_findNone, T("Nothing found. Try fewer or shorter words."));
     for (int i = 0; i < kSlots; ++i) {
-        const int idx = starts[g_page] + i;
-        g_slots[i].row = idx < starts[g_page + 1] ? rows[idx] : -1;
+        const int idx = starts[page] + i;
+        g_slots[i].row = idx < starts[page + 1] ? rows[idx] : -1;
         ShowSlot(g_slots[i]);
     }
     if (g_nbFocus >= 0 && !g_slots[g_nbFocus].nbOn) { g_nbFocus = -1; g_nbClear = g_nbBlur = false; }   // the box that held the keyboard left the screen
     NbApplyAllow();
     if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
     char buf[64];
-    const int a = n ? starts[g_page] + 1 : 0, b = starts[g_page + 1];
-    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(g_cat ? "Settings" : "Presets"), a, b, n);
+    const int a = n ? starts[page] + 1 : 0, b = starts[page + 1];
+    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(searching ? "Matches" : g_cat ? "Settings" : "Presets"), a, b, n);
     SetText(g_pageLabel, buf);
-    std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
+    std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), page + 1, pages);
     SetText(g_pageBtnText, buf);
     g_pageCount = pages;
     for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext}) SetVis(w, pages > 1);
@@ -715,7 +850,7 @@ bool NoticeIfHdMissing(const Row& r, const std::string& value) {
     if (!AsksForMissingHd(r.ref, value)) return false;
     g_notice = true;
     const HdPack& p = LastHdPack();
-    ds2::log().Write("revivalui: %s=%s without the HD pack (panels %s, portraits %s, %s%s): showing how to install it", r.ref.c_str(), value.c_str(), p.panels ? "yes" : "no", p.portraits ? "yes" : "no",
+    ds2::log().Write("revivalui: %s=%s without the HD pack (panels %s, portraits %s, dragons %s, %s%s): showing how to install it", r.ref.c_str(), value.c_str(), p.panels ? "yes" : "no", p.portraits ? "yes" : "no", p.dragons ? "yes" : "no",
                      p.found == HdPack::Found::Nothing ? "not found elsewhere" : p.found == HdPack::Found::Zip ? "not extracted: " : "wrong folder: ", p.where.c_str());
     return true;
 }
@@ -725,6 +860,7 @@ void LoadAll() {
     for (Row& r : g_rows) LoadRowValue(r);
     g_loaded = true;
     g_confirm = false;
+    ClearSearch();
     g_untried = g_catList = false;   // (the category and its page stay as they were left)
     g_helpRow = -1;
     RefreshPage();
@@ -748,6 +884,44 @@ void* Clone(void* shell, const char* tpl, const char* name, const char* iface = 
 // The number boxes' template: the stock gold-amount edit box, like the Frame rate box. (The edit boxes of the multiplayer forms that take a point
 // and a minus crash the game when cloned into this page: they rely on a "common template" of their own form, found with a test copy.)
 constexpr const char* kNbTemplate = "ui:interfaces:backend:gold_transfer:gold_transfer:edit_gold";
+// The search box takes the left of the category strip, where the right-aligned "Category" leaves the label column empty.
+template <class Units> void BuildSearch(void* shell, void* iface, int left, int y, int ch, Units P) {
+    static auto setMax = Export<void(__thiscall*)(void*, int)>("?SetMaxStringSize@UIEditBox@@QAEXH@Z");
+    static auto setPerm = Export<void(__thiscall*)(void*, bool)>("?SetPermanentFocus@UIEditBox@@QAEX_N@Z");
+    static auto setJust = Export<void(__thiscall*)(void*, int)>("?SetJustification@UIText@@QAEXW4JUSTIFICATION@@@Z");
+    g_findFrame = Clone(shell, "ui:interfaces:backend:gold_transfer:gold_transfer:gold_tbox", "rev_find_frame");
+    g_findEdit = Clone(shell, kNbTemplate, "rev_find_edit");
+    g_findClear = Clone(shell, "button_texture_filtering", "rev_find_clear");
+    if (!g_findFrame || !g_findEdit || !g_findClear) {
+        for (void* w : {g_findFrame, g_findEdit, g_findClear}) SetVis(w, false);
+        g_findFrame = g_findEdit = g_findClear = nullptr;
+        return;
+    }
+    g_findL = left + P(12); g_findR = left + P(122); g_findT = y; g_findB = y + ch - 1;
+    g_setRect(g_findFrame, g_findL, g_findR, g_findT, g_findB, false);
+    g_setRect(g_findEdit, g_findL + 6, g_findR - 3, y + 2, y + ch - 3, false);
+    g_setRect(g_findClear, g_findR + P(2), g_findR + P(28), y, y + ch, false);
+    SetText(ChildOf(iface, g_findClear, "_text"), "X");
+    g_setRect(g_catLabel, g_findR + P(8), g_getPosX(g_catLabel) + g_getW(g_catLabel), g_getPosY(g_catLabel), g_getPosY(g_catLabel) + g_getH(g_catLabel), false);
+    if (setMax) setMax(g_findEdit, kFindChars);
+    if (setPerm) setPerm(g_findEdit, false);
+    // The template takes digits only (see the number boxes): every character from the space up, the accented letters of a code page included.
+    BYTE* b = static_cast<BYTE*>(g_findEdit);
+    unsigned* lo = reinterpret_cast<unsigned*>(b + 0x1A4);
+    unsigned* hi = reinterpret_cast<unsigned*>(b + 0x1A8);
+    if (!IsBadWritePtr(b + 0x1A4, 8) && *lo == 48 && *hi == 57) { *lo = 0x20; *hi = 0xFF; }
+    static auto getColor = Export<ThisInt_t>("?GetColor@UIEditBox@@QBEHXZ");
+    static int color = -1;   // (read once: a second build finds the box grey)
+    static void* seen;
+    if (seen != g_findEdit && getColor) { seen = g_findEdit; color = getColor(g_findEdit); }
+    g_findColor = color;
+    g_query.clear();
+    g_findFocus = false;
+    g_findHinted = true;
+    FindLook();
+    SetAllow(g_findEdit, false);
+    ds2::log().Write("revivalui: search box made (limits %u..%u, text colour %08X)", *lo, *hi, g_findColor);
+}
 constexpr int kHelpPitch = 12;   // units between the help lines (the page's bottom: the room for the top margin comes from here)
 int g_builtBx = INT_MIN, g_builtBy = INT_MIN;   // the stock panel's top-left when the page was built (FollowStockPanel)
 void BuildPage(void* shell) {
@@ -806,6 +980,8 @@ void BuildPage(void* shell) {
     int y = by + P(9);
     if (!strip("cat", y, g_catLabel, g_catPrev, g_catBtn, g_catBtnText, g_catNext)) { g_failed = true; ds2::log().Write("FAIL revivalui: the category strip was not made"); return; }
     SetText(g_catLabel, T("Category"));
+    if (g_editGet && g_editSet && g_editGuard) BuildSearch(shell, iface, bx, y, ch, P);
+    else ds2::log().Write("revivalui: search box not made (edit box accessors or the scroll guard missing)");
     y += P(30);   // the strip's height (24) and a clear gap before the first row
     const int pitch = P(23);
     for (int i = 0; i < kSlots; ++i) {
@@ -962,6 +1138,15 @@ void BuildPage(void* shell) {
         if (setJ) setJ(g_noticeText[i], just);
         SetVis(g_noticeText[i], false);
     }
+    {   // "nothing found", where the first row would be
+        g_findNone = Clone(shell, "text_filtering", "rev_find_none");
+        if (g_findNone) {
+            const int ny = by + P(9) + P(30) + (ch - lh) / 2;
+            g_setRect(g_findNone, lx, cx + cw, ny, ny + lh, false);
+            if (setJ) setJ(g_findNone, kCentered);
+            SetVis(g_findNone, false);
+        }
+    }
     g_more = Clone(shell, "button_texture_filtering", "rev_more");
     g_moreText = g_more ? ChildOf(iface, g_more, "_text") : nullptr;
     if (!g_more || !g_moreText) { g_failed = true; ds2::log().Write("FAIL revivalui: the More button was not made"); return; }
@@ -997,7 +1182,11 @@ void BuildPage(void* shell) {
 
 void ShowPage(void* shell, bool on) {
     HideTip();
-    if (!on) g_catList = false;
+    if (!on) {
+        g_catList = false;
+        if (!g_query.empty()) g_findStale = true;
+        ClearSearch();
+    }
     if (on == g_pageUp) return;
     g_fpsFocus = g_fpsClear = g_fpsBlur = false;
     g_nbFocus = -1; g_nbClear = g_nbBlur = false;
@@ -1008,6 +1197,7 @@ void ShowPage(void* shell, bool on) {
             g_hideIface(shell, s.p());
         }
         g_showOnTop(shell, name.p());
+        if (g_findStale) { g_findStale = false; g_pageUp = true; RefreshPage(); }
     } else {
         g_hideIface(shell, name.p());
     }
@@ -1063,7 +1253,7 @@ void Discard() {
     g_loaded = false;
 }
 
-int PageCount() { return static_cast<int>(PageStarts(CatRows(g_cat)).size()) - 1; }
+int PageCount() { return static_cast<int>((Searching() ? HitStarts() : PageStarts(CatRows(g_cat))).size()) - 1; }
 
 // ---- the action buttons -----------------------------------------------------------------------------------------------------------
 bool g_noActivate;   // test only (DS2_REVIVALUI_NOACTIVATE): open windows minimised without taking the focus
@@ -1252,10 +1442,13 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     if (g_fpsEdit && window == g_fpsEdit) { g_fpsEnterAt = GetTickCount(); g_fpsFocus = false; FpsCommit(); RefreshPage(); return true; }   // Enter in the Frame rate box (the template's own notify): take it, the gold dialog's handler must not run
     for (Slot& s : g_slots)   // Enter in a number box (the template's own notify): take it, the gold dialog's handler must not run
         if (s.nbEdit && window == s.nbEdit) { g_nbEnterAt = GetTickCount(); g_nbFocus = -1; g_nbClear = g_nbBlur = false; NbCommit(s); RefreshPage(); return true; }
+    if (g_findEdit && window == g_findEdit) { g_findEnterAt = GetTickCount(); FindDone(); return true; }   // Enter: the matches stay
+    if (g_findClear && window == g_findClear) { EndSearch(); return true; }
     for (int i = 0; i < 3; ++i)
         if (window == g_act[i]) { OnAction(i, shell); return true; }
     if (window == g_more) { ++g_helpPage; UpdateHelp(); ds2::log().Write("revivalui: help page %d", g_helpPage + 1); return true; }
     if (window == g_catBtn) {
+        ClearSearch();
         g_catList = !g_catList;
         g_helpRow = kHelpCat;
         ds2::log().Write("revivalui: list of categories %s", g_catList ? "opened" : "closed");
@@ -1268,6 +1461,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     if (window == g_catPrev || window == g_catNext || item >= 0) {
         g_cat = item >= 0 ? item : (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
         g_catList = false;
+        ClearSearch();
         g_page = 0;
         g_helpRow = kHelpCat;   // the mouse is on the selector: its line stays
         ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]);
@@ -1276,9 +1470,10 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     }
     if (window == g_pagePrev || window == g_pageNext || window == g_pageBtn) {
         const int pages = PageCount();
-        g_page = (g_page + (window == g_pagePrev ? pages - 1 : 1)) % pages;
+        int& page = Searching() ? g_findPage : g_page;
+        page = (page + (window == g_pagePrev ? pages - 1 : 1)) % pages;
         g_helpRow = kHelpPage;   // the mouse (or the pad) is on the strip: its line stays
-        ds2::log().Write("revivalui: page %d of %d", g_page + 1, pages);
+        ds2::log().Write("revivalui: page %d of %d", page + 1, pages);
         RefreshPage();
         return true;
     }
@@ -1297,6 +1492,16 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             if (PressAction(s->row))
                 if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
             Chosen();
+            if (Searching()) {   // a preset ends the search, on the page where its button now says "Undo" or "Saved"
+                const int row = s->row;
+                ClearSearch();
+                g_cat = gen::kRows[row].cat;
+                const std::vector<int> rows = CatRows(g_cat), starts = PageStarts(rows);
+                for (size_t p = 0; p + 1 < starts.size(); ++p)
+                    for (int k = starts[p]; k < starts[p + 1]; ++k)
+                        if (rows[k] == row) g_page = static_cast<int>(p);
+                g_helpRow = row;
+            }
             RefreshPage();
             return true;
         }
@@ -1352,11 +1557,16 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
             const char* n = WinName(window);
             if (std::strstr(n, "rev_") || std::strstr(n, "slider") || std::strstr(n, "button_ok")) ds2::log().Write("revivalui: msg %u from '%s' (%p)", m[0], n, window);
         }
+        if (m[0] == 3 && g_findEdit && g_pageUp) {   // a press on the search box takes the keyboard there; one anywhere else ends the typing (Tick)
+            if (window == g_findEdit || window == g_findFrame) FocusFind();
+            else g_findOtherAt = GetTickCount();
+        }
         if (m[0] == 3 && g_fpsEdit) {   // a press: on the Frame rate box it takes the keyboard (the old text goes, so a number can be typed at once); anywhere else it ends the typing
             // One press reaches every window under the pointer (the box, its frame, the panel, the dialog): the box lost the keyboard only
             // when a press came that did not include the box (Tick compares the two times).
             if (window == g_fpsEdit || window == g_fpsFrame) {
                 g_fpsBoxAt = GetTickCount();
+                if (g_findFocus) { FindFocus(false); if (!g_fpsGrey) { SetAllow(g_fpsEdit, true); GiveKeyboard(g_fpsEdit); } }
                 if (!g_fpsFocus) { g_fpsFocus = true; g_fpsClear = true; }
             } else {
                 g_fpsOtherAt = GetTickCount();
@@ -1368,6 +1578,7 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
                 if (g_slots[i].nbOn && (window == g_slots[i].nbEdit || window == g_slots[i].nbFrame)) hit = i;
             if (hit >= 0) {
                 g_nbBoxAt = GetTickCount();
+                FindFocus(false);
                 if (g_nbFocus != hit) {
                     if (g_nbFocus >= 0) g_nbCommitSlot = g_nbFocus;
                     g_nbFocus = hit; g_nbClear = true;
@@ -1460,6 +1671,18 @@ bool NbKeyFinish(const char* n) {
     return true;
 }
 bool Over(void* w);
+// Enter in the search box only ends the typing; Escape empties a search (and the next one is the dialog's again). A real press on OK / Cancel is theirs.
+bool FindKeyFinish(const char* n) {
+    const bool ok = !std::strcmp(n, "set_options"), cancel = !std::strcmp(n, "cancel_options");
+    if (!(ok || cancel) || !g_findEdit || !g_pageUp || !g_built || g_confirm || g_notice) return false;
+    const bool typing = g_findFocus || GetTickCount() - g_findEnterAt < 300;
+    if (ok ? !typing : !g_findFocus && g_query.empty()) return false;
+    if (Over(g_find(Shell(), ok ? "button_ok" : "button_cancel", "options"))) return false;
+    ds2::log().Write("revivalui: %s: search %s, the dialog stays", ok ? "Enter" : "Escape", ok ? "typing done" : "cleared");
+    if (ok) FindDone();
+    else EndSearch();
+    return true;
+}
 // Escape while the list of categories is open closes the list, not the dialog. (The dialog's Cancel button sends the same message: then the mouse is on it.)
 bool ListKeyFinish(const char* n) {
     if (!g_catList || !g_pageUp || !g_built || std::strcmp(n, "cancel_options") || Over(g_find(Shell(), "button_cancel", "options"))) return false;
@@ -1476,6 +1699,7 @@ void __fastcall HookedNotify(void* self, void*, const char** notify, void* windo
             if (OnNotify(n, window, Shell())) return;
             if (FpsKeyFinish(n)) return;
             if (NbKeyFinish(n)) return;
+            if (FindKeyFinish(n)) return;
             if (ListKeyFinish(n)) return;
             if (!std::strncmp(n, "show_options_", 13) && g_dialogUp) NoteTab(n + 13);
             if (!std::strncmp(n, "show_options_", 13) && g_pageUp) ShowPage(Shell(), false);   // another stock tab: the stock handler shows its page
@@ -1565,6 +1789,7 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         std::snprintf(n, sizeof(n), "slot%d_thumb", i); one(n, g_slots[i].st);
     }
     one("fps_edit", g_fpsEdit); one("fps_frame", g_fpsFrame);
+    one("find", g_findEdit); one("find_clear", g_findClear); one("cat_label", g_catLabel);
     for (int i = 0; i < kSlots; ++i) {
         char n[24];
         std::snprintf(n, sizeof(n), "slot%d_nbox", i); one(n, g_slots[i].nbEdit);
@@ -1614,12 +1839,25 @@ void TestCommands(void* shell) {
         OnNotify("", s.slider && s.row >= 0 && gen::kRows[s.row].kind == gen::kNumber ? s.slider : s.btn, shell);
     } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category; "cat N" = category N (0-based)
         int n = -1;
-        if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
+        if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { ClearSearch(); g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
         else OnNotify("", g_catNext, shell);
     } else if (!std::strncmp(cmd, "list", 4) && g_built) {   // the middle button of the category strip; "list N" = then its item N
         int n = -1;
         OnNotify("", g_catBtn, shell);
         if (sscanf_s(cmd + 4, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) OnNotify("", g_catItem[n], shell);
+    } else if (!std::strncmp(cmd, "findx", 5) && g_findClear) {   // the X of the search box
+        OnNotify("", g_findClear, shell);
+    } else if (!std::strncmp(cmd, "find", 4) && g_built) {   // the search box takes the keyboard as a press or Ctrl+F does
+        FocusFind();
+    } else if (!std::strncmp(cmd, "ctrlf", 5) && g_wnd) {   // test only: the key press Ctrl+F through the window procedure (Ctrl held for this thread alone)
+        BYTE keys[256] = {}, held[256];
+        GetKeyboardState(keys);
+        std::memcpy(held, keys, sizeof(held));
+        held[VK_CONTROL] = 0x80;
+        held[VK_MENU] = 0;
+        SetKeyboardState(held);
+        SendMessageA(g_wnd, WM_KEYDOWN, 'F', 1);
+        SetKeyboardState(keys);
     } else if (!std::strncmp(cmd, "tab ", 4)) {   // a stock tab, as a press on it: "tab audio"
         char name[16] = {};
         sscanf_s(cmd + 4, "%15s", name, 16);
@@ -1634,12 +1872,16 @@ void TestCommands(void* shell) {
         if (sscanf_s(cmd + 5, "%39s %39s %39s", sec, 40, key, 40, val, 40) == 3) AskPlugins(sec, key, val);
     } else if (!std::strncmp(cmd, "fpsfocus", 8) && g_fpsEdit && g_built) {   // test only: the box takes the keyboard as a click on it does (the front end's mouse is not reachable by the harness)
         static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
+        FindFocus(false);
+        SetAllow(g_fpsEdit, true);
         if (give) give(g_fpsEdit);
         g_fpsFocus = true;
         g_fpsClear = true;
+        g_fpsBoxAt = GetTickCount();
     } else if (!std::strncmp(cmd, "nbfocus", 7) && cmd[7] >= '0' && cmd[7] <= '5' && g_built) {   // test only: slot N's number box takes the keyboard as a click on it does
         static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
         Slot& s = g_slots[cmd[7] - '0'];
+        FindFocus(false);
         if (give && s.nbOn) { give(s.nbEdit); g_nbFocus = SlotIndex(s); g_nbClear = true; g_nbBoxAt = GetTickCount(); }
     } else if (!std::strncmp(cmd, "nbpos", 5)) {   // test only: every number row's slider positions as the game computes them (FPU mode of the game), and whether the default is one
         int bad = 0, rows = 0;
@@ -1707,7 +1949,9 @@ int HoveredRow() {
     }
     return -1;
 }
-int HoveredStrip() {   // the category selector or the page strip (label, arrows, button): its help line, else -1
+int HoveredStrip() {   // the search box, the category selector or the page strip (label, arrows, button): its help line, else -1
+    for (void* w : {g_findFrame, g_findEdit, g_findClear})
+        if (Over(w)) return kHelpFind;
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catBtnText, g_catNext})
         if (Over(w)) return kHelpCat;
     if (g_pageCount > 1)   // hidden on a one-page category: a stale rollover there must not show its line
@@ -1722,11 +1966,12 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     const Row* rp = cat ? nullptr : &g_rows[row];
     std::vector<std::string> L;
     if (cat) {
-        for (const std::string& l : Wrap(T(row == kHelpCat ? kCatHelp : kPageHelp), 5, false, kTipChars)) L.push_back(l);
+        for (const std::string& l : Wrap(T(StripHelp(row)), 5, false, kTipChars)) L.push_back(l);
     } else {
     const Row& r = *rp;
     const gen::Row& g = *r.g;
     L.push_back(T(g.label));
+    if (Searching()) L.push_back(std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]));
     if (g.kind != gen::kAction) {
         L.push_back(std::string("[") + g.section + "] " + g.key);
         L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
@@ -1765,6 +2010,10 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
             SetVis(s.nbEdit, false);
             s.nbUnderTip = true;
         }
+    if (g_findEdit && !g_findFocus && !g_confirm && !g_notice && x < g_findR && g_findL < x + W && y < g_findB && g_findT < y + H) {   // ... and so is the search box
+        for (void* w : {g_findFrame, g_findEdit}) SetVis(w, false);
+        g_findUnderTip = true;
+    }
     g_setRect(g_tipFill, x, x + W, y, y + H, false);
     g_setRect(g_tipBg, x, x + W, y, y + H, false);
     SetVis(g_tipFill, true);
@@ -1780,7 +2029,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     }
     { GStr n(kTipIface); g_showOnTop(shell, n.p()); }
     g_tipUp = true;
-    ds2::log().Write("revivalui: tooltip for %s at (%d,%d) size %dx%d, mouse (%d,%d) screen %dx%d", cat ? (row == kHelpCat ? "the category selector" : "the page strip") : rp->ref.c_str(), x, y, W, H, m_x, m_y, SW, SH);
+    ds2::log().Write("revivalui: tooltip for %s at (%d,%d) size %dx%d, mouse (%d,%d) screen %dx%d", cat ? (row == kHelpCat ? "the category selector" : row == kHelpPage ? "the page strip" : "the search box") : rp->ref.c_str(), x, y, W, H, m_x, m_y, SW, SH);
 }
 
 // ---- per frame -----------------------------------------------------------------------------------------------------------------
@@ -1801,6 +2050,7 @@ void FollowStockPanel(void* shell) {
         }
     for (Slot& s : g_slots) { s.bx += dx; s.by += dy; s.nbL += dx; s.nbR += dx; s.nbT += dy; s.nbB += dy; }   // the buttons' full rectangles (the Frame rate button shrinks from them)
     g_fpsL += dx; g_fpsR += dx; g_fpsT += dy; g_fpsB += dy;
+    g_findL += dx; g_findR += dx; g_findT += dy; g_findB += dy;
     ds2::log().Write("revivalui: the interface moved by %d,%d (a resolution change): the page follows", dx, dy);
     g_builtBx += dx;
     g_builtBy += dy;
@@ -1894,6 +2144,15 @@ void KeepNumberKeyboardOnPage(void* shell) {
     }
 }
 
+// The search box holds the keyboard only while the page shows it and it was chosen.
+void KeepFindKeyboardOnPage(void* shell) {
+    static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+    if (!getAllow || !g_find || !g_findEdit) return;
+    if (g_pageUp && g_built && !g_failed && g_findFocus) return;
+    void* box = g_find(shell, "rev_find_edit", "options_revival");
+    if (box && getAllow(box)) SetAllow(box, false);
+}
+
 void Tick() {
     void* shell = Shell();
     if (!shell) return;
@@ -1901,6 +2160,7 @@ void Tick() {
     CommunityLabels(shell);
     ConversationPause(shell);
     KeepNumberKeyboardOnPage(shell);
+    KeepFindKeyboardOnPage(shell);
     if (g_testHook) TestCommands(shell);
     if (g_failed) {   // something broke: take our tab away (if it is still the one in the dialog) so the Options menu is the game's own
         static bool taken;
@@ -1923,7 +2183,7 @@ void Tick() {
     }
     void* opt = g_findIface(shell, "options");
     if (!opt) {   // no Options dialog at all (the world dropped it): nothing of ours is up any more
-        if (g_pageUp || g_loaded) { Discard(); g_pageUp = false; g_built = false; }
+        if (g_pageUp || g_loaded) { Discard(); g_pageUp = false; g_built = false; g_findFocus = false; g_query.clear(); }
         return;
     }
     // The front end and the world each build their own "options" interface (the world's is new): a tab or page of the old one is gone.
@@ -1931,6 +2191,7 @@ void Tick() {
         ds2::log().Write("revivalui: the options interface was rebuilt; making the tab again");
         Discard();
         g_tab = nullptr; g_built = false; g_pageUp = false;
+        g_findFocus = false; g_query.clear();
     }
     if (g_built && !g_findIface(shell, "options_revival")) { g_built = false; g_pageUp = false; }
     FollowStockPanel(shell);
@@ -1968,7 +2229,7 @@ void Tick() {
             last = f;
             for (const Slot& s : g_slots)
                 if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
-            const int strip = !f ? -1 : (f == g_catPrev || f == g_catBtn || f == g_catNext) ? kHelpCat : (f == g_pagePrev || f == g_pageBtn || f == g_pageNext) ? kHelpPage : -1;
+            const int strip = !f ? -1 : (f == g_findEdit || f == g_findClear) ? kHelpFind : (f == g_catPrev || f == g_catBtn || f == g_catNext) ? kHelpCat : (f == g_pagePrev || f == g_pageBtn || f == g_pageNext) ? kHelpPage : -1;
             if (strip != -1 && g_helpRow != strip) { g_helpRow = strip; UpdateHelp(); }
         }
     }
@@ -1977,7 +2238,7 @@ void Tick() {
         {   // the template's Enter handling switches the box's input off after the select message; the page wants it ready for the next click
             static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
             static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
-            if (setAllow && getAllow && g_fpsOnPage && !g_fpsGrey && !getAllow(g_fpsEdit)) setAllow(g_fpsEdit, true);
+            if (setAllow && getAllow && g_fpsOnPage && !g_fpsGrey && !g_findFocus && g_nbFocus < 0 && !getAllow(g_fpsEdit)) setAllow(g_fpsEdit, true);
         }
         if (g_fpsClear) { g_fpsClear = false; SetFpsBoxText(""); }
         if (g_fpsBlur) { g_fpsBlur = false; g_fpsFocus = false; FpsCommit(); RefreshPage(); ds2::log().Write("revivalui: Frame rate box lost the keyboard"); }
@@ -1992,6 +2253,7 @@ void Tick() {
             for (Slot& s : g_slots) if (kb && s.nbOn && s.nbEdit == kb) kbSlot = SlotIndex(s);
             if (kbSlot >= 0 && g_nbPadSlot != kbSlot) {
                 if (g_nbFocus >= 0 && g_nbFocus != kbSlot) NbCommit(g_slots[g_nbFocus]);
+                FindFocus(false);
                 g_nbPadSlot = g_nbFocus = kbSlot; g_nbClear = true; g_nbBoxAt = GetTickCount();
                 ds2::log().Write("revivalui: pad keyboard opened on number box %d", kbSlot);
             } else if (kbSlot < 0 && g_nbPadSlot >= 0) {
@@ -2015,6 +2277,24 @@ void Tick() {
         }
         NbRevertStray();
         NbApplyAllow();
+    }
+    if (g_pageUp && g_built && g_findEdit && !g_confirm && !g_notice) {
+        HMODULE cm = GetModuleHandleA("DS2Controller.asi");
+        auto kbWin = cm ? reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(cm, "DS2Pad_KeyboardWindow")) : nullptr;
+        const bool pad = kbWin && kbWin() == g_findEdit;   // the pad's on-screen keyboard types into it
+        static bool wasPad;
+        if (pad && !wasPad) FocusFind();
+        else if (!pad && wasPad) FindDone();
+        wasPad = pad;
+        if (g_findFocus && g_findOtherAt && g_findOtherAt - g_findBoxAt < 0x80000000u && g_findOtherAt - g_findBoxAt > 150) FindDone();
+        if (g_findFocus) {
+            static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+            if (getAllow && !getAllow(g_findEdit)) SetAllow(g_findEdit, true);   // (the template's Enter handling switches it off)
+        }
+        if (g_findFocus) {   // (without the keyboard the box holds the hint or the query, and nothing changes it)
+            const std::string text = FindBoxText();
+            if (text != g_query) Search(text);
+        }
     }
     if (g_testHook && g_fpsEdit && g_pageUp) {   // test only: which bytes of the edit box change with the focus
         static BYTE last[0x40];
@@ -2043,14 +2323,14 @@ void Tick() {
             since = GetTickCount();
             tipDone = false;
             HideTip();
-            if ((hr >= 0 || IsStripHelp(hr)) && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", hr == kHelpCat ? "the category selector" : hr == kHelpPage ? "the page strip" : g_rows[hr].ref.c_str()); }
+            if ((hr >= 0 || IsStripHelp(hr)) && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", hr == kHelpCat ? "the category selector" : hr == kHelpPage ? "the page strip" : hr == kHelpFind ? "the search box" : g_rows[hr].ref.c_str()); }
         }
         static auto down = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
         const bool d = down && down(shell);
         if ((d && !wasDown) || g_tipClick) { HideTip(); tipDone = true; }
         g_tipClick = false;
         wasDown = d;
-        if ((hr >= 0 || IsStripHelp(hr)) && !g_catList && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
+        if ((hr >= 0 || IsStripHelp(hr)) && !g_catList && !g_findFocus && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
     } else {
         HideTip();
     }
@@ -2071,6 +2351,10 @@ void Tick() {
 void OnFrame(HWND window) {
     g_wnd = window;
     __try { Tick(); } __except (PassAv(GetExceptionCode())) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
+}
+
+bool SearchKey() {
+    __try { return FocusFind(); } __except (PassAv(GetExceptionCode())) { g_failed = true; return false; }
 }
 
 bool Asleep() {

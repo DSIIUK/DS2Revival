@@ -57,6 +57,14 @@ void InstallFastSkinning();                      // skinning.cpp
 void InstallSafeLocks();                         // readlock.cpp
 void InstallFastLighting();                      // vtxlight.cpp
 void InstallWeaponDps();                                                   // weapondps.cpp
+void InstallInnCapacity(const ds2::Ini& ini, ds2::Exe exe);                // inn.cpp
+int ApplyInnCapacity(ds2::Exe exe, int cap);
+void InstallAutoEngage(const ds2::Ini& ini);                               // autoengage.cpp
+int ApplyAutoEngage(const char* key, const char* value);
+void InstallPetSlotFix();                                                  // petslot.cpp
+void InstallRuneOfBloodFix();                                              // runeofblood.cpp
+void InstallImmobilizeFix();                                               // vines.cpp
+void InstallArchmageShieldFix();                                           // archmageshield.cpp
 
 namespace {
 
@@ -77,6 +85,10 @@ ds2::LiveFeature g_weaponDps("Fixes", "WeaponDps", InstallWeaponDps);
 ds2::LiveFeature g_fastLighting("Fixes", "FastLighting", InstallFastLighting);
 ds2::LiveFeature g_safeLocks("Fixes", "SafeLocks", InstallSafeLocks);
 ds2::LiveFeature g_fastTeleport("Fixes", "FastTeleport", InstallFastTeleport, SwitchFastTeleport);
+ds2::LiveFeature g_petSlot("Fixes", "FixPetJoinCrash", InstallPetSlotFix);   // Broken World only
+ds2::LiveFeature g_runeOfBlood("Fixes", "FixRuneOfBlood", InstallRuneOfBloodFix);   // Broken World only
+ds2::LiveFeature g_immobilize("Fixes", "FixImmobilize", InstallImmobilizeFix);
+ds2::LiveFeature g_archmageShield("Fixes", "FixArchmageShield", InstallArchmageShieldFix);
 ds2::LiveFeature g_saveStrings("Fixes", "FixSaveStringGrowth", InstallSaveStringFix, SwitchSaveStringFix);
 ds2::LiveFeature g_morden("Fixes", "FixRebellionMorden", InstallMorden, SwitchedMorden);
 
@@ -125,6 +137,12 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_morden.Start(ini.Bool("Fixes", "FixRebellionMorden", true));   // after LevelUpRevive: both wrap Victory::Update
     InstallAzuniteArcherHero(ini);
     g_weaponDps.Start(ini.Bool("Fixes", "WeaponDps", false));
+    InstallInnCapacity(ini, plugin.exe);
+    if (plugin.exe == ds2::Exe::BrokenWorld) g_petSlot.Start(ini.Bool("Fixes", "FixPetJoinCrash", true));
+    if (plugin.exe == ds2::Exe::BrokenWorld) g_runeOfBlood.Start(ini.Bool("Fixes", "FixRuneOfBlood", true));
+    g_immobilize.Start(ini.Bool("Fixes", "FixImmobilize", true));
+    g_archmageShield.Start(ini.Bool("Fixes", "FixArchmageShield", true));
+    InstallAutoEngage(ini);                // opt-in (default off)
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
@@ -137,7 +155,7 @@ int ApplyFix(const char* key, const char* value) {
     const ds2::Ini ini(g_plugin.ini);
     const bool on = std::atoi(value) != 0;
     const bool steam = g_plugin.exe == ds2::Exe::Steam23;
-    if (!_stricmp(key, "ConfigReadCache") && !steam) return 1;   // does nothing on this exe, on or off
+    if ((!_stricmp(key, "ConfigReadCache") && !steam) || ((!_stricmp(key, "FixPetJoinCrash") || !_stricmp(key, "FixRuneOfBlood")) && steam)) return 1;   // does nothing on this exe, on or off
     if (const int r = ds2::LiveFeature::Apply("Fixes", key, value)) {
         // (a feature of several hooks of which one did not go in is taken out again)
         ds2::LiveFeature* partial = !_stricmp(key, "ConfigReadCache") && !ConfigCacheWhole() ? &g_configCache
@@ -166,6 +184,8 @@ int ApplyFix(const char* key, const char* value) {
     if (!_stricmp(key, "SteadyCameraDrag")) return ApplySteadyCameraDrag(ini, on);
     if (!_stricmp(key, "StashPages")) return ApplyLivePages(true, std::atoi(value));
     if (!_stricmp(key, "InventoryPages")) return ApplyLivePages(false, std::atoi(value));
+    if (!_stricmp(key, "InnCapacity")) return ApplyInnCapacity(g_plugin.exe, std::atoi(value));
+    if (const int r = ApplyAutoEngage(key, value)) return r;
     // The lock belongs to the Direct3D device, and with [Display] FlipModel (the default) the first device is kept for the whole run.
     if (!_stricmp(key, "SkipDeviceLock")) return -1;
     // Read once while the game starts: the message script is compiled then, the template data is built then and at the first load, and

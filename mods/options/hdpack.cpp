@@ -55,7 +55,8 @@ const HdPack& CheckHdPack() {
     // one picture of each part stands for all of them: they are always packed together
     g_pack.portraits = IsFile(mods + "DS2Revival-HD\\art\\revival\\portraits\\m_i_p-e-drevin.bmp") &&
                        (!bw || IsFile(mods + "DS2Revival-HD-BW\\art\\revival\\portraits\\m_i_p-e-drevin.bmp"));
-    if (g_pack.panels && g_pack.portraits) return g_pack;
+    g_pack.dragons = IsFile(mods + "DS2Revival-HD\\art\\revival\\menus\\dragons.bmp");
+    if (g_pack.All()) return g_pack;
     if (Misplaced(g_pack.where)) {
         g_pack.found = HdPack::Found::Folder;
     } else {
@@ -68,13 +69,14 @@ const HdPack& CheckHdPack() {
 const HdPack& LastHdPack() { return g_pack; }
 
 bool AsksForMissingHd(const std::string& ref, const std::string& value) {
-    if (ref == "Display.HdFeatures") return value == "on" && !(g_pack.panels && g_pack.portraits);
+    if (ref == "Display.HdFeatures") return value == "on" && !g_pack.All();
     if (ref == "Display.HdMenuPanels") return value == "1" && !g_pack.panels;
+    if (ref == "Display.LoadingDragons") return value == "1" && !g_pack.dragons;
     if (ref == "Display.HdPortraits") return value == "1" && !g_pack.portraits;
     return ref == "Display.WideMenusBackdrop" && value == "painted" && !g_pack.panels;
 }
 const char* HdPackGrey(const std::string& ref) {
-    return ref == "Display.HdMenuPanels" && !g_pack.panels ? T("DS2Revival-HD.zip is not installed. Press the button to see how to install it.") : nullptr;
+    return (ref == "Display.HdMenuPanels" && !g_pack.panels) || (ref == "Display.LoadingDragons" && !g_pack.dragons) ? T("DS2Revival-HD.zip is not installed. Press the button to see how to install it.") : nullptr;
 }
 
 const char* HdPanelsGrey(const std::string& ref, const std::string& all, const std::string& panels) {
@@ -95,11 +97,13 @@ std::vector<std::string> HdPackHelp() {
     if (g_pack.found == HdPack::Found::Zip)
         return {T("The HD pack is not extracted yet."), "", std::string(T("Found: ")) + g_pack.where, "", close, "2. " + copy, "3. " + start};
     std::vector<std::string> v;
-    if (g_pack.panels || g_pack.portraits)
+    if (g_pack.panels || g_pack.portraits || g_pack.dragons)
         v = {T("The installed HD pack is an older one or incomplete."), "",
-             T(g_pack.panels ? "The companion and pet portraits are missing. Get the current DS2Revival-HD.zip:" : "The menu panels are missing. Get the current DS2Revival-HD.zip:")};
+             T(!g_pack.portraits ? "The companion and pet portraits are missing. Get the current DS2Revival-HD.zip:"
+               : !g_pack.panels  ? "The menu panels are missing. Get the current DS2Revival-HD.zip:"
+                                 : "The dragons of the loading screen are missing. Get the current DS2Revival-HD.zip:")};
     else
-        v = {T("The HD pack is not installed."), "", T("The HD menu panels and the regenerated companion and pet portraits are a separate download, DS2Revival-HD.zip.")};
+        v = {T("The HD pack is not installed."), "", T("The HD menu panels, the dragons of the loading screen and the regenerated companion and pet portraits are a separate download, DS2Revival-HD.zip.")};
     for (const std::string& s : {std::string(), std::string("1. ") + T("Download DS2Revival-HD.zip with the button below."), std::string("2. ") + T("Close the game."),
                                  "3. " + copy, "4. " + start, std::string(), std::string(T("When it is right, there is a folder Mods\\DS2Revival-HD beside DungeonSiege2.exe."))})
         v.push_back(s);
