@@ -147,10 +147,7 @@ void InstallLevelUpRevive() {
     auto text = reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr)) + sec->VirtualAddress;
     DWORD site = 0;
     int calls = 0;
-    for (size_t i = 0; i + 5 <= sec->Misc.VirtualSize; ++i) {
-        if (text[i] != 0xE8) continue;
-        if (fixes::Rel32Target(reinterpret_cast<DWORD>(text + i)) == rsUserPause) { site = reinterpret_cast<DWORD>(text + i); ++calls; }
-    }
+    ds2::ForEachCall(text, sec->Misc.VirtualSize, rsUserPause, [&](DWORD at) { site = at, ++calls; });
     static const BYTE wrapperStart[] = {0x55, 0x8B, 0xEC, 0x56, 0x8B, 0xF1};   // push ebp; mov ebp,esp; push esi; mov esi,ecx
     if (calls != 1 || std::memcmp(reinterpret_cast<void*>(site - 0x1D), wrapperStart, sizeof(wrapperStart)) != 0) {
         ds2::log().Write("SKIP LevelUpRevive: pause wrapper not found (%d call sites of RSUserPause)", calls);

@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "codesearch.h"
+
 namespace ds2 {
 
 // DungeonSiege2.exe v2.30.0.0 (Steam, linked 2011-01-13 00:33:39 UTC).
@@ -63,33 +65,9 @@ inline DWORD ImportSlot(const char* dll, const char* func) {
 // The single occurrence of an IDA-style pattern ("6A 00 ?? 50") in the main exe's first (code) section;
 // 0 if absent or ambiguous.
 inline DWORD FindUnique(const char* pattern) {
-    BYTE bytes[64];
-    bool any[64];
-    size_t n = 0;
-    for (const char* p = pattern; *p && n < sizeof(bytes);) {
-        if (*p == ' ') { ++p; continue; }
-        if (p[0] == '?') {
-            any[n] = true, bytes[n++] = 0;
-            p += p[1] == '?' ? 2 : 1;
-        } else {
-            any[n] = false, bytes[n++] = static_cast<BYTE>(std::strtoul(std::string(p, 2).c_str(), nullptr, 16));
-            p += 2;
-        }
-    }
-    auto nt = ExeHeaders();
-    auto sec = IMAGE_FIRST_SECTION(nt);
-    auto start = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr)) + sec->VirtualAddress;
-    size_t size = sec->Misc.VirtualSize;
-    DWORD found = 0;
-    for (size_t i = 0; n && i + n <= size; ++i) {
-        size_t k = 0;
-        while (k < n && (any[k] || start[i + k] == bytes[k])) ++k;
-        if (k == n) {
-            if (found) return 0;   // ambiguous
-            found = reinterpret_cast<DWORD>(start + i);
-        }
-    }
-    return found;
+    const auto* sec = IMAGE_FIRST_SECTION(ExeHeaders());
+    const auto* start = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr)) + sec->VirtualAddress;
+    return reinterpret_cast<DWORD>(OnlyMatch(start, sec->Misc.VirtualSize, ParsePattern(pattern)));
 }
 
 // ---- The log ---------------------------------------------------------------------------------------------------------------

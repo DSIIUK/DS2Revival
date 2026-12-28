@@ -2,6 +2,7 @@
 // depth, alpha test and per-vertex game light still drive the draw.
 #include "../common/plugin.h"
 #include "../common/hd_surface.h"
+#include "../common/d3dflip.h"
 #include "surface.h"
 #include "surface_shaders.h"
 #include <vector>
@@ -48,9 +49,10 @@ unsigned Identify(IDirect3DTexture9* tx) {
     for (const auto& m : maps) if (MatchSize(id, m.key)) { candidate = true; break; }
     if (candidate) {
         D3DLOCKED_RECT lock{};
-        if (FAILED(tx->LockRect(0, &lock, nullptr, D3DLOCK_READONLY))) return 0;
+        IDirect3DTexture9* readable = ds2::d3dhub::flip::impl::ShadowOf(tx);   // (low latency mode: the bound texture is in video memory and cannot be read)
+        if (FAILED(readable->LockRect(0, &lock, nullptr, D3DLOCK_READONLY))) return 0;
         id.Identify(static_cast<const uint8_t*>(lock.pBits), lock.Pitch);
-        tx->UnlockRect(0);
+        readable->UnlockRect(0);
         for (unsigned i = 0; i < maps.size(); ++i) {
             const auto& key = maps[i].key;
             if (!MatchSize(id, key) || key.a != id.a || key.b != id.b) continue;
@@ -66,17 +68,23 @@ unsigned Identify(IDirect3DTexture9* tx) {
     return index;
 }
 
+// The file holds R, G, B, A. Not every driver takes D3DFMT_A8B8G8R8 (AMD's refuses it), so red and blue change places here.
 bool ReadChain(IDirect3DDevice9* dev, FILE* f, UINT w, UINT h, IDirect3DTexture9** out) {
-    if (FAILED(dev->CreateTexture(w, h, 0, 0, D3DFMT_A8B8G8R8, D3DPOOL_MANAGED, out, nullptr))) return false;
-    bool ok = true;
+    HRESULT hr = dev->CreateTexture(w, h, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, out, nullptr);
+    bool ok = SUCCEEDED(hr);
     for (UINT i = 0; ok && i < (*out)->GetLevelCount(); ++i) {
         D3DLOCKED_RECT l{};
-        if (FAILED((*out)->LockRect(i, &l, nullptr, 0))) { ok = false; break; }
-        for (UINT y = 0; ok && y < h; ++y) ok = fread(static_cast<BYTE*>(l.pBits) + l.Pitch * y, 4, w, f) == w;
+        if (FAILED(hr = (*out)->LockRect(i, &l, nullptr, 0))) { ok = false; break; }
+        for (UINT y = 0; ok && y < h; ++y) {
+            auto* row = reinterpret_cast<uint32_t*>(static_cast<BYTE*>(l.pBits) + l.Pitch * y);
+            ok = fread(row, 4, w, f) == w;
+            for (UINT x = 0; ok && x < w; ++x) row[x] = (row[x] & 0xFF00FF00) | (row[x] >> 16 & 0xFF) | (row[x] & 0xFF) << 16;
+        }
         ok = SUCCEEDED((*out)->UnlockRect(i)) && ok;
         if (w > 1) w /= 2;
         if (h > 1) h /= 2;
     }
+    if (!ok) ds2::log().Write("glTF lighting: a %ux%u map was not read (0x%08lX)", w, h, static_cast<unsigned long>(hr));
     return ok;
 }
 

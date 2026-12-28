@@ -17,6 +17,8 @@ const HdPack& LastHdPack();   // the result of the last check
 bool AsksForMissingHd(const std::string& ref, const std::string& value);
 // The menu panels' row while the panels are not installed: why it has no effect. Null otherwise.
 const char* HdPackGrey(const std::string& ref);
+// The rows the painted menu panels decide for the player while they are on (display.cpp, MenuSettings): wide, at the monitor's resolution, painted.
+const char* HdPanelsGrey(const std::string& ref, const std::string& all, const std::string& panels);
 // What is wrong and how to install the pack, one paragraph per entry ("" = an empty line).
 std::vector<std::string> HdPackHelp();
 constexpr char kHdPackUrl[] = "https://git.dsii.uk/dsii/DS2Revival/releases";

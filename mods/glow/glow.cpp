@@ -10,10 +10,10 @@
 // (--style smooth) wrote into Mods\FinerGlow; nothing is written to disk, nothing of GPG's shader is stored here, and no game
 // file changes. Cosmetic and local: other players need nothing.
 //
-// Hook: the engine function that calls D3DXCreateEffect (Steam sub_5323c0 = thiscall(source text, length, third), retn 0xc; Broken World has the
-// same code with D3DX linked in statically), found by its first bytes. Only an effect whose text has the glow's own
+// Hook: the shared one on the engine's effect loader (mods/shaders/effecttext.cpp). Only an effect whose text has the glow's own
 // definitions is touched; anything unexpected leaves the game's text alone (log line).
-#include "../common/livefeature.h"
+#include "../common/patch.h"
+#include "../shaders/effecttext.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -148,29 +148,18 @@ unsigned Crc32(const std::string& s) {   // of the patched text, so a log line c
     return ~crc;
 }
 
-using LoadEffect_t = int(__fastcall*)(void* self, void* edx, const char* source, unsigned length, void* third);   // "retn 0xc": three stack arguments
-LoadEffect_t g_loadEffect = nullptr;
-
-int __fastcall HookLoadEffect(void* self, void* edx, const char* source, unsigned length, void* third) {
-    if (g_size && source && length > 100 && length < (1u << 20) && !IsBadReadPtr(source, length) && std::memchr(source, 'G', length) &&
-        std::string_view(source, length).find("GLOW_TEX_SIZE") != std::string_view::npos) {
-        const char* why = "";
-        std::string patched = Patch(std::string(source, length), g_size, &why);
-        if (!patched.empty()) {
-            if (!g_logged) {
-                g_logged = true;
-                ds2::log().Write("glow: finer glow %dx%d applied to the glow effect (%d -> %d bytes, %d taps, crc %08X)", g_size, g_size, static_cast<int>(length),
-                                 static_cast<int>(patched.size()), static_cast<int>(SmoothTaps(g_size).size() * 2 - 1), Crc32(patched));
-            }
-            // NUL-terminated like the engine's own text; never freed (the engine may keep looking at it; a few KB per device)
-            char* keep = new char[patched.size() + 1];
-            std::memcpy(keep, patched.data(), patched.size());
-            keep[patched.size()] = 0;
-            return g_loadEffect(self, edx, keep, static_cast<unsigned>(patched.size()), third);
-        }
+std::string PatchEffect(const char* source, unsigned length) {
+    if (!g_size || std::string_view(source, length).find("GLOW_TEX_SIZE") == std::string_view::npos) return {};
+    const char* why = "";
+    std::string patched = Patch(std::string(source, length), g_size, &why);
+    if (patched.empty()) {
         ds2::log().Write("glow: finer glow not applied (%s), the game's glow stays", why);
+    } else if (!g_logged) {
+        g_logged = true;
+        ds2::log().Write("glow: finer glow %dx%d applied to the glow effect (%d -> %d bytes, %d taps, crc %08X)", g_size, g_size, static_cast<int>(length),
+                         static_cast<int>(patched.size()), static_cast<int>(SmoothTaps(g_size).size() * 2 - 1), Crc32(patched));
     }
-    return g_loadEffect(self, edx, source, length, third);
+    return patched;
 }
 
 // 0 = the game's own glow. An impossible size is the same, with a log line.
@@ -182,9 +171,6 @@ void SetSize(int size) {
         g_size = 0;
     }
 }
-
-void InstallHook();
-ds2::LiveFeature g_feature("Graphics", "FinerGlow", InstallHook);
 
 }  // namespace
 
@@ -203,31 +189,14 @@ void Install(const ds2::Ini& ini) {
     }
     if (GetFileAttributesA(mod) != INVALID_FILE_ATTRIBUTES)
         ds2::log().Write("glow: %s exists (an older install's finer glow data mod): DS2Graphics does it in memory now, you can delete that folder", mod);
-    g_feature.Start(g_size != 0);
+    if (g_size) gfx::effecttext::Add(PatchEffect);
 }
 
 // The effect loader reads g_size each time the game loads its effects (when the renderer is set up again or its resources are restored).
 int ApplyLive(const char* key, const char* value) {
     if (_stricmp(key, "FinerGlow") != 0) return 0;
     SetSize(std::atoi(value));
-    return ds2::LiveFeature::Apply("Graphics", key, value);
+    return !g_size || gfx::effecttext::Add(PatchEffect) ? 1 : -1;
 }
 
 }  // namespace gfx::glow
-
-namespace {
-
-void InstallHook() {
-    // "push ebp; mov ebp,esp; sub esp,0x34c; push ebx/esi/edi; mov esi,ecx; push 0x98; mov [ebp-0x1c],esi; call <alloc>; add esp,4;
-    // test eax,eax; je; mov ecx,eax; call <ctor>; mov ebx,eax; jmp; xor ebx,ebx; mov eax,[esi]; lea edx,[ebp-0x4c]; push edx;
-    // mov edx,[ebp+8]; lea ecx,[ebx+4]; push ecx; mov ecx,[ebp+0xc]; push 0": the engine's effect loader (Steam 0x5323c0).
-    DWORD fn = ds2::FindUnique("55 8B EC 81 EC 4C 03 00 00 53 56 57 8B F1 68 98 00 00 00 89 75 E4 E8 ?? ?? ?? ?? 83 C4 04 85 C0 74 0B 8B C8 E8 ?? ?? ?? ?? 8B D8 EB 02 33 DB 8B 06");
-    if (!fn) {
-        ds2::log().Write("SKIP glow: the engine's effect loader was not found, the game's glow stays");
-        return;
-    }
-    const BYTE expect[9] = {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x4C, 0x03, 0x00, 0x00};
-    g_loadEffect = reinterpret_cast<LoadEffect_t>(ds2::Detour(fn, expect, sizeof(expect), reinterpret_cast<void*>(HookLoadEffect), "glow: effect loader (finer glow)"));
-}
-
-}  // namespace

@@ -18,15 +18,27 @@ float4 axisY : register(c7);
 float4 axisZ : register(c8);
 sampler2D depthTex : register(s0);   // INTZ: r = depth 0..1
 sampler2D aoTex : register(s1);
+float2 depthOffset : register(c20);  // SSAA: centre of the top left sample of each 2x2 block
+
+float DepthAt(float2 uv) {
+    return tex2Dlod(depthTex, float4(uv + depthOffset, 0, 0)).r;
+}
 
 void FullscreenVS(inout float4 position : POSITION, inout float2 texcoord : TEXCOORD0) {
     position.xy += float2(-rtMetrics.x, rtMetrics.y);   // D3D9 half-pixel offset
 }
 
+// Screen rectangles that test the world's stencil must use the enlarged target too.
+// c0 holds the scale and bias from logical pixels to clip space.
+void ScreenVS(inout float4 position : POSITION, inout float4 color : COLOR0, inout float2 uv : TEXCOORD0) {
+    position.xy = position.xy * rtMetrics.xy + rtMetrics.zw;
+    position = float4(position.xyz, 1) / position.w;
+}
+
 float ViewZ(float d) { return proj.w / (d - proj.z); }
 
 float3 ViewPos(float2 uv) {
-    float z = ViewZ(tex2Dlod(depthTex, float4(uv, 0, 0)).r);
+    float z = ViewZ(DepthAt(uv));
     return float3((uv.x * 2 - 1) * z / proj.x, (1 - uv.y * 2) * z / proj.y, z);
 }
 
@@ -40,8 +52,19 @@ static const float2 kDirs[12] = {
 // while the camera moves. The pattern repeats every 90 degrees, so the angles cover just that.
 static const float kTile[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
+// The view distance of one pixel out of each step x step block, for the samples around a pixel: they lie dozens of pixels apart, and in the full depth
+// buffer every one of them is a cache miss.
+sampler2D farTex : register(s2);
+float4 farGrid : register(c19);   // step, 1/step, 1/width and 1/height of the small map
+
+float4 FarPS(float2 uv : TEXCOORD0) : COLOR {
+    float2 texel = floor(uv / farGrid.zw) * farGrid.x + floor(farGrid.x * 0.5);
+    float d = DepthAt((texel + 0.5) * rtMetrics.xy);
+    return d < 0.99999 ? ViewZ(d) : 1e6;
+}
+
 float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
-    float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;
+    float d = DepthAt(uv);
     if (d >= 0.99999) return float4(1, 1, 0, 0);                 // nothing drawn (far plane)
     float3 p = ViewPos(uv);
     // Face normal (towards the camera) from the neighbour that is nearer in depth on each axis. ddx/ddy take one step for a block of 2x2 pixels,
@@ -58,18 +81,23 @@ float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     float2 screenRadius = params.x * proj.xy / p.z * 0.5;        // radius in uv units at this depth
     float occlusion = 0;
     float2 cell = floor(frac(uv * rtMetrics.zw / 4) * 4);
-    float jitter = (kTile[cell.y * 4 + cell.x] + 0.5) / 16 * 1.5707963;
+    float tile = kTile[cell.y * 4 + cell.x];
+    float jitter = (tile + 0.5) / 16 * 1.5707963;
     float2x2 rot = float2x2(cos(jitter), -sin(jitter), sin(jitter), cos(jitter));
     for (int i = 0; i < 12; ++i) {
-        float scale = (i % 3 + 1) / 3.0;                         // three rings
+        // Three rings, each a third of the radius wide: where in its ring a sample lies differs from pixel to pixel of the tile and among the four of a
+        // ring. On three fixed circles everything small and upright stood in three visible circles of shadow.
+        float scale = (i % 3 + 0.5 + frac(tile * 0.4375 + i / 3 * 0.25 + 0.03125)) / 3.0;
         float2 suv = uv + mul(rot, kDirs[i]) * screenRadius * scale * float2(1, -1);
-        float sd = tex2Dlod(depthTex, float4(suv, 0, 0)).r;
-        float3 s = ViewPos(suv) - p;
+        float2 cellAt = floor(suv * rtMetrics.zw * farGrid.y);
+        float sz = tex2Dlod(farTex, float4((cellAt + 0.5) * farGrid.zw, 0, 0)).r;
+        suv = (cellAt * farGrid.x + floor(farGrid.x * 0.5) + 0.5) * rtMetrics.xy;   // the pixel this distance belongs to
+        float3 s = float3((suv.x * 2 - 1) * sz / proj.x, (1 - suv.y * 2) * sz / proj.y, sz) - p;
         float dist = length(s);
         float ao = max(dot(n, s / max(dist, 1e-4)) - params.z, 0) * saturate(1 - dist / params.x);
         // Empty pixels (sky, beyond the far plane) occlude nothing: read as a surface at the far plane they would shade the ground along the horizon in a
         // dark band. Nor does anything outside the screen: its depth is not known, and the border's depth in its place shades the screen's edges.
-        bool known = sd < 0.99999 && all(abs(suv - 0.5) <= 0.5);
+        bool known = sz < 1e5 && all(abs(suv - 0.5) <= 0.5);
         occlusion += known ? ao : 0;
     }
     occlusion = saturate(occlusion / 12 * params.y);
@@ -88,7 +116,7 @@ float4 AoPS(float2 uv : TEXCOORD0) : COLOR {
     return float4(1 - occlusion, ViewZ(d) / 128, lobes);
 }
 
-float4 BlurPS(float2 uv : TEXCOORD0) : COLOR {
+float4 Blur(float2 uv) {
     float4 c = tex2Dlod(aoTex, float4(uv, 0, 0));
     float3 sum = c.rba;
     float wsum = 1;
@@ -101,6 +129,23 @@ float4 BlurPS(float2 uv : TEXCOORD0) : COLOR {
     }
     return float4(sum.x / wsum, c.g, sum.yz / wsum);
 }
+float4 BlurPS(float2 uv : TEXCOORD0) : COLOR { return Blur(uv); }
+
+// The second blur and the shadow's last step in one: what is left of the shadow behind smoke, a spell or a name (mods/postfx/veil.h; the picture's alpha is the
+// share of the surface that can still be seen). DarkenPS multiplies it into the picture (blend state).
+sampler2D pictureTex : register(s2);
+float4 BlurSeenPS(float2 uv : TEXCOORD0) : COLOR {
+    float4 c = Blur(uv);
+    c.r = lerp(1, c.r, tex2Dlod(pictureTex, float4(uv, 0, 0)).a);
+    return c;
+}
+// The depth of the world into a second depth buffer (post.cpp, SplitDepth). A pixel shader has to write a colour too; it is masked out.
+void DepthPS(float2 uv : TEXCOORD0, out float4 colour : COLOR0, out float depth : DEPTH) {
+    colour = 0;
+    depth = DepthAt(uv);
+}
+
+float4 DarkenPS(float2 uv : TEXCOORD0) : COLOR { return float4(tex2Dlod(aoTex, float4(uv, 0, 0)).rrr, 1); }
 
 // The small material field is in view space. Empty pixels have z=0.
 sampler2D materialMap : register(s2);
@@ -108,12 +153,13 @@ sampler2D localMap : register(s3);  // bins, reduced lights, then irradiance
 sampler2D mirrorMap : register(s4); // resolved world, then reflected colour
 sampler2D glowMap : register(s5);
 sampler2D sceneDepth : register(s6);
+float4 veil : register(c10);  // x: 1 = the alpha of the scene copy is the share of the surface that an effect leaves visible
 float4 mood : register(c9); // DS2 fog colour, auxiliary field available
 static const float2 grid = float2(384,216);
 
 float4 emitter(float2 uv) {
     float4 m = tex2Dlod(materialMap,float4(uv,0,0));
-    float z = ViewZ(tex2Dlod(depthTex,float4(uv,0,0)).r);
+    float z = ViewZ(DepthAt(uv));
     // Ignore sources hidden behind a closer draw. The two rasters differ in resolution.
     return m.a>0 && abs(m.a-z)<max(.045,z*.016) ? m : 0;
 }
@@ -272,17 +318,20 @@ float4 ReflectPS(float2 uv:TEXCOORD0):COLOR {
 
 float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
     float4 field=tex2Dlod(aoTex,float4(uv,0,0));
-    if(fogFade.w<.5) return float4(field.rrr,1);
     float4 scene=tex2Dlod(depthTex,float4(uv,0,0));
+    // Smoke, a spell or a name in front of the surface: the shadow belongs to what is behind it (mods/postfx/veil.h).
+    float seen=veil.x>.5 ? scene.a : 1;
+    field.r=lerp(1,field.r,seen);
+    if(fogFade.w<.5) return float4(field.rrr,1);
     float3 c=scene.rgb;
     float3 key=field.b*float3(.61,.44,.25);
     float3 sky=field.a*float3(.035,.095,.20);
     float luma=dot(mood.rgb,float3(.299,.587,.114));
     float3 climate=lerp(1,clamp(mood.rgb/max(luma,.07),.55,1.55),.62);
-    float3 gain=(key*climate+sky*lerp(1,climate,.5))*(.59+.88*luma)*field.r*field.r;
+    float3 gain=(key*climate+sky*lerp(1,climate,.5))*(.59+.88*luma)*field.r*field.r*seen;
     float3 result=c*field.r+c*(1-c)*gain;
     [branch] if(mood.a>.5) {
-        float z=ViewZ(tex2Dlod(sceneDepth,float4(uv,0,0)).r);
+        float z=ViewZ(tex2Dlod(sceneDepth,float4(uv+depthOffset,0,0)).r);
         float2 f=frac(uv*grid-.5);
         float3 cast=0, mirror=0, halo=0;
         float weight=0;
@@ -313,14 +362,14 @@ float4 ApplyPS(float2 uv : TEXCOORD0) : COLOR {
 
 float4 DebugPS(float2 uv : TEXCOORD0) : COLOR {
     if (debug.x > 1.5) {                                         // debug-zpack: linear view depth in 1/65536 m as a 24-bit number in RGB
-        float d = tex2Dlod(depthTex, float4(uv, 0, 0)).r;        // (for offline analysis; white = nothing drawn). Needs AntiAliasing=off
+        float d = DepthAt(uv);                                  // (for offline analysis; white = nothing drawn). Needs AntiAliasing=off
         if (d >= 0.99999) return float4(1, 1, 1, 1);             // and Sharpen=0: later passes would blend the packed values.
         float v = min(ViewZ(d), 255.0) * 65536.0;
         float hi = floor(v / 65536.0), mid = floor((v - hi * 65536.0) / 256.0), lo = floor(v - hi * 65536.0 - mid * 256.0);
         return float4(hi, mid, lo, 255) / 255.0;
     }
     if (debug.x > 0.5) {
-        float z = ViewZ(tex2Dlod(depthTex, float4(uv, 0, 0)).r);
+        float z = ViewZ(DepthAt(uv));
         return float4(frac(z / 10), saturate(z / 80), 0, 1);     // depth bands every 10 m, ramp to 80 m
     }
     float ao = tex2Dlod(aoTex, float4(uv, 0, 0)).r;

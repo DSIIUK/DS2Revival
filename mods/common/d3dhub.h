@@ -100,10 +100,18 @@ struct Api {
     // The game's device without D3DCREATE_MULTITHREADED ([Fixes] SkipDeviceLock). Only for the plugin that keeps the game's texture loader thread off the
     // device (mods/performance/texfill.cpp), after its own hooks are registered. Check `size` before calling.
     void (*SetSingleThread)(bool on);
+    // [Display] DeviceThread and its probe (d3dthread.h): 1 = done, 2 = it has no effect on this PC, -1 = not now. Check `size` before calling.
+    int (*DeviceThread)(const char* key, const char* value);
+    // For the texture loader's gate (texfill.cpp): stops and continues the second thread; its id (0 = none).
+    void (*HoldDeviceThread)(bool on);
+    const volatile DWORD* deviceThreadId;
 };
 inline bool HasReuse(const Api* api) { return api && api->size >= offsetof(Api, SetReuseDevice) + sizeof(void*) && api->SetReuseDevice; }
 inline bool HasFlip(const Api* api) { return api && api->size >= offsetof(Api, SetFlipModel) + sizeof(void*) && api->SetFlipModel; }
 inline bool HasSingleThread(const Api* api) { return api && api->size >= offsetof(Api, SetSingleThread) + sizeof(void*) && api->SetSingleThread; }
+
+inline bool HasHold(const Api* api) { return api && api->size >= offsetof(Api, deviceThreadId) + sizeof(void*) && api->HoldDeviceThread && api->deviceThreadId; }
+inline bool HasDeviceThread(const Api* api) { return api && api->size >= offsetof(Api, DeviceThread) + sizeof(void*) && api->DeviceThread; }
 
 namespace impl {
 
@@ -148,6 +156,10 @@ inline const char* WorldStateName(int v) {
         "mp_save_game_screen", "mp_ingame", "mp_ingame_jip", "mp_session_lost"};
     return v >= 0 && v < static_cast<int>(sizeof(n) / sizeof(n[0])) ? n[v] : "?";
 }
+
+// The states in which the loading code draws its picture straight onto the back buffer: load_map, loading_map, loaded_map, wait_for_begin (multiplayer: a few
+// frames, or until the other players have loaded; left out until R70, so the small picture showed in the corner) and loading_save_game.
+inline bool ShowsLoadingPicture(int state) { return state == 7 || state == 8 || state == 9 || state == 11 || state == 12; }
 
 // WorldState* of the Steam v2.3 exe and of Broken World (the same table as tools/ds2state.py, keyed by the PE timestamp).
 inline bool ReadWorldState(int* cur, int* pend) {
@@ -370,6 +382,19 @@ inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk);
 // IDirect3D9::CreateDevice and IDirect3DDevice9::Reset (the ds2dev harness hooks the same slots; see vtable_hook.h)
 inline ds2::VtableHook g_createDeviceHook(16, reinterpret_cast<void*>(HookCreateDevice));
 inline ds2::VtableHook g_resetHook(16, reinterpret_cast<void*>(HookReset));
+
+// IDirect3D9::GetAdapterModeCount. At its start the game lists the display modes with `for (n = 0; n < GetAdapterModeCount(...); ++n)`, and Direct3D
+// asks the driver for the whole list at every call: 187 modes of a 3440x1440 screen, 1.1 ms each, 0.25 s in all. The answer is kept for a moment.
+using GetAdapterModeCount_t = UINT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DFORMAT);
+inline UINT STDMETHODCALLTYPE HookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT format);
+inline ds2::VtableHook g_modeCountHook(6, reinterpret_cast<void*>(HookGetAdapterModeCount));
+inline UINT STDMETHODCALLTYPE HookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT format) {
+    static thread_local struct { IDirect3D9* d3d; UINT adapter; D3DFORMAT format; DWORD tick; UINT count; } last;
+    const DWORD now = GetTickCount();
+    if (last.d3d != d3d || last.adapter != adapter || last.format != format || now - last.tick > 200)
+        last = {d3d, adapter, format, now, g_modeCountHook.Original<GetAdapterModeCount_t>(d3d)(d3d, adapter, format)};
+    return last.count;
+}
 inline Direct3DCreate9_t g_Direct3DCreate9 = nullptr;
 inline Radar_t g_radar = nullptr;
 inline bool g_haveDevice = false, g_havePresent = false, g_haveWorld = false;
@@ -477,9 +502,14 @@ inline HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PAR
 // let go of it (an overlay or capture tool holding a reference) leaves its driver threads and memory behind, so the threads climb by
 // about 15 per device and the free address space shrinks until an allocation fails (docs/handoff/bw-crash-load-after-mp.md). A report
 // whose log shows that climb names the cause without a debugger.
-inline void LogProcessState(const char* what) {
-    static int created = 0;
-    ++created;
+// Counting takes 0.13 s (the snapshot holds every thread of the whole system), so a worker thread does it.
+struct ProcessState {
+    const char* what;
+    int created;
+};
+inline DWORD WINAPI CountProcessState(void* arg) {
+    const ProcessState state = *static_cast<ProcessState*>(arg);
+    delete static_cast<ProcessState*>(arg);
     int threads = 0;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
@@ -501,8 +531,14 @@ inline void LogProcessState(const char* what) {
         }
         at = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
     }
-    ds2::log().Write("d3dhub: %s #%d: %d threads, %u MB free address space (largest block %u MB)", what, created, threads,
+    ds2::log().Write("d3dhub: %s #%d: %d threads, %u MB free address space (largest block %u MB)", state.what, state.created, threads,
                      static_cast<unsigned>(freeBytes >> 20), static_cast<unsigned>(largest >> 20));
+    return 0;
+}
+inline void LogProcessState(const char* what) {   // `what`: a string literal
+    static int created = 0;
+    auto* state = new ProcessState{what, ++created};
+    if (!QueueUserWorkItem(CountProcessState, state, WT_EXECUTELONGFUNCTION)) CountProcessState(state);
 }
 
 // ReuseDevice: the game replaces its Direct3D device at every menu <-> world change. A device that something outside the game keeps
@@ -598,7 +634,7 @@ inline HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter,
 inline IDirect3D9* WINAPI HookDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = flip::Wanted() ? flip::CreateD3D() : nullptr;   // FlipModel: a Direct3D 9Ex object
     if (!d3d) d3d = g_Direct3DCreate9(sdk);
-    if (d3d) g_createDeviceHook.Install(d3d);
+    if (d3d) g_createDeviceHook.Install(d3d), g_modeCountHook.Install(d3d);
     return d3d;
 }
 
@@ -738,7 +774,22 @@ inline void SetFlipModel(bool on) {
 
 inline void SetSingleThread(bool on) { g_singleThread = on; }
 
-inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel, SetSingleThread};
+inline int DeviceThread(const char* key, const char* value) {
+    if (_stricmp(key, "DeviceThread") == 0) {   // (before the device is made or while the game runs)
+        const bool on = atoi(value) != 0;
+        if (on && !flip::g_wanted) {
+            ds2::log().Write("d3dthread: DeviceThread has no effect: the game has no flip-model device");
+            return 2;
+        }
+        return flip::thr::Want(on);
+    }
+    if (!flip::g_dev) return -1;
+    if (_stricmp(key, "DeviceThreadStats") == 0) return flip::thr::LogStats(), 1;
+    if (_stricmp(key, "DeviceThreadProbe") == 0) return flip::thr::g_probe ? flip::thr::ProbeAsk(value), 1 : -1;
+    return 0;
+}
+
+inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel, SetSingleThread, DeviceThread, flip::thr::Hold, &flip::thr::g_workerTid};
 
 }  // namespace impl
 

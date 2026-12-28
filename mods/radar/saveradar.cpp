@@ -53,37 +53,20 @@ constexpr char kBwPattern[] =
 
 // FindUnique looks only in the first (code) section; Broken World keeps this function in the protection's own code section.
 DWORD FindUniqueInCode(const char* pattern) {
-    BYTE bytes[64];
-    bool any[64];
-    size_t n = 0;
-    for (const char* p = pattern; *p && n < sizeof(bytes);) {
-        if (*p == ' ') { ++p; continue; }
-        if (p[0] == '?') {
-            any[n] = true, bytes[n++] = 0;
-            p += p[1] == '?' ? 2 : 1;
-        } else {
-            any[n] = false, bytes[n++] = static_cast<BYTE>(std::strtoul(std::string(p, 2).c_str(), nullptr, 16));
-            p += 2;
-        }
-    }
+    const ds2::Pattern p = ds2::ParsePattern(pattern);
     const IMAGE_NT_HEADERS32* nt = ds2::ExeHeaders();
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     const BYTE* image = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
     DWORD found = 0;
-    for (unsigned s = 0; s < nt->FileHeader.NumberOfSections; ++s) {
+    int n = 0;
+    for (unsigned s = 0; s < nt->FileHeader.NumberOfSections && n < 2; ++s) {
         if (!(sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
-        const BYTE* start = image + sec[s].VirtualAddress;
-        const size_t size = sec[s].Misc.VirtualSize;
-        for (size_t i = 0; n && i + n <= size; ++i) {
-            size_t k = 0;
-            while (k < n && (any[k] || start[i + k] == bytes[k])) ++k;
-            if (k == n) {
-                if (found) return 0;   // ambiguous
-                found = reinterpret_cast<DWORD>(start + i);
-            }
-        }
+        ds2::ForEachMatch(image + sec[s].VirtualAddress, sec[s].Misc.VirtualSize, p, [&](const BYTE* at) {
+            found = reinterpret_cast<DWORD>(at);
+            return ++n < 2;
+        });
     }
-    return found;
+    return n == 1 ? found : 0;   // 0: none, or ambiguous
 }
 
 }  // namespace

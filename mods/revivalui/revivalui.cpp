@@ -11,13 +11,14 @@ HWND g_wnd;
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l);
 WNDPROC g_prevProc;
 constexpr UINT kWm = WM_APP + 0x1E3;
-bool g_posted, g_menu;
+bool g_posted, g_menu, g_asleep;
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == kWm) {
         g_posted = false;
         options::OnFrame(g_wnd);
         if (g_menu) revmenu::OnFrame();   // the main-menu button and menu (menu.cpp), independent of the Options page's state
+        g_asleep = options::Asleep();
         return 0;
     }
     return CallWindowProcA(g_prevProc, h, m, w, l);
@@ -31,7 +32,16 @@ void OnFrame(IDirect3DDevice9* dev) {
             if (g_prevProc) g_wnd = cp.hFocusWindow;
         }
     }
-    if (g_wnd && !g_posted) { g_posted = true; PostMessageA(g_wnd, kWm, 0, 0); }
+    // Not for every frame: at 200 fps and more, posting and reading the message was 1 to 2% of the game's thread. 140 times a second is plenty for a menu,
+    // 30 while neither menu is on the screen.
+    static LARGE_INTEGER freq, last;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!g_wnd || g_posted || now.QuadPart - last.QuadPart < freq.QuadPart / (g_asleep ? 30 : 140)) return;
+    last = now;
+    g_posted = true;
+    PostMessageA(g_wnd, kWm, 0, 0);
 }
 
 }  // namespace

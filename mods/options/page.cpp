@@ -7,9 +7,11 @@
 //      button, slider with its - / + marks), laid out like the stock pages (labels right-aligned at x 131..401, controls at 421..571);
 //   3. hooks the UI event dispatcher's Notify slot: a clone carries the stock widget's notify message (the Revival tab sends
 //      "show_options_game"), so the plugin takes every notify that comes from a window it made, and swallows it;
-//   4. writes the chosen values into DS2Revival.ini when OK is pressed (settings_file.h: read, change the one line, atomic replace;
-//      the player's other values and comments are kept; never created from scratch) and drops them on Cancel;
-//   5. hands a live-capable value to the plugin that owns it (DS2ApplyLiveSetting export).
+//   4. hands a live-capable value to the plugin that owns it (DS2ApplyLiveSetting export) as soon as it is chosen, so that its effect is seen while the
+//      menu is up; Cancel hands the saved one back;
+//   5. writes the chosen values into DS2Revival.ini when OK is pressed (settings_file.h: read, change the one line, atomic replace;
+//      the player's other values and comments are kept; never created from scratch).
+// The dialog opens where it was left (tab, category, page) for as long as the game runs.
 // Everything is found through exported names or the code of exported functions, so the same file runs in both exes.
 #include "page.h"
 #include "storage.h"
@@ -17,6 +19,8 @@
 #include "presets.h"
 #include "hdpack.h"
 #include "language.h"
+#include "numpos.h"
+#include "editbox.h"
 #include "../common/vtable_hook.h"
 #include <algorithm>
 #include <cmath>
@@ -147,8 +151,21 @@ struct Slot {
     int row = -1;
     int bx = 0, by = 0, bw = 0, bh = 0;   // the button's full rectangle (the Frame rate row's button shrinks to make room for the box)
     bool bShrunk = false;
+    // The number box beside a slider (every number row): a frame and an edit box, made for each slot; shown only while the slot holds a number row.
+    void *nbFrame = nullptr, *nbEdit = nullptr;
+    std::string nbShown;     // the text the page last put into the box; a different text in the box is the player's typing
+    bool nbOn = false, nbGrey = false, nbUnderTip = false;   // nbUnderTip: hidden because the tooltip covers it
+    int nbL = 0, nbR = 0, nbT = 0, nbB = 0;   // the frame's rectangle
 };
 Slot g_slots[kSlots];
+int g_nbCommitSlot = -1;            // the box the keyboard just left for another box: its typing is taken at the next frame
+void* g_padFocusedWin = nullptr;    // the window the pad focus is on (from DS2Controller, each tick)
+int g_nbPadSlot = -1;               // the slot whose box the pad's on-screen keyboard is open on
+int g_nbFocus = -1;                 // the slot whose number box holds the keyboard (set by a press on it); a press elsewhere ends it
+DWORD g_nbBoxAt, g_nbOtherAt, g_nbEnterAt;   // when a press last reached a number box / any other window
+bool g_nbFull;                       // the boxes take any printable character (the template's digit limits were widened); false = digits only
+bool g_nbClear, g_nbBlur;           // clear = empty the focused box at the next frame (a number can be typed at once); blur = the typing is taken now
+constexpr int kNbChars = 9;         // characters a number box takes (-3.00, 100000, 0.0123)
 // The Frame rate limit number box (Display.MaxFps only): one edit box, a clone of the stock gold-amount box, moved beside the button of the
 // slot that shows that row and shown only while the row is on its "Custom" button. Digits only (the template restricts to ascii 48..57), four characters, never permanent focus (a permanent focus would take every key).
 void *g_fpsEdit, *g_fpsFrame;
@@ -174,12 +191,18 @@ void* g_tab;
 int g_cat, g_page, g_helpRow = -1;
 int g_pageCount = 1;   // pages of the current category (RefreshPage); the page strip is hidden at 1
 constexpr int kHelpCat = -2;   // g_helpRow while the mouse is over the category selector (it is no setting, so it has its own line)
-const char* const kCatHelp = "Category: choose which group of settings this page shows. Presets, the first one, sets many of them at once.";
+const char* const kCatHelp = "Category: the group of settings this page shows. Press the name for the whole list; the arrows go one by one. Presets, the first one, sets many of them at once.";
+const char* const kListHelp = "Choose the group of settings you want to see. Esc closes this list.";
 constexpr int kHelpPage = -3;   // the same for the page strip (Settings n-m / total, Page n / m and its arrows)
 const char* const kPageHelp = "Pages: this category has more settings than fit on one page; use the arrows to see the rest.";
 constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage; }
+bool g_catList;   // the list of all categories is open, in place of the rows
+void *g_catItem[gen::kCategoryCount], *g_catItemText[gen::kCategoryCount];
+std::string g_lastTab;   // the tab that was up last ("revival", "video", "audio", "input", "game"; empty = none yet)
+bool g_dialogUp;         // the dialog was up at the last frame
 unsigned g_labelColor = 0xFFFFFFFF, g_btnColor = 0xFFFFFFFF;
 bool g_built, g_pageUp, g_loaded;
+bool g_testHook;   // DS2_REVIVALUI_TEST is set (tests only)
 // The tooltip (shown after the mouse rests on one row for kTipDelayMs): a backdrop and kTipLines text lines, clones of stock widgets.
 constexpr unsigned kTipDelayMs = 1000;
 constexpr int kTipLines = 12;
@@ -255,13 +278,20 @@ void HideTip(bool force = false) {
         g_fpsUnderTip = false;
         if (g_fpsOnPage) { SetVis(g_fpsFrame, true); SetVis(g_fpsEdit, true); }
     }
+    for (Slot& s : g_slots)   // the number boxes likewise
+        if (s.nbUnderTip) { s.nbUnderTip = false; if (s.nbOn) { SetVis(s.nbFrame, true); SetVis(s.nbEdit, true); } }
 }
 unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
 
 // When a change is seen, for the last help line and the tooltip.
 const char* WhenText(const Row& r) {
-    if (NeedsRestart(r.ref)) return T("Saved. Restart the game to apply it.");
-    if (r.g->cls == gen::kLive) return T(*r.g->when ? r.g->when : "Applies at once.");
+    if (NoEffectHere(r.ref)) return T("It has no effect on this PC, see the help.");
+    if (NeedsRestart(r.ref)) return T(r.changed ? "OK saves it. It applies at the next game start." : "Saved. Restart the game to apply it.");
+    if (r.g->cls == gen::kLive) {
+        if (*r.g->when) return T(r.g->when);
+        if (r.g->atOk) return T("Applies when you press OK.");
+        return T(r.changed ? "Applied. OK keeps it, Cancel puts it back." : "Applies at once.");
+    }
     return r.g->cls == gen::kStart ? T("Only matters while the game starts.") : T("Applies at the next game start.");
 }
 
@@ -273,12 +303,16 @@ void UpdateHelp() {
     if (IsStripHelp(g_helpRow)) hr = g_helpRow;
     else if (hr < 0) hr = g_slots[0].row;
     std::string text, cls;
-    if (IsStripHelp(hr)) {
+    if (g_catList) {
+        text = T(kListHelp);
+        hr = kHelpCat;
+    } else if (IsStripHelp(hr)) {
         text = T(hr == kHelpCat ? kCatHelp : kPageHelp);
     } else if (hr >= 0) {
         const gen::Row& g = gen::kRows[hr];
         if (const char* why = GreyReason(hr)) text = std::string(T("No effect now: ")) + why + " ";
         if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
+        else text += ActionLead(hr);
         text += g.help;
         cls = g.kind == gen::kAction ? ActionNote(hr) : std::string(WhenText(g_rows[hr]));
     }
@@ -305,6 +339,7 @@ using EditGet_t = void(__thiscall*)(const void* edit, void* gpbstring);
 using EditSet_t = void(__thiscall*)(void* edit, const void* gpbstring);
 EditGet_t g_editGet;
 EditSet_t g_editSet;
+bool g_editGuard;   // without the guard a text wider than its box crashes the game (editbox.h): no number boxes then
 int FpsRowIndex() {
     static int idx = -2;
     if (idx == -2) { idx = -1; for (size_t i = 0; i < g_rows.size(); ++i) if (g_rows[i].ref == "Display.MaxFps") idx = static_cast<int>(i); }
@@ -345,6 +380,33 @@ void PlaceFpsBox(Slot& s, const Row& r, bool grey) {
     g_fpsOnPage = true;
 }
 void RefreshPage();
+// ---- a choice is tried out at once ----
+// Every live setting (but those the table keeps for OK) is handed to its plugin a moment after it was chosen, without writing the file: the player sees what
+// it does while the menu is up. OK writes the file, Cancel hands the saved values back. The moment: a slider that is still being dragged and a list that is
+// being stepped through are not followed step by step.
+constexpr DWORD kTryMs = 350;
+bool g_untried;       // a choice changed and the plugins have not been asked since
+DWORD g_chosenAt;
+void Chosen() { g_untried = true; g_chosenAt = GetTickCount(); }
+void Give(Row& r, const std::string& value) {
+    if (AskPlugins(r.g->section, r.g->key, value.c_str()) > 0) r.tried = true;
+    r.shown = value;
+}
+void TryOut() {
+    if (!g_untried) return;
+    g_untried = false;
+    for (Row& r : g_rows)
+        if (TriedOut(r) && !SameValue(r.shown.c_str(), EffectiveValue(r).c_str())) Give(r, EffectiveValue(r));
+}
+// Back to the saved value, if another one was tried out.
+void TakeBack(Row& r) {
+    const std::string was = SavedValue(r);
+    if (!TriedOut(r) || SameValue(r.shown.c_str(), was.c_str())) return;
+    const bool tried = r.tried;
+    const int res = AskPlugins(r.g->section, r.g->key, was.c_str());
+    r.shown = was;
+    if (res <= 0 && !tried) SetNeedsRestart(r.ref, r.neededRestart);   // no plugin ever took the other value: nothing has changed
+}
 // The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. Only while the row is on its Custom button
 // (a text left over in the hidden box is never taken).
 void FpsCommit() {
@@ -364,6 +426,8 @@ void FpsCommit() {
         r.pending = text;
         r.changed = !SameValue(r.pending.c_str(), (r.saved.empty() ? std::string(r.g->def) : r.saved).c_str());
         g_helpRow = ri;
+        SettingChosen();
+        Chosen();
         ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), n != c ? " (clamped)" : "", r.changed ? "" : " (as saved)");
     } else {
         ds2::log().Write("revivalui: %s typed '%s': %s", r.ref.c_str(), typed.c_str(), typed.empty() ? "empty, the value stays" : "greyed, ignored");
@@ -371,9 +435,126 @@ void FpsCommit() {
     RefreshPage();
 }
 
+// ---- the number boxes (every number row) ---------------------------------------------------------------------------------------------
+// Beside every slider a text box takes an exact value: typed digits (and a point, and a minus where the range has negative numbers), taken when
+// Enter is pressed or the player clicks away, dropped with Escape. The value is clamped to the setting's range and rounded to its step
+// (numpos.h), the slider moves to the nearest position, and a value between two positions is kept as typed ("off grid", as a file value is).
+// Text that is not a number is refused and the box shows the row's value again. Greyed rows take no input.
+std::string Trim(const std::string& t) {
+    size_t a = t.find_first_not_of(" \t"), b = t.find_last_not_of(" \t");
+    return a == std::string::npos ? std::string() : t.substr(a, b - a + 1);
+}
+std::string NbBoxText(const Slot& s) {
+    if (!s.nbEdit || !g_editGet) return "";
+    GStr g("");
+    g_editGet(s.nbEdit, g.b);
+    const char* c = *reinterpret_cast<const char* const*>(g.b);
+    return c && !IsBadReadPtr(c, 1) ? std::string(c, strnlen(c, 32)) : "";
+}
+void SetNbBoxText(Slot& s, const std::string& t) {
+    if (!s.nbEdit || !g_editSet) return;
+    GStr g(t.c_str());
+    g_editSet(s.nbEdit, g.p());
+    s.nbShown = t;
+}
+void NbAllow(Slot& s, bool on) {
+    static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+    if (s.nbEdit && setAllow) setAllow(s.nbEdit, on);
+}
+void NbShow(Slot& s, bool on) {
+    SetVis(s.nbFrame, on);
+    SetVis(s.nbEdit, on);
+    s.nbOn = on;
+    if (!on) NbAllow(s, false);   // a hidden box must never hold the keyboard
+}
+int SlotIndex(const Slot& s) { return static_cast<int>(&s - g_slots); }
+// The typed text becomes the row's value. Only while the slot still holds a number row and the row has an effect (greyed rows ignore it).
+void NbCommit(Slot& s) {
+    if (!s.nbEdit || !s.nbOn) return;
+    const std::string typed = Trim(NbBoxText(s));
+    if (typed == s.nbShown) return;
+    s.nbShown = typed;   // before RefreshPage puts the row's value back (it would find the box dirty again otherwise)
+    if (s.row < 0) return;
+    Row& r = g_rows[s.row];
+    if (r.g->kind != gen::kNumber) return;
+    if (GreyReason(s.row)) { ds2::log().Write("revivalui: %s typed '%s': greyed, ignored", r.ref.c_str(), typed.c_str()); RefreshPage(); return; }
+    std::string text;
+    bool clamped = false;
+    if (typed.empty()) { ds2::log().Write("revivalui: %s typed nothing: the value stays", r.ref.c_str()); RefreshPage(); return; }
+    if (r.g->optional && !_stricmp(typed.c_str(), "default")) {   // the word puts an optional row back to "no value of its own"
+        r.cur = 0; r.offGrid = false; r.pending.clear();
+        r.changed = !r.saved.empty();
+        g_helpRow = s.row;
+        SettingChosen();
+        Chosen();
+        ds2::log().Write("revivalui: %s typed 'Default' -> Default%s", r.ref.c_str(), r.changed ? "" : " (as saved)");
+        RefreshPage();
+        return;
+    }
+    if (!numpos::Parse(*r.g, typed, text, &clamped)) {
+        ds2::log().Write("revivalui: %s typed '%s': not a number, ignored (the value stays %s)", r.ref.c_str(), typed.c_str(), NumberBoxText(r).c_str());
+        RefreshPage();
+        return;
+    }
+    NearestPosition(r, text);   // the slider moves to the nearest position; offGrid when the value is between two
+    r.typedMode = false;
+    r.pending = text;
+    const std::string was = r.saved.empty() && !r.g->optional ? std::string(r.g->def) : r.saved;
+    r.changed = !SameValue(r.pending.c_str(), was.c_str());
+    g_helpRow = s.row;
+    SettingChosen();
+    Chosen();
+    ds2::log().Write("revivalui: %s typed '%s' -> %s%s%s%s", r.ref.c_str(), typed.c_str(), text.c_str(), clamped ? " (clamped to the range)" : "", r.offGrid ? " (between slider positions)" : "", r.changed ? "" : " (as saved)");
+    RefreshPage();
+}
+// Every visible number box takes typed characters at once (the engine gives a character to each edit box that allows input), so only the box
+// the player clicked counts: its text is the typing, a different text in any other box is put back, and while one box is being typed in the
+// others do not allow input at all. With no box clicked all boxes allow input (the pad's focus navigation only offers boxes that do).
+void NbCommitFocused() { if (g_nbFocus >= 0) NbCommit(g_slots[g_nbFocus]); }
+void NbRevertStray() {
+    for (Slot& s : g_slots)
+        if (s.nbOn && SlotIndex(s) != g_nbFocus && NbBoxText(s) != s.nbShown) SetNbBoxText(s, s.nbShown);
+}
+void NbApplyAllow() {
+    static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+    if (!getAllow) return;
+    for (Slot& s : g_slots) {
+        if (!s.nbEdit) continue;
+        const bool want = s.nbOn && !s.nbGrey && (g_nbFocus == SlotIndex(s) || (g_nbFocus < 0 && g_padFocusedWin == s.nbEdit));   // allowed only while typed in (or pad-focused): the caret shows on that box alone
+        if (getAllow(s.nbEdit) != want) NbAllow(s, want);
+    }
+}
+
+// The boxes are laid out 48 units wide; the text they hold can be wider in this game's font ("Default" is, 41 of 39 units in both games, and a translation of it
+// may be). They grow to the left, over the slider's track, by at most `most` units: the track stays long enough to drag.
+void FitNumberBoxes(int most) {
+    Slot& a = g_slots[0];
+    if (!a.nbEdit) return;
+    std::string widest;
+    int need = 0;
+    auto take = [&](const std::string& t) { const int w = EditTextWidth(a.nbEdit, t.c_str()); if (w > need) { need = w; widest = t; } };
+    for (const Row& r : g_rows) {
+        if (r.g->kind != gen::kNumber) continue;
+        if (r.g->optional) take(T("Default"));
+        for (const Choice& c : r.choices) take(c.value);
+    }
+    const int have = a.nbR - 3 - (a.nbL + 6), extra = std::clamp(need + 3 - have, 0, most);
+    ds2::log().Write("revivalui: number boxes: the widest text '%s' needs %d units, the box has %d: %d wider", widest.c_str(), need, have, extra);
+    if (extra <= 0) return;
+    for (Slot& s : g_slots) {
+        if (!s.nbEdit) continue;
+        s.nbL -= extra;
+        // All positions are read first: a slider takes its arrows along when its own rectangle changes.
+        struct Move { void* w; int dl, dr, x, y, cx, cy; } moves[] = {{s.slider, 0, -extra, 0, 0, 0, 0}, {s.sl, 0, 0, 0, 0, 0, 0}, {s.sr, -extra, -extra, 0, 0, 0, 0}, {s.nbFrame, -extra, 0, 0, 0, 0, 0}, {s.nbEdit, -extra, 0, 0, 0, 0, 0}};
+        for (Move& m : moves) { m.x = g_getPosX(m.w); m.y = g_getPosY(m.w); m.cx = g_getW(m.w); m.cy = g_getH(m.w); }
+        for (const Move& m : moves) g_setRect(m.w, m.x + m.dl, m.x + m.cx + m.dr, m.y, m.y + m.cy, false);
+    }
+}
+
 void ShowSlot(Slot& s) {
     if (s.row < 0) {
         for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, false);
+        NbShow(s, false);
         if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         return;
     }
@@ -386,6 +567,8 @@ void ShowSlot(Slot& s) {
     SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
     SetVis(s.btn, !num);
     for (void* w : {s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, num);
+    const bool box = num && s.nbEdit && (g_nbFull || (g.decimals == 0 && g.mn >= 0));   // without the widened limits a box takes digits only: no point, no minus
+    NbShow(s, box);
     const std::string shown = g.kind == gen::kAction ? ActionText(s.row) : HdPackGrey(r.ref) ? "Not installed" : r.offGrid ? (r.changed ? r.pending : r.saved) : r.choices[r.cur].text;
     if (num) {
         static auto setRange = Export<void(__thiscall*)(void*, int, int)>("?SetRange@UISlider@@QAEXHH@Z");
@@ -398,48 +581,93 @@ void ShowSlot(Slot& s) {
             setValue(s.slider, r.cur, false);   // no notification: this is the page setting the slider, not the player
             g_settingSlider = false;
         }
-        SetText(s.valText, T(shown.c_str()));
+        if (box) {   // the number box holds the value, the text to its right only the unit
+            const std::string boxText = NumberBoxText(r);
+            SetNbBoxText(s, boxText == "Default" ? std::string(T("Default")) : boxText);
+            s.nbGrey = grey != nullptr;
+            SetText(s.valText, r.cur == 0 && g.optional && !r.offGrid ? std::string() : std::string(UnitWord(g.unit)));
+        } else {
+            SetText(s.valText, T(shown.c_str()));
+        }
         SetTextColor(s.valText, grey ? Dim(g_labelColor) : g_labelColor);
     } else {
-        const bool box = g_fpsEdit && r.typedMode && IsFpsRef(r);   // the Frame rate row on its Custom button: the number box goes beside it
-        if (box) PlaceFpsBox(s, r, grey != nullptr);
+        const bool fbox = g_fpsEdit && r.typedMode && IsFpsRef(r);   // the Frame rate row on its Custom button: the number box goes beside it
+        if (fbox) PlaceFpsBox(s, r, grey != nullptr);
         else if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         SetText(s.btnText, T(shown.c_str()));
         SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
     }
 }
+// Where each page of a category begins in its rows, then their number. kSlots rows to a page; the "Save as my preset" rows keep together, so
+// that the last of them does not stand alone on a page.
+std::vector<int> PageStarts(const std::vector<int>& rows) {
+    std::vector<int> starts{0};
+    const int n = static_cast<int>(rows.size());
+    int save = 0;
+    while (save < n && !(gen::kRows[rows[save]].kind == gen::kAction && !std::strncmp(gen::kRows[rows[save]].key, "Save", 4))) ++save;
+    for (int i = 1; i < n; ++i)
+        if (i - starts.back() == kSlots || (i == save && n - starts.back() > kSlots)) starts.push_back(i);
+    starts.push_back(n);
+    return starts;
+}
 // The rows of the chosen category and page into the slots; the selector, the page strip and the help follow.
 void ShowConfirm();
 void ShowNotice();
+// The list of all categories, in place of the rows and the page strip: three columns, the present one marked.
+void ShowCatList() {
+    for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
+    for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_act[0], g_act[1], g_act[2]}) SetVis(w, false);
+    for (int i = 0; i < gen::kCategoryCount; ++i) {
+        const std::string name = T(gen::kCategories[i]);
+        SetText(g_catItemText[i], i == g_cat ? "> " + name + " <" : name);
+        SetTextColor(g_catItemText[i], i == g_cat ? g_labelColor : g_btnColor);
+        SetVis(g_catItem[i], true);
+    }
+    UpdateHelp();
+}
 void RefreshPage() {
     if (!g_built) return;
     HideTip();
     FpsCommit();   // text typed in the Frame rate box is taken before the rows are laid out again
+    NbCommitFocused();   // ... and so is text typed in a number box
     SetVis(g_fpsFrame, false);
     SetVis(g_fpsEdit, false);   // ShowSlot shows them again on the slot that holds the Frame rate row
     g_fpsOnPage = false;
+    if (g_confirm || g_notice) g_catList = false;
+    if (!g_catList)
+        for (void* w : g_catItem) SetVis(w, false);
     if (g_confirm) { ShowConfirm(); return; }
     if (g_notice) { ShowNotice(); return; }
     for (void* w : g_noticeText) SetVis(w, false);
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
+    SetText(g_catBtnText, std::string(T(gen::kCategories[g_cat])) + (g_catList ? "  ^" : "  v"));
+    if (g_catList) {
+        g_nbFocus = -1;
+        g_nbClear = g_nbBlur = g_fpsFocus = g_fpsClear = g_fpsBlur = false;
+        ShowCatList();
+        return;
+    }
+    SetVis(g_act[0], true);
     SetText(g_actText[0], T("Open log"));
     SetText(g_actText[1], T("Open game folder"));
     SetText(g_actText[2], T("Restore defaults"));
     SetVis(g_act[1], true);
     SetVis(g_act[2], g_cat != 0);   // the presets have no defaults: "Recommended" is that button for the whole page
     const std::vector<int> rows = CatRows(g_cat);
-    const int n = static_cast<int>(rows.size()), pages = n ? (n + kSlots - 1) / kSlots : 1;
+    const std::vector<int> starts = PageStarts(rows);
+    const int n = static_cast<int>(rows.size()), pages = static_cast<int>(starts.size()) - 1;
     if (g_page >= pages) g_page = pages - 1;
     if (g_page < 0) g_page = 0;
     for (int i = 0; i < kSlots; ++i) {
-        const int idx = g_page * kSlots + i;
-        g_slots[i].row = idx < n ? rows[idx] : -1;
+        const int idx = starts[g_page] + i;
+        g_slots[i].row = idx < starts[g_page + 1] ? rows[idx] : -1;
         ShowSlot(g_slots[i]);
     }
+    if (g_nbFocus >= 0 && !g_slots[g_nbFocus].nbOn) { g_nbFocus = -1; g_nbClear = g_nbBlur = false; }   // the box that held the keyboard left the screen
+    NbApplyAllow();
     if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
-    SetText(g_catBtnText, T(gen::kCategories[g_cat]));
     char buf[64];
-    const int a = g_page * kSlots + 1, b = std::min(n, (g_page + 1) * kSlots);
+    const int a = n ? starts[g_page] + 1 : 0, b = starts[g_page + 1];
     std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(g_cat ? "Settings" : "Presets"), a, b, n);
     SetText(g_pageLabel, buf);
     std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), g_page + 1, pages);
@@ -497,7 +725,7 @@ void LoadAll() {
     for (Row& r : g_rows) LoadRowValue(r);
     g_loaded = true;
     g_confirm = false;
-    g_cat = g_page = 0;   // every opening of the dialog starts at the first category
+    g_untried = g_catList = false;   // (the category and its page stay as they were left)
     g_helpRow = -1;
     RefreshPage();
 }
@@ -517,6 +745,9 @@ void* Clone(void* shell, const char* tpl, const char* name, const char* iface = 
     return w;
 }
 
+// The number boxes' template: the stock gold-amount edit box, like the Frame rate box. (The edit boxes of the multiplayer forms that take a point
+// and a minus crash the game when cloned into this page: they rely on a "common template" of their own form, found with a test copy.)
+constexpr const char* kNbTemplate = "ui:interfaces:backend:gold_transfer:gold_transfer:edit_gold";
 constexpr int kHelpPitch = 12;   // units between the help lines (the page's bottom: the room for the top margin comes from here)
 int g_builtBx = INT_MIN, g_builtBy = INT_MIN;   // the stock panel's top-left when the page was built (FollowStockPanel)
 void BuildPage(void* shell) {
@@ -610,9 +841,57 @@ void BuildPage(void* shell) {
             DumpTree(iface, s.btn, "button");
             return;
         }
-        const int tl = cx + 2 * arrow + trackW + P(6);
-        g_setRect(s.valText, tl, tl + P(60), y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        (void)trackW;
+        {   // The number row: [<] track [>] [number box] unit. The stock slider is 116 units wide with a 52-unit track and its value text to the
+            // right; this one starts a little left of the button column (the labels end 20 units before it) and runs to the panel's inner edge, so
+            // the track is longer (about 70 units: fewer positions per unit of drag) and the box and unit fit beside it.
+            const int regionL = cx - P(12), regionR = cx + cw + P(32);
+            const int aw = P(22), unitW = P(24), boxW = P(48), g4 = P(4);
+            const int trackL = regionL + aw, trackR = regionR - unitW - g4 - boxW - g4 - aw;
+            const int bigH = th * 5 / 4, by0 = y + (ch - bigH) / 2;   // a taller slider: bigger handle and arrows (the stock one is 16 units high)
+            g_setRect(s.slider, trackL, trackR, by0, by0 + bigH, false);
+            g_setRect(s.sl, regionL, trackL, by0, by0 + bigH, false);
+            g_setRect(s.sr, trackR, trackR + aw, by0, by0 + bigH, false);
+            static auto setJust = Export<void(__thiscall*)(void*, int)>("?SetJustification@UIText@@QAEXW4JUSTIFICATION@@@Z");
+            if (setJust) setJust(s.valText, 0);   // the unit sits right after the box (the label template is right-aligned)
+            const int boxL = trackR + aw + g4, boxR = boxL + boxW;
+            s.nbL = boxL; s.nbR = boxR; s.nbT = y; s.nbB = y + ch - 1;
+            g_setRect(s.valText, boxR + g4, regionR, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+            (void)arrow;
+        }
         y += pitch;
+    }
+    if (g_editGet && g_editSet && g_editGuard) {   // the number boxes: an unrestricted edit box of the stock multiplayer forms in a stock inner frame, one per slot
+        static auto setMax = Export<void(__thiscall*)(void*, int)>("?SetMaxStringSize@UIEditBox@@QAEXH@Z");
+        static auto setPerm = Export<void(__thiscall*)(void*, bool)>("?SetPermanentFocus@UIEditBox@@QAEX_N@Z");
+        int made = 0, widened = 0;
+        for (int i = 0; i < kSlots; ++i) {
+            Slot& s = g_slots[i];
+            std::snprintf(nm, sizeof(nm), "rev_nbf_%d", i);
+            s.nbFrame = Clone(shell, "ui:interfaces:backend:gold_transfer:gold_transfer:gold_tbox", nm);
+            std::snprintf(nm, sizeof(nm), "rev_nbe_%d", i);
+            s.nbEdit = Clone(shell, kNbTemplate, nm);
+            if (!s.nbFrame || !s.nbEdit) { SetVis(s.nbFrame, false); SetVis(s.nbEdit, false); s.nbFrame = s.nbEdit = nullptr; continue; }
+            g_setRect(s.nbFrame, s.nbL, s.nbR, s.nbT, s.nbB, false);
+            g_setRect(s.nbEdit, s.nbL + 6, s.nbR - 3, s.nbT + 2, s.nbB - 2, false);
+            if (setMax) setMax(s.nbEdit, kNbChars);
+            if (setPerm) setPerm(s.nbEdit, false);
+            {   // The gold-amount template takes the characters 48..57 only (digits): its limits (the two dwords at +0x1A4 / +0x1A8 of the edit box,
+                // found by reading a clone's memory next to the template's gas) are widened to the printable ASCII range, so a point and a minus can be
+                // typed. Only when the two words hold the template's own 48 and 57 (another exe build: nothing is touched and the boxes take digits).
+                BYTE* b = static_cast<BYTE*>(s.nbEdit);
+                unsigned* lo = reinterpret_cast<unsigned*>(b + 0x1A4);
+                unsigned* hi = reinterpret_cast<unsigned*>(b + 0x1A8);
+                if (!IsBadWritePtr(b + 0x1A4, 8) && *lo == 48 && *hi == 57) { *lo = 0x20; *hi = 0x7E; ++widened; }
+            }
+            NbShow(s, false);
+            ++made;
+        }
+        FitNumberBoxes(P(22));   // the track is 70 units long; the stock one has 52
+        g_nbFull = made > 0 && widened == made;
+        ds2::log().Write("revivalui: number boxes made for %d of %d slots; %s", made, kSlots, g_nbFull ? "every printable character can be typed (point, minus)" : "the box limits were not as expected: digits only");
+    } else {
+        ds2::log().Write("revivalui: number boxes not made (edit box accessors or the scroll guard missing): the sliders stay alone");
     }
     {   // the Frame rate limit text box: the stock gold-amount edit box (digits only) in a stock inner frame; both optional (no box = the list alone, its Custom button is skipped)
         constexpr const char* kGold = "ui:interfaces:backend:gold_transfer:gold_transfer:";
@@ -664,6 +943,16 @@ void BuildPage(void* shell) {
         if (setJ) setJ(g_help[i], just);
         y += P(kHelpPitch);
     }
+    for (int i = 0; i < gen::kCategoryCount; ++i) {   // the list of all categories: three columns over the rows and the page strip
+        constexpr int kCols = 3, kLines = (gen::kCategoryCount + kCols - 1) / kCols;
+        std::snprintf(nm, sizeof(nm), "rev_item_%d", i);
+        g_catItem[i] = Clone(shell, "button_texture_filtering", nm);
+        g_catItemText[i] = g_catItem[i] ? ChildOf(iface, g_catItem[i], "_text") : nullptr;
+        if (!g_catItem[i] || !g_catItemText[i]) { g_failed = true; ds2::log().Write("FAIL revivalui: the list button %d was not made", i); return; }
+        const int gap = P(6), w = (cx + cw - lx - (kCols - 1) * gap) / kCols, x = lx + i / kLines * (w + gap), iy = by + P(9) + P(32) + i % kLines * P(23);
+        g_setRect(g_catItem[i], x, x + w, iy, iy + ch - 1, false);
+        SetVis(g_catItem[i], false);
+    }
     for (int i = 0; i < kNoticeLines; ++i) {   // the HD pack notice: from the category strip down to the action row
         std::snprintf(nm, sizeof(nm), "rev_notice_%d", i);
         g_noticeText[i] = Clone(shell, "text_filtering", nm);
@@ -708,8 +997,10 @@ void BuildPage(void* shell) {
 
 void ShowPage(void* shell, bool on) {
     HideTip();
+    if (!on) g_catList = false;
     if (on == g_pageUp) return;
     g_fpsFocus = g_fpsClear = g_fpsBlur = false;
+    g_nbFocus = -1; g_nbClear = g_nbBlur = false;
     GStr name("options_revival");
     if (on) {
         for (const char* p : {"options_video", "options_audio", "options_input", "options_game", "options_bindings", "options_item_filters"}) {
@@ -732,18 +1023,24 @@ Slot* SlotOf(void* w) {
 void Apply() {
     HideTip();
     FpsCommit();   // OK pressed while the Frame rate box still holds typed text
+    NbCommitFocused();   // ... or a number box
+    TryOut();            // ... or a choice of this very moment
     Changes ch;
     for (Row& r : g_rows)
         if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
     g_loaded = false;   // the dialog is closing: the next opening reads the file again
     DisarmSave();
+    PresetsKept();
     if (ch.empty()) { ds2::log().Write("revivalui: OK, nothing changed on the Revival page"); return; }
-    if (!PutSettings(ch)) return;
+    if (!PutSettings(ch)) {   // not saved, so not in force either
+        for (Row& r : g_rows) TakeBack(r);
+        return;
+    }
     for (Row& r : g_rows) {
         if (!r.changed) continue;
         if (r.g->cls == gen::kLive) {
-            const int res = AskPlugins(r.g->section, r.g->key, r.pending.c_str());
-            if (res != 1) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
+            if (!TriedOut(r) || !SameValue(r.shown.c_str(), r.pending.c_str())) Give(r, r.pending);
+            if (NeedsRestart(r.ref)) ds2::log().Write("revivalui: [%s] %s=%s saved; a restart is needed for it", r.g->section, r.g->key, r.pending.c_str());
         } else {
             if (r.g->cls == gen::kRestart) MarkRestart(r.ref);
             ds2::log().Write("revivalui: [%s] %s=%s saved; takes effect at the next game start", r.g->section, r.g->key, r.pending.c_str());
@@ -756,16 +1053,17 @@ void Apply() {
 void Discard() {
     HideTip();   // Cancel, or the dialog closed any other way: our page's unsaved choices are dropped; the file is not touched
     bool any = false;
-    for (Row& r : g_rows)
+    for (Row& r : g_rows) {
+        if (g_loaded) TakeBack(r);
         if (r.changed) { any = true; r.changed = false; r.pending.clear(); }
+    }
+    g_untried = false;
+    PresetsDropped();
     if (any) ds2::log().Write("revivalui: unsaved choices on the Revival page dropped");
     g_loaded = false;
 }
 
-int PageCount() {
-    const int n = static_cast<int>(CatRows(g_cat).size());
-    return n ? (n + kSlots - 1) / kSlots : 1;
-}
+int PageCount() { return static_cast<int>(PageStarts(CatRows(g_cat)).size()) - 1; }
 
 // ---- the action buttons -----------------------------------------------------------------------------------------------------------
 bool g_noActivate;   // test only (DS2_REVIVALUI_NOACTIVATE): open windows minimised without taking the focus
@@ -809,11 +1107,15 @@ void DoRestore() {
         if (!r.saved.empty() && !SameValue(r.saved.c_str(), r.g->def)) ch.push_back({{r.g->section, r.g->key}, r.g->def});
     }
     if (!ch.empty() && !PutSettings(ch)) return;
-    for (const auto& c : ch)
-        if (Row* r = FindRow((c.first.first + "." + c.first.second).c_str())) {
-            if (r->g->cls == gen::kLive) AskPlugins(c.first.first.c_str(), c.first.second.c_str(), c.second.c_str());
-            else if (r->g->cls == gen::kRestart) MarkRestart(r->ref);
-        }
+    SettingChosen();
+    std::set<std::string> written;
+    for (const auto& c : ch) written.insert(c.first.first + "." + c.first.second);
+    for (int i : idx) {   // the settings written, and those that were tried out and are at their default in the file
+        Row& r = g_rows[i];
+        const bool wrote = written.count(r.ref) != 0;
+        if (r.g->cls == gen::kLive ? wrote || (TriedOut(r) && !SameValue(r.shown.c_str(), r.g->def)) : false) Give(r, r.g->def);
+        else if (wrote && r.g->cls == gen::kRestart) MarkRestart(r.ref);
+    }
     for (int i : idx) LoadRowValue(g_rows[i]);
     ds2::log().Write("revivalui: restored the defaults of category %s: %zu settings written", gen::kCategories[g_cat], ch.size());
 }
@@ -867,14 +1169,57 @@ void CommitChoice(Row& r) {
     const std::string was = r.saved.empty() && r.g->kind != gen::kNumber ? std::string(r.g->def) : r.saved;
     r.changed = !SameValue(r.pending.c_str(), was.c_str());
     ds2::log().Write("revivalui: %s -> %s%s", r.ref.c_str(), r.pending.c_str(), r.changed ? "" : " (as saved)");
+    SettingChosen();
+    Chosen();
     NoticeIfHdMissing(r, r.pending);
     RefreshPage();   // the rows that depend on this one grey or un-grey, the help follows
 }
 // A double-click on a slider (track or thumb) puts the setting back to its default. Seen by the message hook, done at the next frame
 // (after the click's own move of the slider, so the end result is the default).
-int g_dblSlot = -1, g_dblArmed = -1;
+// One press reaches every window under the pointer (the slider's handle, its bar, the page behind them), so messages are gathered into
+// presses first: counted one by one, a single press on the handle was a double-click, and every drag of it ended in the default (R73).
+struct Press {
+    int slot = -1;        // the slider pressed on, -1 = something else
+    DWORD at = 0;
+    int x = 0, y = 0;     // in interface units
+    bool click = false;   // released where it was pressed, not dragged
+};
+Press g_press, g_pressBefore;
+bool g_pressHeld;
+int g_dblSlot = -1;
 DWORD g_dblAt;   // when the second click was released; the reset waits kDblSettleMs so the click's own slider move (it can arrive a frame later) is over
 constexpr DWORD kDblSettleMs = 300;
+void MouseAt(int* x, int* y) {
+    static auto mx = Export<ThisInt_t>("?GetMouseX@UIShell@@QBEHXZ"), my = Export<ThisInt_t>("?GetMouseY@UIShell@@QBEHXZ");
+    void* shell = Shell();
+    *x = mx && shell ? mx(shell) : 0;
+    *y = my && shell ? my(shell) : 0;
+}
+bool SamePlace(int x, int y, const Press& p) { return std::abs(x - p.x) <= 4 && std::abs(y - p.y) <= 4; }
+void NotePress(int slot) {   // a press message; slot = the slider the window belongs to, or -1
+    const DWORD now = GetTickCount();
+    if (!g_pressHeld || now - g_press.at > 50) {   // a new press (the messages of one press come together; the time is for a release that was never seen)
+        g_pressBefore = g_press;
+        g_press = Press();
+        g_press.at = now;
+        MouseAt(&g_press.x, &g_press.y);
+        g_pressHeld = true;
+        g_dblSlot = -1;   // a new press before the reset is done: the player goes on, nothing is reset
+    }
+    if (slot >= 0) g_press.slot = slot;
+}
+void NoteRelease() {   // two clicks on one slider in the same place within the system's double-click time, neither of them a drag
+    if (!g_pressHeld) return;
+    g_pressHeld = false;
+    int x, y;
+    MouseAt(&x, &y);
+    g_press.click = SamePlace(x, y, g_press);
+    const Press& b = g_pressBefore;
+    if (g_press.slot < 0 || !g_press.click || !b.click || b.slot != g_press.slot || g_press.at - b.at > GetDoubleClickTime() || !SamePlace(b.x, b.y, g_press)) return;
+    g_dblSlot = g_press.slot;
+    g_dblAt = GetTickCount();
+    g_press = Press();   // (a third click is the first of the next pair)
+}
 void ResetSliderToDefault(int slot) {
     Slot& s = g_slots[slot];
     if (s.row < 0 || GreyReason(s.row)) return;
@@ -898,17 +1243,31 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             return false;
         }
         if (!g_loaded) LoadAll();
+        g_lastTab = "revival";
         ShowPage(shell, true);
         return true;
     }
     if (!g_built) return false;
     if (const Slot* s = SlotOf(window); !s || gen::kRows[s->row].kind != gen::kAction) DisarmSave();
     if (g_fpsEdit && window == g_fpsEdit) { g_fpsEnterAt = GetTickCount(); g_fpsFocus = false; FpsCommit(); RefreshPage(); return true; }   // Enter in the Frame rate box (the template's own notify): take it, the gold dialog's handler must not run
+    for (Slot& s : g_slots)   // Enter in a number box (the template's own notify): take it, the gold dialog's handler must not run
+        if (s.nbEdit && window == s.nbEdit) { g_nbEnterAt = GetTickCount(); g_nbFocus = -1; g_nbClear = g_nbBlur = false; NbCommit(s); RefreshPage(); return true; }
     for (int i = 0; i < 3; ++i)
         if (window == g_act[i]) { OnAction(i, shell); return true; }
     if (window == g_more) { ++g_helpPage; UpdateHelp(); ds2::log().Write("revivalui: help page %d", g_helpPage + 1); return true; }
-    if (window == g_catPrev || window == g_catNext || window == g_catBtn) {
-        g_cat = (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+    if (window == g_catBtn) {
+        g_catList = !g_catList;
+        g_helpRow = kHelpCat;
+        ds2::log().Write("revivalui: list of categories %s", g_catList ? "opened" : "closed");
+        RefreshPage();
+        return true;
+    }
+    int item = -1;
+    for (int i = 0; i < gen::kCategoryCount; ++i)
+        if (window == g_catItem[i]) item = i;
+    if (window == g_catPrev || window == g_catNext || item >= 0) {
+        g_cat = item >= 0 ? item : (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+        g_catList = false;
         g_page = 0;
         g_helpRow = kHelpCat;   // the mouse is on the selector: its line stays
         ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]);
@@ -935,7 +1294,9 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             return true;
         }
         if (r.g->kind == gen::kAction) {
-            PressAction(s->row);
+            if (PressAction(s->row))
+                if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
+            Chosen();
             RefreshPage();
             return true;
         }
@@ -1001,17 +1362,30 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
                 g_fpsOtherAt = GetTickCount();
             }
         }
+        if (m[0] == 3) {   // a press: on a number box it takes the keyboard (the old text goes, so a number can be typed at once); anywhere else it ends the typing
+            int hit = -1;
+            for (int i = 0; i < kSlots; ++i)
+                if (g_slots[i].nbOn && (window == g_slots[i].nbEdit || window == g_slots[i].nbFrame)) hit = i;
+            if (hit >= 0) {
+                g_nbBoxAt = GetTickCount();
+                if (g_nbFocus != hit) {
+                    if (g_nbFocus >= 0) g_nbCommitSlot = g_nbFocus;
+                    g_nbFocus = hit; g_nbClear = true;
+                    // the boxes do not allow input until clicked: allow this one and give it the keyboard (as the engine's own click does for an allowing box)
+                    static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
+                    if (!g_slots[hit].nbGrey) { NbAllow(g_slots[hit], true); if (give) give(g_slots[hit].nbEdit); }
+                }
+            } else {
+                g_nbOtherAt = GetTickCount();
+            }
+        }
         if (m[0] == 3 && g_tipUp) { HideTip(); g_tipClick = true; }
-        if (m[0] == 4 && g_dblArmed >= 0) { g_dblSlot = g_dblArmed; g_dblArmed = -1; g_dblAt = GetTickCount(); }
-        if (m[0] == 3) {   // a press: two on the same slider's track or thumb within the system's double-click time = reset to default
-            static int lastSlot = -1;
-            static DWORD lastAt;
+        if (m[0] == 4) NoteRelease();
+        if (m[0] == 3) {
             int hit = -1;
             for (int i = 0; i < kSlots; ++i)
                 if (g_slots[i].row >= 0 && g_slots[i].slider && (window == g_slots[i].slider || window == g_slots[i].st) && gen::kRows[g_slots[i].row].kind == gen::kNumber) hit = i;
-            const DWORD now = GetTickCount();
-            if (hit >= 0 && hit == lastSlot && now - lastAt <= GetDoubleClickTime()) { g_dblArmed = hit; lastSlot = -1; }   // done when the button is released: the click's own move of the slider comes with the release
-            else { lastSlot = hit; lastAt = now; }
+            NotePress(hit);
         }
         if (m[0] == 9) {
             for (Slot& s : g_slots) {
@@ -1028,6 +1402,33 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
     }
     g_msgHook.Original<void(__thiscall*)(void*, const unsigned*, void*)>(self)(self, m, window);
 }
+// ---- the dialog opens on the tab it was left on ----
+constexpr const char* kStockTabs[] = {"video", "audio", "input", "game"};
+void NoteTab(const char* name) {
+    for (const char* t : kStockTabs)
+        if (!std::strcmp(t, name)) g_lastTab = t;
+}
+void ReopenLastTab(void* shell) {
+    static auto setCheck = Export<SetBool_t>("?SetCheck@UITab@@QAEX_N@Z");
+    static auto getCheck = Export<GetBool_t>("?GetCheck@UITab@@QAE_NXZ");
+    if (g_lastTab.empty() || !g_tab || !setCheck || !getCheck) return;
+    void* want = g_lastTab == "revival" ? g_tab : g_find(shell, ("tab_" + g_lastTab).c_str(), "options");
+    if (!want || getCheck(want)) return;   // the game opened it there by itself
+    for (const char* t : kStockTabs)
+        if (void* w = g_find(shell, (std::string("tab_") + t).c_str(), "options"))
+            if (w != want && getCheck(w)) setCheck(w, false);
+    setCheck(want, true);
+    ds2::log().Write("revivalui: the dialog opens on the tab it was left on: %s", g_lastTab.c_str());
+    if (want == g_tab) {
+        if (!g_pageUp) OnNotify("show_options_game", g_tab, shell);
+        return;
+    }
+    void* d = FindDispatcher();
+    static std::map<std::string, GStr*> names;
+    GStr*& n = names[g_lastTab];
+    if (!n) n = new GStr(("show_options_" + g_lastTab).c_str());
+    if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(n->p())), want);
+}
 // Enter / Escape pressed in the Frame rate box also reach the dialog's own OK / Cancel (their onenter / onescape): with the keyboard in
 // the box they only finish the typing (Enter applies the number, Escape drops it). A mouse press elsewhere within a second is a real click.
 bool FpsKeyFinish(const char* n) {
@@ -1041,6 +1442,32 @@ bool FpsKeyFinish(const char* n) {
     RefreshPage();
     return true;
 }
+// The same for the number boxes: their template sends no message of its own on Enter, so the dialog's OK (onenter) is the only sign of it.
+bool NbKeyFinish(const char* n) {
+    const bool ok = !std::strcmp(n, "set_options"), cancel = !std::strcmp(n, "cancel_options");
+    if (!(ok || cancel) || !g_pageUp || !g_built) return false;
+    const bool justEntered = GetTickCount() - g_nbEnterAt < 300;   // the box's own Enter notify came first: only the dialog's OK is left to swallow
+    if (g_nbFocus < 0 && !justEntered) return false;
+    if (g_nbFocus >= 0 && GetTickCount() - g_nbOtherAt <= 1000 && g_nbOtherAt - g_nbBoxAt < 0x80000000u && g_nbOtherAt - g_nbBoxAt > 150) return false;   // a real click on OK / Cancel
+    if (g_nbFocus >= 0) {
+        Slot& s = g_slots[g_nbFocus];
+        g_nbFocus = -1; g_nbClear = g_nbBlur = false;
+        if (cancel) s.nbShown = NbBoxText(s);   // the typed text is dropped: the row's own value goes back into the box
+        else NbCommit(s);
+    }
+    ds2::log().Write("revivalui: %s in a number box: typing %s, the dialog stays", ok ? "Enter" : "Escape", ok ? "applied" : "dropped");
+    RefreshPage();
+    return true;
+}
+bool Over(void* w);
+// Escape while the list of categories is open closes the list, not the dialog. (The dialog's Cancel button sends the same message: then the mouse is on it.)
+bool ListKeyFinish(const char* n) {
+    if (!g_catList || !g_pageUp || !g_built || std::strcmp(n, "cancel_options") || Over(g_find(Shell(), "button_cancel", "options"))) return false;
+    g_catList = false;
+    ds2::log().Write("revivalui: Escape: list of categories closed, the dialog stays");
+    RefreshPage();
+    return true;
+}
 void __fastcall HookedNotify(void* self, void*, const char** notify, void* window) {
     const char* n = notify && *notify ? *notify : "";
     if (!g_failed && g_tab) {
@@ -1048,6 +1475,9 @@ void __fastcall HookedNotify(void* self, void*, const char** notify, void* windo
         __try {
             if (OnNotify(n, window, Shell())) return;
             if (FpsKeyFinish(n)) return;
+            if (NbKeyFinish(n)) return;
+            if (ListKeyFinish(n)) return;
+            if (!std::strncmp(n, "show_options_", 13) && g_dialogUp) NoteTab(n + 13);
             if (!std::strncmp(n, "show_options_", 13) && g_pageUp) ShowPage(Shell(), false);   // another stock tab: the stock handler shows its page
             if (!std::strcmp(n, "set_options")) { Apply(); ShowPage(Shell(), false); }
             if (!std::strcmp(n, "cancel_options")) { Discard(); ShowPage(Shell(), false); }
@@ -1105,7 +1535,6 @@ bool LayoutTabs(void* shell, void* opt) {
 // Only when the environment variable DS2_REVIVALUI_TEST is set (tests, never in a player's game): a file "revivalui_test.cmd" next to the
 // settings file is read once per frame and deleted; "options" does what the Options button does (notify "options"), "page" presses the
 // Revival tab. It lets a test open the page where the harness's virtual mouse cannot hit the buttons (a world rendered larger than the window).
-bool g_testHook;
 void* FindDispatcher();
 const void* MsgStr(bool ok) { static GStr* a = new GStr("set_options"); static GStr* b = new GStr("cancel_options"); return ok ? a->p() : b->p(); }
 const void* OptionsStr() { static GStr* g = new GStr("options"); return g->p(); }
@@ -1125,6 +1554,7 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         if (w) ds2::log().Write("revivalui: rect %s %d %d (%dx%d)", name, g_getPosX(w) + g_getW(w) / 2, g_getPosY(w) + g_getH(w) / 2, g_getW(w), g_getH(w));
     };
     one("cat_prev", g_catPrev); one("cat_mid", g_catBtn); one("cat_next", g_catNext);
+    for (int i = 0; i < gen::kCategoryCount; ++i) { char n[16]; std::snprintf(n, sizeof(n), "item%d", i); one(n, g_catItem[i]); }
     one("page_prev", g_pagePrev); one("page_next", g_pageNext); one("more", g_more);
     for (int i = 0; i < 3; ++i) { char n[16]; std::snprintf(n, sizeof(n), "act%d", i); one(n, g_act[i]); }
     for (int i = 0; i < kSlots; ++i) {
@@ -1135,6 +1565,14 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         std::snprintf(n, sizeof(n), "slot%d_thumb", i); one(n, g_slots[i].st);
     }
     one("fps_edit", g_fpsEdit); one("fps_frame", g_fpsFrame);
+    for (int i = 0; i < kSlots; ++i) {
+        char n[24];
+        std::snprintf(n, sizeof(n), "slot%d_nbox", i); one(n, g_slots[i].nbEdit);
+        std::snprintf(n, sizeof(n), "slot%d_track", i); one(n, g_slots[i].slider);
+        std::snprintf(n, sizeof(n), "slot%d_unit", i); one(n, g_slots[i].valText);
+    }
+    static auto mx = Export<ThisInt_t>("?GetMouseX@UIShell@@QBEHXZ"), my = Export<ThisInt_t>("?GetMouseY@UIShell@@QBEHXZ");
+    if (mx && my) ds2::log().Write("revivalui: rect mouse %d %d (0x0)", mx(shell), my(shell));   // (where the harness's pointer is, for its scale)
     one("ok", g_find(shell, "button_ok", "options")); one("cancel", g_find(shell, "button_cancel", "options")); one("tab_revival", g_tab);
 }
 void BumpSlider(const Slot& s) {   // test only: a slider moves one position first, as the pad's Right does
@@ -1174,8 +1612,21 @@ void TestCommands(void* shell) {
         const Slot& s = g_slots[cmd[3] - '0'];
         BumpSlider(s);
         OnNotify("", s.slider && s.row >= 0 && gen::kRows[s.row].kind == gen::kNumber ? s.slider : s.btn, shell);
-    } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category
-        OnNotify("", g_catNext, shell);
+    } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category; "cat N" = category N (0-based)
+        int n = -1;
+        if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
+        else OnNotify("", g_catNext, shell);
+    } else if (!std::strncmp(cmd, "list", 4) && g_built) {   // the middle button of the category strip; "list N" = then its item N
+        int n = -1;
+        OnNotify("", g_catBtn, shell);
+        if (sscanf_s(cmd + 4, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) OnNotify("", g_catItem[n], shell);
+    } else if (!std::strncmp(cmd, "tab ", 4)) {   // a stock tab, as a press on it: "tab audio"
+        char name[16] = {};
+        sscanf_s(cmd + 4, "%15s", name, 16);
+        void* d = FindDispatcher();
+        void* w = g_find(shell, (std::string("tab_") + name).c_str(), "options");
+        GStr n((std::string("show_options_") + name).c_str());
+        if (d && w) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(n.p())), w);
     } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
         OnNotify("", g_act[cmd[3] - '0'], shell);
     } else if (!std::strncmp(cmd, "live ", 5)) {   // test only: "live Section Key Value" asks the plugins as OK would (no row, no ini)
@@ -1186,6 +1637,31 @@ void TestCommands(void* shell) {
         if (give) give(g_fpsEdit);
         g_fpsFocus = true;
         g_fpsClear = true;
+    } else if (!std::strncmp(cmd, "nbfocus", 7) && cmd[7] >= '0' && cmd[7] <= '5' && g_built) {   // test only: slot N's number box takes the keyboard as a click on it does
+        static auto give = Export<void(__thiscall*)(void*)>("?GiveFocus@UIEditBox@@QAEXXZ");
+        Slot& s = g_slots[cmd[7] - '0'];
+        if (give && s.nbOn) { give(s.nbEdit); g_nbFocus = SlotIndex(s); g_nbClear = true; g_nbBoxAt = GetTickCount(); }
+    } else if (!std::strncmp(cmd, "nbpos", 5)) {   // test only: every number row's slider positions as the game computes them (FPU mode of the game), and whether the default is one
+        int bad = 0, rows = 0;
+        for (const Row& r : g_rows) {
+            if (r.g->kind != gen::kNumber) continue;
+            ++rows;
+            bool onGrid = false;
+            std::string list;
+            for (size_t i = r.g->optional ? 1 : 0; i < r.choices.size(); ++i) {
+                if (SameValue(r.choices[i].value.c_str(), r.g->def)) onGrid = true;
+                if (list.size() < 150) list += r.choices[i].value + " ";
+            }
+            if (!onGrid && r.g->def[0]) ++bad;
+            ds2::log().Write("revivalui: nbpos %s default '%s' %s positions %d: %s", r.ref.c_str(), r.g->def, onGrid ? "ON GRID" : (r.g->def[0] ? "OFF GRID" : "none"), static_cast<int>(r.choices.size()), list.c_str());
+        }
+        ds2::log().Write("revivalui: nbpos done: %d number rows, %d with the default off the grid", rows, bad);
+    } else if (!std::strncmp(cmd, "nbdump", 6) && g_built) {   // test only: the dwords of slot 0's number box (where the template's input limits live)
+        const BYTE* b = static_cast<const BYTE*>(g_slots[0].nbEdit);
+        std::string t;
+        char x[24];
+        for (int off = 0x100; off < 0x240; off += 4) { std::snprintf(x, sizeof(x), "%X:%X ", off, *reinterpret_cast<const unsigned*>(b + off)); t += x; }
+        ds2::log().Write("revivalui: nbdump %s", t.c_str());
     } else if (!std::strncmp(cmd, "dump", 4)) {
         DumpWindows(shell);
     } else if (!std::strncmp(cmd, "tipat", 5) && g_built) {   // tooltip of the first slot's row as if the mouse were at X Y
@@ -1226,8 +1702,8 @@ bool Over(void* w) {
 int HoveredRow() {
     for (const Slot& s : g_slots) {
         if (s.row < 0) continue;
-        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st})
-            if (Over(w)) return s.row;
+        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st, s.nbFrame, s.nbEdit})
+            if (Over(w) && (w != s.nbFrame && w != s.nbEdit || s.nbOn)) return s.row;
     }
     return -1;
 }
@@ -1259,7 +1735,7 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     }
     if (const char* why = GreyReason(row))
         for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
-    for (const std::string& l : Wrap(g.help, 5, false, kTipChars)) L.push_back(l);
+    for (const std::string& l : Wrap((g.kind == gen::kAction ? ActionLead(row) : std::string()) + g.help, 5, false, kTipChars)) L.push_back(l);
     }
     if (L.size() > static_cast<size_t>(kTipLines)) L.resize(kTipLines);
     size_t longest = 0;
@@ -1283,6 +1759,12 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
         SetVis(g_fpsEdit, false);
         g_fpsUnderTip = true;
     }
+    for (Slot& s : g_slots)   // an edit box draws over the tooltip too: the number boxes the tooltip covers are hidden while it is up (not the one being typed in)
+        if (s.nbOn && SlotIndex(s) != g_nbFocus && x < s.nbR && s.nbL < x + W && y < s.nbB && s.nbT < y + H) {
+            SetVis(s.nbFrame, false);
+            SetVis(s.nbEdit, false);
+            s.nbUnderTip = true;
+        }
     g_setRect(g_tipFill, x, x + W, y, y + H, false);
     g_setRect(g_tipBg, x, x + W, y, y + H, false);
     SetVis(g_tipFill, true);
@@ -1317,7 +1799,7 @@ void FollowStockPanel(void* shell) {
             const int x = g_getPosX(w), y = g_getPosY(w);
             g_setRect(w, x + dx, x + dx + g_getW(w), y + dy, y + dy + g_getH(w), false);
         }
-    for (Slot& s : g_slots) { s.bx += dx; s.by += dy; }   // the buttons' full rectangles (the Frame rate button shrinks from them)
+    for (Slot& s : g_slots) { s.bx += dx; s.by += dy; s.nbL += dx; s.nbR += dx; s.nbT += dy; s.nbB += dy; }   // the buttons' full rectangles (the Frame rate button shrinks from them)
     g_fpsL += dx; g_fpsR += dx; g_fpsT += dy; g_fpsB += dy;
     ds2::log().Write("revivalui: the interface moved by %d,%d (a resolution change): the page follows", dx, dy);
     g_builtBx += dx;
@@ -1340,10 +1822,85 @@ void KeepFpsKeyboardOnPage(void* shell) {
     if (n < 20) { ++n; ds2::log().Write("revivalui: the Frame rate box held the keyboard while %s; released", g_pageUp ? "the page did not show it" : "the page was down"); }
 }
 
+// ---- the multiplayer provider screen: "GameSpy" -> the community server (opt-in, [Multiplayer] CommunityServerButton) ----------------
+// The provider screen (ui/interfaces/frontend/multiplayer_provider, Logic.ds2res and xLogic.ds2res) names its third button "GameSpy" and
+// its rollover text says GameSpy; the button leads to the login of the revived server (DS2Multiplayer), not to GameSpy. The words are plain
+// text in the screen's file (no string-table key). The button is replaced only when its text is exactly "GameSpy"; the description is then
+// replaced with it (it cannot be read back), so a pack that kept the word GameSpy but translated the description gets the English one. Done each time the screen is built (the window pointer changes).
+bool g_commLabel;
+void CommunityLabels(void* shell) {
+    static void* done;
+    if (!g_commLabel) return;
+    void* t = g_findIface(shell, "multiplayer_provider") ? g_find(shell, "text_gamespy", "multiplayer_provider") : nullptr;
+    if (!t) { done = nullptr; return; }
+    if (t == done) return;
+    done = t;
+    if (GetText(t) != "GameSpy") {
+        ds2::log().Write("revivalui: provider screen button text is not the stock English one; left alone");
+        return;
+    }
+    SetText(t, "Community Server");
+    static auto boxSet = Export<void(__thiscall*)(void*, const void*)>("?SetText@UITextBox@@AAEXABV?$gpbstring@D@@@Z");
+    void* d = g_find(shell, "desc_gamespy", "multiplayer_provider");
+    if (d && boxSet) {
+        GStr g("Log in to the community server and play Dungeon Siege II with other players.\n\nUses parties stored online on the community server.");
+        boxSet(d, g.p());
+    }
+    ds2::log().Write("revivalui: provider screen: the GameSpy button now reads Community Server (description %s)", d && boxSet ? "changed" : "not found");
+}
+
+// [Fixes] ConversationPause (opt-in): while an NPC conversation box is open in single player the game is paused with its own user pause,
+// and the pause is lifted when the box closes. A pause the player made himself is never touched. Multiplayer never pauses.
+bool g_convPause;
+bool g_convPausedByUs;
+Singleton_t g_appSingleton;
+SetBool_t g_userPause;
+GetBool_t g_isUserPaused;
+bool(__cdecl* g_isSinglePlayer)();
+
+void ConversationPause(void* shell) {
+    if ((!g_convPause && !g_convPausedByUs) || !g_appSingleton || !g_userPause || !g_isUserPaused || !g_isSinglePlayer) return;
+    static GStr* box = new GStr("dialogue_box");   // the NPC conversation interface
+    void* app = g_appSingleton();
+    if (!app) return;
+    const bool open = g_convPause && g_ifaceVisible(shell, box->p()) && g_isSinglePlayer();
+    const bool paused = (g_isUserPaused(app) & 1) != 0;
+    if (open && !paused && !g_convPausedByUs) {
+        g_userPause(app, true);
+        g_convPausedByUs = (g_isUserPaused(app) & 1) != 0;
+        ds2::log().Write("revivalui: conversation open: game paused (%s)", g_convPausedByUs ? "yes" : "refused");
+    } else if (!open && g_convPausedByUs) {
+        if (paused) g_userPause(app, false);
+        g_convPausedByUs = false;
+        ds2::log().Write("revivalui: conversation closed: game resumed");
+    }
+}
+
+// The same for the number boxes (one per slot): a box may hold the keyboard only while the page shows it.
+void KeepNumberKeyboardOnPage(void* shell) {
+    static auto getAllow = Export<GetBool_t>("?GetAllowInput@UIEditBox@@QBE_NXZ");
+    static auto setAllow = Export<void(__thiscall*)(void*, bool)>("?SetAllowInput@UIEditBox@@QAEX_N@Z");
+    if (!getAllow || !setAllow || !g_find || !g_slots[0].nbEdit) return;
+    const bool onPage = g_pageUp && g_built && !g_failed;
+    for (int i = 0; i < kSlots; ++i) {
+        if (onPage && g_slots[i].nbOn) continue;
+        char nm[24];
+        std::snprintf(nm, sizeof(nm), "rev_nbe_%d", i);
+        void* box = g_find(shell, nm, "options_revival");
+        if (!box || !getAllow(box)) continue;
+        setAllow(box, false);
+        static int n;
+        if (n < 20) { ++n; ds2::log().Write("revivalui: number box %d held the keyboard while %s; released", i, g_pageUp ? "the page did not show it" : "the page was down"); }
+    }
+}
+
 void Tick() {
     void* shell = Shell();
     if (!shell) return;
     KeepFpsKeyboardOnPage(shell);
+    CommunityLabels(shell);
+    ConversationPause(shell);
+    KeepNumberKeyboardOnPage(shell);
     if (g_testHook) TestCommands(shell);
     if (g_failed) {   // something broke: take our tab away (if it is still the one in the dialog) so the Options menu is the game's own
         static bool taken;
@@ -1406,6 +1963,7 @@ void Tick() {
         HMODULE cm = GetModuleHandleA("DS2Controller.asi");
         auto focused = cm ? reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(cm, "DS2Pad_FocusedWindow")) : nullptr;
         void* f = focused ? focused() : nullptr;
+        g_padFocusedWin = f;
         if (f != last) {
             last = f;
             for (const Slot& s : g_slots)
@@ -1423,6 +1981,40 @@ void Tick() {
         }
         if (g_fpsClear) { g_fpsClear = false; SetFpsBoxText(""); }
         if (g_fpsBlur) { g_fpsBlur = false; g_fpsFocus = false; FpsCommit(); RefreshPage(); ds2::log().Write("revivalui: Frame rate box lost the keyboard"); }
+    }
+    if (g_pageUp && g_built && g_slots[0].nbEdit) {
+        {   // The pad's on-screen keyboard (DS2Controller): the box it types into counts as the clicked box. Start = Enter applies (OnNotify); B or the
+            // keyboard's own close key drops what was typed.
+            HMODULE cm = GetModuleHandleA("DS2Controller.asi");
+            auto kbWin = cm ? reinterpret_cast<void*(__cdecl*)()>(GetProcAddress(cm, "DS2Pad_KeyboardWindow")) : nullptr;
+            void* kb = kbWin ? kbWin() : nullptr;
+            int kbSlot = -1;
+            for (Slot& s : g_slots) if (kb && s.nbOn && s.nbEdit == kb) kbSlot = SlotIndex(s);
+            if (kbSlot >= 0 && g_nbPadSlot != kbSlot) {
+                if (g_nbFocus >= 0 && g_nbFocus != kbSlot) NbCommit(g_slots[g_nbFocus]);
+                g_nbPadSlot = g_nbFocus = kbSlot; g_nbClear = true; g_nbBoxAt = GetTickCount();
+                ds2::log().Write("revivalui: pad keyboard opened on number box %d", kbSlot);
+            } else if (kbSlot < 0 && g_nbPadSlot >= 0) {
+                const int f = g_nbPadSlot;
+                g_nbPadSlot = -1;
+                if (g_nbFocus == f) {   // still ours: Enter did not come (the pad closed the keyboard without confirming)
+                    g_nbFocus = -1; g_nbClear = g_nbBlur = false;
+                    RefreshPage();   // the box shows the row's own value again
+                    ds2::log().Write("revivalui: pad keyboard closed without Enter: number box %d typing dropped", f);
+                }
+            }
+        }
+        if (g_nbFocus >= 0 && g_nbOtherAt && g_nbOtherAt - g_nbBoxAt < 0x80000000u && g_nbOtherAt - g_nbBoxAt > 150) g_nbBlur = true;   // a later press elsewhere
+        if (g_nbCommitSlot >= 0) { Slot& from = g_slots[g_nbCommitSlot]; g_nbCommitSlot = -1; NbCommit(from); }
+        if (g_nbClear) { g_nbClear = false; if (g_nbFocus >= 0) SetNbBoxText(g_slots[g_nbFocus], ""); }
+        if (g_nbBlur) {
+            g_nbBlur = false;
+            const int f = g_nbFocus;
+            g_nbFocus = -1;
+            if (f >= 0) { NbCommit(g_slots[f]); RefreshPage(); ds2::log().Write("revivalui: number box %d lost the keyboard", f); }
+        }
+        NbRevertStray();
+        NbApplyAllow();
     }
     if (g_testHook && g_fpsEdit && g_pageUp) {   // test only: which bytes of the edit box change with the focus
         static BYTE last[0x40];
@@ -1458,12 +2050,19 @@ void Tick() {
         if ((d && !wasDown) || g_tipClick) { HideTip(); tipDone = true; }
         g_tipClick = false;
         wasDown = d;
-        if ((hr >= 0 || IsStripHelp(hr)) && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
+        if ((hr >= 0 || IsStripHelp(hr)) && !g_catList && !tipDone && !g_tipUp && GetTickCount() - since >= kTipDelayMs) { tipDone = true; ShowTip(hr, -1, -1); }
     } else {
         HideTip();
     }
+    if (g_untried && g_pageUp && g_built && GetTickCount() - g_chosenAt >= kTryMs) {
+        static auto held = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
+        if (!held || !held(shell)) { TryOut(); UpdateHelp(); }
+    }
+    const bool up = g_ifaceVisible(shell, g_optionsName->p());
+    if (up && !g_dialogUp) ReopenLastTab(shell);
+    g_dialogUp = up;
     // The dialog was closed some way other than OK or Cancel (Escape, the world closing it): our page's unsaved choices go.
-    if (!g_ifaceVisible(shell, g_optionsName->p()) && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
+    if (!up && (g_pageUp || g_loaded)) { Discard(); ShowPage(shell, false); }
 }
 
 
@@ -1474,11 +2073,33 @@ void OnFrame(HWND window) {
     __try { Tick(); } __except (PassAv(GetExceptionCode())) { g_failed = true; ds2::log().Write("FAIL revivalui: exception %08lX in Tick; off for this run", GetExceptionCode()); }
 }
 
-bool Init(const char* ini) {
-    g_ini = ini;
+bool Asleep() {
+    void* shell = Shell();
+    if (g_failed || g_testHook) return false;
+    const bool asleep = shell && g_tab && !g_pageUp && g_optionsName && !g_ifaceVisible(shell, g_optionsName->p()) && !g_findIface(shell, "main_menu");
+    if (asleep) g_dialogUp = false;
+    return asleep;
+}
+
+// The rows this plugin carries out itself (DS2ApplyLiveSetting in mods/revivalmenu/menu.cpp). The labels of the provider screen are set when that
+// screen is built, which is after this; a pause of ours is lifted by the next frame's ConversationPause.
+int ApplyOwn(const char* section, const char* key, const char* value) {
+    const bool on = std::atoi(value) != 0;
+    if (!_stricmp(section, "Multiplayer") && !_stricmp(key, "CommunityServerButton")) { g_commLabel = on; return 1; }
+    if (!_stricmp(section, "Fixes") && !_stricmp(key, "ConversationPause")) { g_convPause = on; return 1; }
+    return 0;
+}
+
+bool Init(const char* iniPath) {
+    g_ini = iniPath;
+    { ds2::Ini ini(g_ini); g_commLabel = ini.Bool("Multiplayer", "CommunityServerButton", false); g_convPause = ini.Bool("Fixes", "ConversationPause", false); }
     g_noActivate = GetEnvironmentVariableA("DS2_REVIVALUI_NOACTIVATE", nullptr, 0) > 0;
     g_testHook = GetEnvironmentVariableA("DS2_REVIVALUI_TEST", nullptr, 0) > 0;
     g_shellSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
+    g_appSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@AppModule@@CAPAV1@XZ");
+    g_userPause = Export<SetBool_t>("?UserPause@AppModule@@QAEX_N@Z");
+    g_isUserPaused = Export<GetBool_t>("?IsUserPaused@AppModule@@QAE_NXZ");
+    g_isSinglePlayer = Export<bool(__cdecl*)()>("?IsSinglePlayer@@YA_NXZ");
     g_find = Export<Find_t>("?FindUIWindow@UIShell@@QAEPAVUIWindow@@PBD0@Z");
     g_create = Export<Create_t>("?CreateUIWindow@UIShell@@QAEPAVUIWindow@@PBD00@Z");
     g_findIface = Export<FindIface_t>("?FindInterface@UIShell@@QAEPAUGUInterface@@PBD@Z");
@@ -1508,6 +2129,7 @@ bool Init(const char* ini) {
     }
     g_strCtor = reinterpret_cast<StrCtor_t>(ctor);
     g_strDtor = reinterpret_cast<StrDtor_t>(dtor);
+    g_editGuard = GuardEditBoxScroll();
     return true;
 }
 

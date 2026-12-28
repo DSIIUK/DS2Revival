@@ -64,7 +64,7 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 Settings and presets
 --------------------
-Options > Revival in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. The first category, Presets, sets everything in one go: Recommended, Just multiplayer, Just the Bestiary, Just the fixes, Original look or Best performance. You can also save three presets of your own.
+Options > Revival in the game has every switch. Nearly all of them apply as soon as you press OK, and the page names the few that need a restart. The first category, Presets, sets everything in one go: Recommended, HD UI, Just multiplayer, Just the Bestiary, Just the fixes, Original look or Best performance. You can also save three presets of your own.
 
 Widescreen menus
 ----------------
@@ -187,8 +187,8 @@ It is a work in progress, not a full HD remake.
 Install DS2Revival.zip first. Close the game and extract this ZIP into the same folder as DungeonSiege2.exe.
 The companion and pet portraits appear at once when the interface is scaled up (HudScale above 1). ModelPortraits=1 shows the 3D models instead.
 To switch every HD feature on or off at once, use All HD features under Options > Revival > HD features (HdFeatures in [Display]).
-The side panels fill the space beside the original 4:3 picture, which stays as it was.
-The panels also appear at once, in borderless mode. They make the menus use the full width of the screen. To turn them off, use HD menu panels on the same page (HdMenuPanels=0 in [Display]).
+The side panels fill the space beside the original 4:3 picture of Broken World's main menu, which stays as it was.
+The panels also appear at once, in borderless mode. Both games' menus then use the full width of the screen. To turn them off, use HD menu panels on the same page (HdMenuPanels=0 in [Display]).
 Enable the mod loader and loose files. Broken World also needs BaseGameMods enabled.
 To update or remove the pack, close the game and remove only the following folders from Mods before restarting.
 %s

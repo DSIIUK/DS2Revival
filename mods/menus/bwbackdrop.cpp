@@ -21,6 +21,7 @@
 // view and projection matrices and the picture's u / v are fitted to the screen x / y (the picture is a flat plane; the fit is
 // exact for it). The draw is recognised by shape (DrawIndexedPrimitive, 32 triangles, 25 vertices, FVF XYZ|DIFFUSE|TEX1, a
 // 1024x1024 texture) - nothing exe-specific, found in this exe's own state at run time.
+#include "../common/gamefile.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -29,6 +30,7 @@
 #include <cstring>
 
 namespace widescreen {
+void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& backBuffer, int* w, int* h);   // display.cpp: the part of the back buffer the game draws in
 bool WideMenusOn();
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);
 }  // namespace widescreen
@@ -94,6 +96,48 @@ bool Project(IDirect3DDevice9* d, const D3DMATRIX& w, const D3DMATRIX& v, const 
     if (cur[3] <= 1e-6f) return false;
     *sx = vp.X + (cur[0] / cur[3] * 0.5f + 0.5f) * vp.Width;
     *sy = vp.Y + (0.5f - cur[1] / cur[3] * 0.5f) * vp.Height;
+    return true;
+}
+
+// The game shows its hall on a flat sheet that stands a little askew to the eye: its left edge leans by some 36 pixels at 3440x1440. Plane is that sheet's
+// exact mapping (texture coordinate -> screen, with the perspective), so whatever is laid beside the picture continues on the same sheet.
+struct Plane {
+    double h[8];
+    void At(double u, double v, float* x, float* y, float* rhw) const {
+        const double w = h[6] * u + h[7] * v + 1;
+        *x = static_cast<float>((h[0] * u + h[1] * v + h[2]) / w);
+        *y = static_cast<float>((h[3] * u + h[4] * v + h[5]) / w);
+        *rhw = static_cast<float>(1 / w);
+    }
+};
+// The least-squares sheet through the mesh's vertices. False when they do not lie on one (more than two pixels off).
+bool FitPlane(const float* us, const float* vs, const float* xs, const float* ys, int n, Plane* out) {
+    double a[8][9] = {};
+    for (int i = 0; i < n; ++i) {
+        const double u = us[i], v = vs[i], x = xs[i], y = ys[i];
+        const double rows[2][9] = {{u, v, 1, 0, 0, 0, -u * x, -v * x, x}, {0, 0, 0, u, v, 1, -u * y, -v * y, y}};
+        for (const auto& r : rows)
+            for (int j = 0; j < 8; ++j)
+                for (int k = 0; k < 9; ++k) a[j][k] += r[j] * r[k];
+    }
+    for (int c = 0; c < 8; ++c) {
+        int p = c;
+        for (int r = c + 1; r < 8; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[p][c])) p = r;
+        if (std::fabs(a[p][c]) < 1e-12) return false;
+        if (p != c) std::swap(a[p], a[c]);
+        for (int r = 0; r < 8; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c] / a[c][c];
+            for (int k = c; k < 9; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int i = 0; i < 8; ++i) out->h[i] = a[i][8] / a[i][i];
+    for (int i = 0; i < n; ++i) {
+        float x, y, w;
+        out->At(us[i], vs[i], &x, &y, &w);
+        if (std::fabs(x - xs[i]) > 2 || std::fabs(y - ys[i]) > 2) return false;
+    }
     return true;
 }
 
@@ -269,6 +313,8 @@ void Extend(IDirect3DDevice9* d, INT base, UINT minIdx, UINT numVerts) {
         ds2::log().Write("bwbackdrop: %d vertices, u %.3f..%.3f -> x %.1f..%.1f (fit x = %.1f + %.1f u), v fit y = %.1f + %.1f v; window %dx%d", n, umin, umax, xl, xr,
                          fu.ax, fu.bx, fv.ay, fv.by, winW, winH);
     }
+    if (g_logDetail && g_logged < 2)
+        for (int i = 0; i < n; ++i) ds2::log().Write("bwbackdrop:   vertex %2d: u %.4f v %.4f -> x %.2f y %.2f (fit x %.2f y %.2f)", i, us[i], vs[i], xs[i], ys[i], fu.ax + fu.bx * us[i], fv.ay + fv.by * vs[i]);
     if (xl <= 1.0f && xr >= winW - 1.0f) {   // already covers the window
         tex->Release();
         return;
@@ -290,7 +336,9 @@ void Extend(IDirect3DDevice9* d, INT base, UINT minIdx, UINT numVerts) {
         const float y0 = 0, y1 = H;
         const float span = xr - xl;
         if (g_look == Look::Hall) {
-            Hall(d, fu, fv, xl, xr, W, H);
+            Plane plane;
+            const bool flat = FitPlane(us, vs, xs, ys, n, &plane);
+            Hall(d, fu, fv, xl, xr, W, H, flat ? &plane : nullptr, umin * 1024, umax * 1024);
         } else if (g_look == Look::Mirror) {
             d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_MIRROR);
             d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
@@ -530,12 +578,15 @@ bool SetupSky() {
 }
 
 void MenuArt(bool enabled,bool painted) { g_panorama=enabled;g_painted=painted; }
-// The HD pack's painted panels for the running game are installed.
+// The HD pack for the running game is installed. (Dungeon Siege II itself has no painted panel: the sides of its loading screen are the game's own wall, loadwall.h.)
 bool HavePaintings() {
     wchar_t path[MAX_PATH];
-    return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : kBookArt, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : L"Mods\\DS2Revival-HD", path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
-bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return MakeLoading(d,sw,sh,cornerPanel); }
+bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return g_panorama && MakeLoading(d,sw,sh,cornerPanel); }
+// [Display] LoadingFit=wall: the same screen in every Mode; the game has drawn its picture in the middle.
+bool LoadingWall(IDirect3DDevice9* d) { return MakeLoading(d,800,600,false); }
+bool Drawn() { return g_restoreFrame; }
 void EndLoading() { if (g_frameTex && !g_restoreFrame) ReleaseFrame(); }
 void Restore(IDirect3DDevice9* d) {
     if(!g_restoreFrame)return;
@@ -549,7 +600,7 @@ void Restore(IDirect3DDevice9* d) {
 void ReleaseAll() {
     ReleaseFrame();
     g_hall.Release();
-    g_book.Release();
+    g_wall.Release();
     g_rim = {};
     ReleaseBlur();
     if (g_state) g_state->Release();

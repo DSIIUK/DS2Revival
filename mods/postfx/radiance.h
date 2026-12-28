@@ -21,10 +21,9 @@ struct Target {
         Release(rt);
         Release(tex);
     }
-    void Draw(IDirect3DDevice9* dev) const {
+    bool Draw(IDirect3DDevice9* dev) const {
         const float size[] = {1.f / w, 1.f / h, float(w), float(h)};
-        dev->SetVertexShaderConstantF(0, size, 1);
-        Pass(dev, rt, false, g_fullVS, ps);
+        return SUCCEEDED(dev->SetVertexShaderConstantF(0, size, 1)) && Pass(dev, rt, false, g_fullVS, ps);
     }
 };
 
@@ -256,7 +255,7 @@ void Record(IDirect3DDevice9* dev, unsigned emitter, Draw draw) {
     g_internal = false;
 }
 
-void Illuminate(IDirect3DDevice9* dev, const float* metrics, const D3DMATRIX& view) {
+bool Illuminate(IDirect3DDevice9* dev, const float* metrics, const D3DMATRIX& view, IDirect3DTexture9* sceneDepth) {
     bool live = depth && WorldLights(dev, view);
     if (!recorded && live && FAILED(dev->ColorFill(field.rt, nullptr, 0))) live = false;
     DWORD fog = 0;
@@ -273,9 +272,9 @@ void Illuminate(IDirect3DDevice9* dev, const float* metrics, const D3DMATRIX& vi
     }
     if (!recorded && !live) {
         for (DWORD slot = 2; slot <= 6; ++slot) Sampler(dev, slot, g_color, D3DTEXF_POINT);
-        return;
+        return true;
     }
-    Sampler(dev, 6, g_depth, D3DTEXF_POINT);
+    if (!Sampler(dev, 6, sceneDepth, D3DTEXF_POINT)) return false;
     Sampler(dev, 2, field.tex, D3DTEXF_POINT);
     Sampler(dev, 7, moments.tex, D3DTEXF_POINT);
     Sampler(dev, 8, casters.tex, D3DTEXF_POINT);
@@ -285,15 +284,15 @@ void Illuminate(IDirect3DDevice9* dev, const float* metrics, const D3DMATRIX& vi
         lights.Draw(dev);
     }
     Sampler(dev, 3, lights.tex, D3DTEXF_POINT);
-    incident.Draw(dev);
+    if (!incident.Draw(dev)) return false;
     Sampler(dev, 4, g_color, D3DTEXF_LINEAR);
-    reflected.Draw(dev);
-    bloom.Draw(dev);
+    if (!reflected.Draw(dev) || !bloom.Draw(dev)) return false;
     Sampler(dev, 5, bloom.tex, D3DTEXF_POINT);
     halo.Draw(dev);
     Sampler(dev, 3, incident.tex, D3DTEXF_POINT);
     Sampler(dev, 4, reflected.tex, D3DTEXF_POINT);
     Sampler(dev, 5, halo.tex, D3DTEXF_POINT);
     dev->SetVertexShaderConstantF(0, metrics, 1);
+    return true;
 }
 }  // namespace radiance

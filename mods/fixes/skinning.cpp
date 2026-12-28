@@ -1,4 +1,4 @@
-// DS2Fixes: faster character skinning ([Fixes] FastSkinning = 1, default off).
+// DS2Fixes: faster character skinning ([Fixes] FastSkinning = 1, default on since 1.6.3).
 //
 // The main-thread profile (docs/analysis/main-thread-profile.md, skinning-plan.md) puts the game's CPU skinning (the deformer that blends the
 // bones of every visible character into its vertices every frame) at 9-11% of the main thread. Its hot part is the loop that walks one bone's
@@ -17,13 +17,19 @@
 // jumps either to the first instruction after the loop or into the game's loop. Steam and Broken World have the same code around the loop, so
 // the site is found by the bytes of the helper's first call inside the loop and everything else is at a fixed distance from it.
 #include "../common/plugin.h"
+#include "gamemath.h"
 #include <xmmintrin.h>
-#include <float.h>
 #include <algorithm>
 #include <intrin.h>
 #include <vector>
 
+bool InstallFastCorners();                         // corners.cpp
+
 namespace {
+
+using ds2::gamemath::Load3;
+using ds2::gamemath::RoundToZero;
+using ds2::gamemath::Store3;
 
 // "push eax; lea ecx,[ebp-0xd0]; push ecx; lea ecx,[ebp-0xf4]; call helper; fld [ebp-0x84]; fadd [ebp-0xd0]; mov eax,[ebp-0x4c]; lea edx,..."
 // (the matrix times vector call inside the loop); the call's rel32 follows the E8.
@@ -38,7 +44,6 @@ constexpr BYTE kLoopExit[] = {0x8B, 0x45, 0xF8, 0x8B, 0x75, 0xA0};   // mov eax,
 // The loop's state in the deformer's frame, from ebp: the pair pointer and its end, the rest positions, the position and frame outputs, the
 // bone's offset (3 floats) and matrix (9 floats).
 constexpr int kPairPtr = -0x5C, kPairEnd = -0x1C, kRest = -0xC, kPositions = -0x4C, kFrames = -0x58, kBone = -0x84, kMatrix = -0xF4;
-constexpr unsigned kRoundToZero = 0x6000;               // MXCSR rounding control bits
 
 struct Check {
     long loops, pairs, compared, different, sizes[16];
@@ -51,24 +56,6 @@ bool g_checking;
 #ifdef __clang__
 #pragma clang attribute push(__attribute__((target("sse2"))), apply_to = function)
 #endif
-
-// While one of our functions computes: the SSE unit rounds toward zero, as the game's x87 does, and only if the x87 unit is in the game's usual
-// mode (24 bits, rounding toward zero; early in a load it is still in the default mode) is that the same arithmetic. Outside our functions the
-// MXCSR is the game's: it is set here and put back at the end of the scope.
-class RoundToZero {
-public:
-    RoundToZero() : saved_(_mm_getcsr()), exact_((_control87(0, 0) & (_MCW_PC | _MCW_RC)) == (_PC_24 | _RC_CHOP)) {
-        if (exact_) _mm_setcsr(saved_ | kRoundToZero);
-    }
-    ~RoundToZero() {
-        if (exact_) _mm_setcsr(saved_);
-    }
-    bool exact() const { return exact_; }
-
-private:
-    unsigned saved_;
-    bool exact_;
-};
 
 struct Influence {
     DWORD vertex;
@@ -105,12 +92,6 @@ struct Journal {
 std::vector<Journal> g_journal;
 bool g_armed;
 unsigned long long g_loopStart;
-
-inline __m128 Load3(const float* p) { return _mm_movelh_ps(_mm_loadl_pi(_mm_setzero_ps(), reinterpret_cast<const __m64*>(p)), _mm_load_ss(p + 2)); }
-inline void Store3(float* p, __m128 v) {
-    _mm_storel_pi(reinterpret_cast<__m64*>(p), v);
-    p[2] = _mm_cvtss_f32(_mm_movehl_ps(v, v));
-}
 
 // The matrix is the same for every pair, so its columns and rows are set up once instead of once per pair. The pairs run one after the other
 // (a vertex that appears twice in a list sees the first pair's result).
@@ -258,6 +239,6 @@ void InstallFastSkinning() {
     }
     const bool check = GetEnvironmentVariableA("DS2_SKIN_CHECK", nullptr, 0) != 0;
     g_checking = check;
-    const bool done = InstallLoop(loopStart, loopExit, check);
-    ds2::log().Write("fast skinning: influence loop at %08X %s%s", loopStart, done ? "replaced" : "left alone", check ? ", checking against the game's loop" : "");
+    const bool done = InstallLoop(loopStart, loopExit, check), corners = done && InstallFastCorners();
+    ds2::log().Write("fast skinning: influence loop at %08X %s, corner loops %s%s", loopStart, done ? "replaced" : "left alone", corners ? "replaced" : "left alone", check ? ", checking against the game's loop" : "");
 }

@@ -2,6 +2,8 @@
 #include "rows.h"
 #include "presets.h"
 #include "hdpack.h"
+#include "numpos.h"
+#include "language.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -18,9 +20,10 @@ const char* UnitSuffix(const char* unit) {
         if (!std::strncmp(unit, m.word, std::strlen(m.word))) return m.suffix;
     return "";
 }
-std::string Fmt(double v, int dec) { char b[40]; std::snprintf(b, sizeof(b), "%.*f", dec, v); return b; }
+std::string Fmt(double v, int dec) { return numpos::Format(v, dec); }
 bool SameValue(const char* a, const char* b) {
     if (!_stricmp(a, b)) return true;
+    numpos::FpuGuard guard;
     char *ea, *eb;
     double x = std::strtod(a, &ea), y = std::strtod(b, &eb);
     return *a && *b && !*ea && !*eb && x == y;
@@ -47,12 +50,10 @@ void InitRows() {
             }
         } else {
             if (g.optional) r.choices.push_back({"Default", ""});
-            const int n = static_cast<int>((g.mx - g.mn) / g.step + 0.5) + 1;
             const char* suf = UnitSuffix(g.unit);
-            for (int k = 0; k < n; ++k) {
-                double v = g.mn + k * g.step;
-                if (v > g.mx) v = g.mx;
-                const std::string t = Fmt(v, g.decimals);
+            // The slider's positions: round numbers, always the minimum, the maximum and the default (numpos.h); any other value is typed.
+            for (double v : numpos::Positions(g)) {
+                const std::string t = numpos::Format(v, g.decimals);
                 r.choices.push_back({t + suf, t});
             }
         }
@@ -116,6 +117,7 @@ bool Eval(int c) {
 const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
     if (gen::kRows[row].kind == gen::kAction) return ActionGrey(row);
     if (const char* why = HdPackGrey(g_rows[row].ref)) return why;
+    if (const char* why = HdPanelsGrey(g_rows[row].ref, CurrentValue("Display.HdFeatures"), CurrentValue("Display.HdMenuPanels"))) return why;
     for (int i = 0; i < gen::kGreyCount; ++i)
         if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
     return nullptr;
@@ -131,8 +133,9 @@ std::vector<int> CatRows(int cat, bool all) {
 }
 
 // The position of a number on its slider (the nearest one); a value between two positions is kept as it is until the slider moves.
-void NearestPosition(Row& r, const std::string& text) {
+void NearestPosition(Row& r, const std::string& text) {   // (declared in rows.h)
     const gen::Row& g = *r.g;
+    numpos::FpuGuard guard;
     char* end;
     const double v = std::strtod(text.c_str(), &end);
     int best = g.optional ? 1 : 0;
@@ -148,6 +151,16 @@ void NearestPosition(Row& r, const std::string& text) {
     r.cur = best;
     r.offGrid = bestD > 1e-6;
 }
+// The number box beside a slider: the value without its unit; the word "Default" for an optional row that has no value of its own.
+std::string NumberBoxText(const Row& r) {
+    if (r.offGrid) return r.changed ? r.pending : r.saved;
+    const std::string& v = r.choices[r.cur].value;
+    return v.empty() ? std::string("Default") : v;
+}
+const char* UnitWord(const char* unit) {
+    const char* suf = UnitSuffix(unit);
+    return *suf == ' ' ? suf + 1 : suf;
+}
 // The Frame rate row's "Custom" button (the last of its list, value "custom", which is never written to the file).
 constexpr const char* kCustomValue = "custom";
 bool IsFpsRef(const Row& r) { return r.ref == "Display.MaxFps"; }
@@ -159,6 +172,8 @@ bool AllDigits(const std::string& t) {
 }
 // The value the row has on the page now: the unsaved choice, else the file's value, else the template default.
 std::string EffectiveValue(const Row& r) { return r.changed ? r.pending : (r.saved.empty() ? std::string(r.g->def) : r.saved); }
+std::string SavedValue(const Row& r) { return r.saved.empty() ? std::string(r.g->def) : r.saved; }
+bool TriedOut(const Row& r) { return r.g->cls == gen::kLive && r.g->kind != gen::kAction && !r.g->atOk; }
 // What the Custom row's number box holds for a value: a plain positive number as it is; a named value (0, refresh, refresh-2) or anything
 // else leaves the box empty (the row then keeps that value until a number is typed).
 std::string CustomBoxFor(const std::string& value) { return AllDigits(value) && std::strtol(value.c_str(), nullptr, 10) > 0 && value.size() <= 4 ? value : std::string(); }
@@ -166,12 +181,17 @@ std::string CustomBoxFor(const std::string& value) { return AllDigits(value) && 
 std::string ShownNow(const Row& r) {
     if (r.offGrid) return r.saved;
     if (r.typedMode) { const std::string v = EffectiveValue(r); return AllDigits(v) ? v + " fps" : v; }
-    return r.choices[r.cur].text;
+    const std::string& text = r.choices[r.cur].text;
+    const std::string game = WithGameValue(r, text);
+    return game == text ? text : std::string(T(text.c_str())) + " (" + game + ")";   // "Default (1)"
 }
 void LoadRowValue(Row& r) {
     const gen::Row& g = *r.g;
     if (g.kind == gen::kAction) return;
     r.saved = GetSetting(g.section, g.key);
+    r.shown = SavedValue(r);
+    r.tried = false;
+    r.neededRestart = NeedsRestart(r.ref);
     r.pending.clear();
     r.changed = false;
     r.offGrid = false;
@@ -287,9 +307,13 @@ int DefaultIndex(int row) {   // the choice / slider position that is the templa
     }
     return -1;
 }
+std::string WithGameValue(const Row& r, const std::string& text) {
+    if (text != "Default" || !*r.g->game) return text;
+    return r.g->game[0] >= '0' && r.g->game[0] <= '9' ? r.g->game + std::string(UnitSuffix(r.g->unit)) : std::string(T(r.g->game));
+}
 std::string DefaultShown(int row) {
     const int i = DefaultIndex(row);
-    if (i >= 0) return g_rows[row].choices[i].text;
+    if (i >= 0) return WithGameValue(g_rows[row], g_rows[row].choices[i].text);
     return *g_rows[row].g->def ? std::string(g_rows[row].g->def) : std::string("Default");
 }
 

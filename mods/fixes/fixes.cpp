@@ -6,6 +6,7 @@
 void InstallInputFixes(const ds2::Ini& ini);
 void InstallSafeVertexUpload();
 void InstallConfigCache();
+void InstallTextBatch();                         // textbatch.cpp
 void InstallMinSpecFix();
 void InstallDormantAnimations(const ds2::Ini& ini);
 int ApplyDormantDelay(const char* value);
@@ -16,16 +17,24 @@ void InstallTextCodepage(const ds2::Ini& ini);   // text.cpp
 void InstallHideFirstWorldFrame();               // firstframe.cpp
 void InstallRadarDots();                         // radardots.cpp
 void InstallStateFilter();                       // statefilter.cpp
+void InstallStateCalls();                        // statecalls.cpp
+int ApplySkipRepeatedStates(bool on);
 void InstallTextureFill();                       // texfill.cpp
 void InstallTtfCache(const ds2::Ini& ini, ds2::Exe exe);   // ttfcache.cpp
 void InstallSessionLog(const ds2::Ini& ini, ds2::Exe exe);               // sessionlog.cpp
+void InstallCrashNote();                                                 // crashnote.cpp
 void InstallMaxBuffsMessage();                   // buffmessage.cpp
 void InstallLargeMesh(ds2::Exe exe);             // large_mesh.cpp
 void InstallFastCpuProbe(const ds2::Ini& ini);   // cpuprobe.cpp
+void InstallFastStart();                         // effectscripts.cpp, scriptstore.cpp
+void InstallFastTeleport();                      // fastteleport.cpp
+void SwitchFastTeleport(bool on);
 void InstallSafeRadarSave(ds2::Exe exe);         // saveradar.cpp
 int ApplyTtfLive(const char* key, const char* value);   // ttfcache.cpp
 int ApplyLiveSessionLog(const char* key, const char* value);   // sessionlog.cpp
 int ApplyLiveRescue(const char* value);                        // vault.cpp
+void InstallKeepRunningInBackground(const ds2::Ini& ini);       // background.cpp
+int ApplyLiveBackground(const char* value);                     // background.cpp
 void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe);               // vault.cpp
 void InstallSaveStringFix();                     // savestrings.cpp ...
 void SwitchSaveStringFix(bool on);
@@ -45,7 +54,9 @@ int ApplyLivePages(bool stash, int n);                                   // vaul
 void InstallRebellionMorden(const ds2::Ini& ini);                         // rebellion.cpp
 void InstallAzuniteArcherHero(const ds2::Ini& ini);                       // azunitearcher.cpp
 void InstallFastSkinning();                      // skinning.cpp
+void InstallSafeLocks();                         // readlock.cpp
 void InstallFastLighting();                      // vtxlight.cpp
+void InstallWeaponDps();                                                   // weapondps.cpp
 
 namespace {
 
@@ -58,10 +69,14 @@ void SwitchedMorden(bool on) { if (on) ResetRebellionMorden(); }
 // Switched at once while the game runs (common/livefeature.h); the rest of the settings have their own function (below).
 ds2::LiveFeature g_safeUpload("Fixes", "SafeVertexUpload", InstallSafeVertexUpload);
 ds2::LiveFeature g_configCache("Fixes", "ConfigReadCache", InstallConfigCache);
+ds2::LiveFeature g_textBatch("Fixes", "BatchText", InstallTextBatch);
 ds2::LiveFeature g_levelUpRevive("Fixes", "LevelUpRevive", InstallLevelUpRevive);
 ds2::LiveFeature g_radarSave("Fixes", "SafeRadarSave", InstallRadarSave);
 ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
+ds2::LiveFeature g_weaponDps("Fixes", "WeaponDps", InstallWeaponDps);
 ds2::LiveFeature g_fastLighting("Fixes", "FastLighting", InstallFastLighting);
+ds2::LiveFeature g_safeLocks("Fixes", "SafeLocks", InstallSafeLocks);
+ds2::LiveFeature g_fastTeleport("Fixes", "FastTeleport", InstallFastTeleport, SwitchFastTeleport);
 ds2::LiveFeature g_saveStrings("Fixes", "FixSaveStringGrowth", InstallSaveStringFix, SwitchSaveStringFix);
 ds2::LiveFeature g_morden("Fixes", "FixRebellionMorden", InstallMorden, SwitchedMorden);
 
@@ -80,6 +95,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallLargeMesh(plugin.exe);
     g_safeUpload.Start(ini.Bool("Fixes", "SafeVertexUpload", true));
     g_configCache.Start(ini.Bool("Fixes", "ConfigReadCache", true));
+    g_textBatch.Start(ini.Bool("Fixes", "BatchText", true));
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true)) InstallMinSpecFix();
     // Steam v2.3: on by default (proven in single player and multiplayer). Broken World has the same code (found by the same
     // signatures) but its wake/rebuild was not demonstrated yet: off by default there, [Fixes] DormantAnimations=1 turns it on.
@@ -89,19 +105,26 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (ini.Bool("Fixes", "HideFirstWorldFrame", true)) InstallHideFirstWorldFrame();
     if (ini.Bool("Fixes", "RadarDots", true)) InstallRadarDots();
     if (ini.Bool("Fixes", "SkipRepeatedBinds", false)) InstallStateFilter();
+    if (ini.Bool("Fixes", "SkipRepeatedStates", true)) InstallStateCalls();
     // (the environment variable is the benchmarks' switch for the same thing)
-    if (ini.Bool("Fixes", "SkipDeviceLock", false) || GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0)) InstallTextureFill();
+    if (ini.Bool("Fixes", "SkipDeviceLock", true) || GetEnvironmentVariableA("DS2_SINGLE_THREAD_DEVICE", nullptr, 0)) InstallTextureFill();
     if (ini.Bool("Fixes", "FixMaxBuffsMessage", true)) InstallMaxBuffsMessage();
     if (ini.Bool("Fixes", "FastCpuProbe", true)) InstallFastCpuProbe(ini);
+    if (ini.Bool("Fixes", "FastStart", true)) InstallFastStart();
     g_radarSave.Start(ini.Bool("Fixes", "SafeRadarSave", true));
-    g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", false));
-    g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", false));
+    g_fastSkinning.Start(ini.Bool("Fixes", "FastSkinning", true));
+    g_fastLighting.Start(ini.Bool("Fixes", "FastLighting", true));
+    g_safeLocks.Start(ini.Bool("Fixes", "SafeLocks", true));
+    g_fastTeleport.Start(ini.Bool("Fixes", "FastTeleport", true));
+    InstallKeepRunningInBackground(ini);   // opt-in (default off)
     InstallSessionLog(ini, plugin.exe);
+    InstallCrashNote();
     InstallVaultPages(ini, plugin.exe);
     g_saveStrings.Start(ini.Bool("Fixes", "FixSaveStringGrowth", true));
     InstallSaveStringTap();
     g_morden.Start(ini.Bool("Fixes", "FixRebellionMorden", true));   // after LevelUpRevive: both wrap Victory::Update
     InstallAzuniteArcherHero(ini);
+    g_weaponDps.Start(ini.Bool("Fixes", "WeaponDps", false));
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
@@ -133,6 +156,11 @@ int ApplyFix(const char* key, const char* value) {
     if (!_stricmp(key, "HideFirstWorldFrame")) return ApplyHideFirstWorldFrame(on);
     if (!_stricmp(key, "RadarDots")) return ApplyRadarDots(on);
     if (!_stricmp(key, "SkipRepeatedBinds")) return ApplySkipRepeatedBinds(on);
+    if (!_stricmp(key, "SkipRepeatedStates")) {
+        int r = 0;
+        ds2::live::InstallNow([&] { r = ApplySkipRepeatedStates(on); });
+        return r;
+    }
     if (!_stricmp(key, "NoGlobalKeyboardHook")) return ApplyNoGlobalKeyboardHook(on);
     if (!_stricmp(key, "QuietCursor")) return ApplyQuietCursor(on);
     if (!_stricmp(key, "SteadyCameraDrag")) return ApplySteadyCameraDrag(ini, on);
@@ -160,6 +188,7 @@ extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* ke
     if (_stricmp(section, "Fixes") != 0) return 0;
     if (!_stricmp(key, "DormantDelaySeconds")) return ApplyDormantDelay(value);
     if (!_stricmp(key, "RescueOversizedHeroes")) return ApplyLiveRescue(value);
+    if (!_stricmp(key, "KeepRunningInBackground")) return ApplyLiveBackground(value);
     if (const int r = ApplyTtfLive(key, value)) return r;
     const int r = ApplyFix(key, value);
     if (r) ds2::log().Detail("live: [%s] %s=%s -> %s", section, key, value, r == 1 ? "applied" : "at the next start");

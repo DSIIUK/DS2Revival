@@ -71,18 +71,19 @@ bool IsMeshCallGroup(const BYTE* at, DWORD imageBase) {
     return true;
 }
 
-// Searches the code section for the group; returns the number of matches (the search stops at the second one).
+// Searches the code section for the group; returns the number of matches.
 // ds2::FindUnique does not fit here: it compares at most 64 bytes, and the group is longer.
 int FindMeshCallGroup(DWORD imageBase, BYTE*& group) {
     const IMAGE_SECTION_HEADER* code = IMAGE_FIRST_SECTION(ds2::ExeHeaders());
     BYTE* start = reinterpret_cast<BYTE*>(imageBase + code->VirtualAddress);
     const size_t size = code->Misc.VirtualSize;
     int matches = 0;
-    for (size_t i = 0; i + kGroupSize <= size && matches < 2; ++i) {
-        if (!IsMeshCallGroup(start + i, imageBase)) continue;
-        group = start + i;
+    ds2::ForEachCall(start, size, imageBase + kCalls[0].routine, [&](DWORD site) {
+        BYTE* at = reinterpret_cast<BYTE*>(site) - kCalls[0].offset;
+        if (at < start || at + kGroupSize > start + size || !IsMeshCallGroup(at, imageBase)) return;
+        group = at;
         ++matches;
-    }
+    });
     return matches;
 }
 

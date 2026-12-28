@@ -1,5 +1,4 @@
 # Painted wide menu panels. Core falls back to game textures.
-both/art/revival/menus/book.bmp
 bw/art/revival/menus/hall.bmp
 # Regenerated companion and pet portraits, 256x256. Without them the game's own icons are used.
 both/art/revival/portraits/i_ic_c_amren.bmp
