@@ -21,6 +21,7 @@
 // view and projection matrices and the picture's u / v are fitted to the screen x / y (the picture is a flat plane; the fit is
 // exact for it). The draw is recognised by shape (DrawIndexedPrimitive, 32 triangles, 25 vertices, FVF XYZ|DIFFUSE|TEX1, a
 // 1024x1024 texture) - nothing exe-specific, found in this exe's own state at run time.
+#include "../common/gamefile.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
 #include <d3d9.h>
@@ -29,6 +30,7 @@
 #include <cstring>
 
 namespace widescreen {
+void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& backBuffer, int* w, int* h);   // display.cpp: the part of the back buffer the game draws in
 bool WideMenusOn();
 bool FrontEndWide(int* uiW, int* uiH, int* winW, int* winH);
 }  // namespace widescreen
@@ -576,12 +578,15 @@ bool SetupSky() {
 }
 
 void MenuArt(bool enabled,bool painted) { g_panorama=enabled;g_painted=painted; }
-// The HD pack's painted panels for the running game are installed.
+// The HD pack for the running game is installed. (Dungeon Siege II itself has no painted panel: the sides of its loading screen are the game's own wall, loadwall.h.)
 bool HavePaintings() {
     wchar_t path[MAX_PATH];
-    return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : kBookArt, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : L"Mods\\DS2Revival-HD", path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
-bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return MakeLoading(d,sw,sh,cornerPanel); }
+bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return g_panorama && MakeLoading(d,sw,sh,cornerPanel); }
+// [Display] LoadingFit=wall: the same screen in every Mode; the game has drawn its picture in the middle.
+bool LoadingWall(IDirect3DDevice9* d) { return MakeLoading(d,800,600,false); }
+bool Drawn() { return g_restoreFrame; }
 void EndLoading() { if (g_frameTex && !g_restoreFrame) ReleaseFrame(); }
 void Restore(IDirect3DDevice9* d) {
     if(!g_restoreFrame)return;
@@ -595,7 +600,7 @@ void Restore(IDirect3DDevice9* d) {
 void ReleaseAll() {
     ReleaseFrame();
     g_hall.Release();
-    g_book.Release();
+    g_wall.Release();
     g_rim = {};
     ReleaseBlur();
     if (g_state) g_state->Release();

@@ -50,6 +50,7 @@ void BeforePresent(IDirect3DDevice9* dev);
 int RefreshLive();   // the interface laid out again with the setting in force (a refused live Resolution apply)
 void Revalidate(IDirect3DDevice9* dev);
 void AfterPresent(IDirect3DDevice9* dev);
+bool EmptyLoadingFrame(IDirect3DDevice9* dev);
 void WorldFinished(IDirect3DDevice9* dev);
 bool BindInterface(IDirect3DDevice9* dev);
 bool BindRadar(IDirect3DDevice9* dev, void* radar);
@@ -57,13 +58,19 @@ void UnbindInterface();
 float InterfaceScale();
 }  // namespace widescreen::hud
 
+namespace widescreen {
+bool MenuDevice(IDirect3DDevice9* dev);   // below
+void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& backBuffer, int* w, int* h);
+}
+
 namespace widescreen::loadfit {   // loadfit.cpp
 void Release();
 bool Setup(const ds2::Ini& ini);
 bool Wanted();
 void SetReady(bool ready);
-bool BeforePresent(IDirect3DDevice9* d, bool bw);
+bool BeforePresent(IDirect3DDevice9* d, bool bw, bool corner = false);
 void AfterPresent(IDirect3DDevice9* d);
+bool Drawn();   // the frame about to be presented is the loading screen at the screen's size
 }
 
 namespace widescreen::winrobust {
@@ -88,6 +95,7 @@ bool SetupSky();
 void ReleaseAll();
 void DeviceCreated(IDirect3DDevice9* dev);
 void Frame(IDirect3DDevice9* dev);
+bool Drawn();   // the frame about to be presented is the loading screen with its wall
 }  // namespace widescreen::bwbackdrop
 
 namespace widescreen::photo {
@@ -177,6 +185,12 @@ bool FrontEndNow() {
     int cur = 0, pend = 0;
     if (!ds2::d3dhub::impl::ReadWorldState(&cur, &pend)) return g_inFrontEnd;
     return cur == 5 || cur == 13 || cur == 14 || cur == 21 || (cur >= 23 && cur <= 28) || (cur >= 33 && cur <= 40);
+}
+// The device was made for the world, and the game is showing its loading picture on it.
+bool g_worldDevice = false;
+bool LoadingWorld() {
+    int cur = 0, pend = 0;
+    return g_worldDevice && ds2::d3dhub::impl::ReadWorldState(&cur, &pend) && ds2::d3dhub::impl::ShowsLoadingPicture(cur);
 }
 bool WinVirt() { return g_winMenus && g_mode == Mode::Window && g_wnd && FrontEndNow(); }
 bool Virtualized(HWND h) { return (g_mode == Mode::Borderless || WinVirt()) && h && h == g_wnd; }
@@ -438,7 +452,7 @@ bool g_hudOn = false;   // the HUD scale hooks are installed (hud::DeviceCreated
 // [Display] LoadingFit in every Mode (and with HudScale off): the HUD layer's own Present path (g_hudOn) handles the loading frame itself;
 // otherwise it is done here, around the whole Present.
 HRESULT DisplayPresent(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present) {
-    const bool fit = !g_hudOn && dev != g_bigDevice && widescreen::loadfit::BeforePresent(dev, ds2::ExeKind() == ds2::Exe::BrokenWorld);
+    const bool fit = !g_hudOn && !widescreen::MenuDevice(dev) && widescreen::loadfit::BeforePresent(dev, ds2::ExeKind() == ds2::Exe::BrokenWorld);
     HRESULT hr = DisplayPresentMain(dev, present);
     if (fit) widescreen::loadfit::AfterPresent(dev);
     return hr;
@@ -476,9 +490,15 @@ HRESULT DisplayPresentMain(IDirect3DDevice9* dev, ds2::d3dhub::PresentFn present
     const LONGLONG t1 = perf ? PerfNow() : 0;
     RECT d = DestRect();
     if (device == g_bigDevice) {   // the game drew g_gameW x g_gameH in the corner of a monitor-sized back buffer
+        if (LoadingWorld() && (widescreen::loadfit::Drawn() || widescreen::bwbackdrop::Drawn())) {   // the loading screen fills the whole back buffer already
+            HRESULT hr = present(device, nullptr, nullptr, nullptr, nullptr);
+            widescreen::hud::AfterPresent(static_cast<IDirect3DDevice9*>(device));
+            return hr;
+        }
         if (!g_scaleFailed && ScaleMenuFrame(static_cast<IDirect3DDevice9*>(device))) {
             HRESULT hr = present(device, nullptr, nullptr, nullptr, nullptr);
             RestoreCorner(static_cast<IDirect3DDevice9*>(device));
+            widescreen::hud::AfterPresent(static_cast<IDirect3DDevice9*>(device));   // (a loading frame the interface scale enlarged)
             return hr;
         }
         RECT src{0, 0, static_cast<LONG>(g_gameW), static_cast<LONG>(g_gameH)};
@@ -561,6 +581,8 @@ bool FrontEndWideSizes(int* uiW, int* uiH, int* winW, int* winH) {
 void NoteBackBuffer(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp, bool big) {
     if (g_mode == Mode::Window) return;   // (Mode=window only changes the swap effect: no enlarged back buffer)
     g_bigDevice = big ? dev : (dev == g_bigDevice ? nullptr : g_bigDevice);
+    int cur = 0, pend = 0;
+    g_worldDevice = ds2::d3dhub::impl::ReadWorldState(&cur, &pend) && (ds2::d3dhub::impl::ShowsLoadingPicture(cur) || cur == 29 || cur == 42 || cur == 43);   // (sp_ingame, mp_ingame, mp_ingame_jip)
     if (big) {
         g_gameW = pp->BackBufferWidth;
         g_gameH = pp->BackBufferHeight;
@@ -1396,6 +1418,7 @@ bool InstallHud(const ds2::d3dhub::Api* hub, DWORD haveMain) {
     h.BindInterface = widescreen::hud::BindInterface;
     h.BindRadar = widescreen::hud::BindRadar;
     h.UnbindInterface = widescreen::hud::UnbindInterface;
+    h.SkipPresent = widescreen::hud::EmptyLoadingFrame;
     const DWORD have = hub->Register(&h) | (haveMain & ds2::d3dhub::kHavePresent);   // (the composite is the display callback's Present)
     const DWORD need = ds2::d3dhub::kHaveDevice | ds2::d3dhub::kHavePresent | ds2::d3dhub::kHaveWorld;
     if ((have & need) != need) {
@@ -1495,6 +1518,15 @@ int MenuState() {
     return g_nativeMenus && ds2::d3dhub::impl::ReadWorldState(&now,&pending)?now:0;
 }
 void NoteNativeWorld() { g_nativeWorld = g_nativeMenus; }
+// The front end's device whose picture ScaleMenuFrame enlarges from the corner of a monitor-sized back buffer.
+bool MenuDevice(IDirect3DDevice9* dev) { return dev && dev == g_bigDevice && !LoadingWorld(); }
+// The part of the back buffer the game draws in, from its top left corner: all of it, or the world's own size when [Display] Resolution is
+// lower than the monitor (R71: the loading screen's enlarging looked in the middle of the whole buffer and found it black).
+void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& bd, int* w, int* h) {
+    const bool corner = dev && dev == g_bigDevice && g_gameW && g_gameH && g_gameW <= bd.Width && g_gameH <= bd.Height;
+    *w = static_cast<int>(corner ? g_gameW : bd.Width);
+    *h = static_cast<int>(corner ? g_gameH : bd.Height);
+}
 bool WideMenusOn() { return g_wideMenus && g_inFrontEnd && !g_nativeWorld; }   // the wide front end is what the game is showing
 
 // WideMenus: the front end window is wider than its 4:3 layout (800x600 / 1024x768): the layout size and the window's size.

@@ -19,6 +19,7 @@
 //     testing) get the position divided by the scale. World picking does not go through the UI shell.
 // The 3D view does not depend on the UI shell's size (tested: re-laying the UI out leaves the camera alone). The
 // hardware cursor stays at its native size.
+#include "../common/d3dhub.h"
 #include "../common/hdfeatures.h"
 #include "../common/patch.h"
 #include "../common/vtable_hook.h"
@@ -44,6 +45,8 @@ void WorldSize(int* w, int* h);
 bool Borderless();
 void NoteNativeWorld();
 int MenuState();
+bool MenuDevice(IDirect3DDevice9* dev);
+void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& backBuffer, int* w, int* h);   // display.cpp: the part of the back buffer the game draws in
 namespace bwbackdrop {
 bool Loading(IDirect3DDevice9*,int,int,bool);
 void Restore(IDirect3DDevice9*);
@@ -56,8 +59,8 @@ bool Setup(const ds2::Ini& ini);
 bool Wanted();
 int ApplyLive(const char* key, const char* value);
 void Release();
-bool Draw(IDirect3DDevice9* d, IDirect3DSurface9* bb, const D3DSURFACE_DESC& bd, int panelW, int panelH);
-bool BeforePresent(IDirect3DDevice9* d, bool bw);
+bool PanelOnly();
+bool BeforePresent(IDirect3DDevice9* d, bool bw, bool corner);
 void AfterPresent(IDirect3DDevice9* d);
 }
 namespace hudtext {   // hudtext.cpp: [Display] HudText=truetype (spike)
@@ -1202,7 +1205,9 @@ ds2::VtableHook g_dipHook(82, reinterpret_cast<void*>(HookDIP));
 ds2::VtableHook g_dpupHook(83, reinterpret_cast<void*>(HookDPUP));
 ds2::VtableHook g_dipupHook(84, reinterpret_cast<void*>(HookDIPUP));
 
+int g_draws = 0;   // draw calls since the last Present (EmptyLoadingFrame)
 HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, UINT b) {
+    ++g_draws;
     const int before = g_dimCount;
     if (g_wideOn && (g_savedTarget || g_nativeShell) && g_dimCount < kMaxDims && t == D3DPT_TRIANGLESTRIP && b == 2) NoteQuad(dev, a);   // wide front end: full-layout dims
     if (g_surveyFrame) SurveyDraw(dev, "DP", t, b, nullptr, 0);
@@ -1210,12 +1215,14 @@ HRESULT STDMETHODCALLTYPE HookDP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT
     return g_dpHook.Original<DP_t>(dev)(dev, t, a, b);
 }
 HRESULT STDMETHODCALLTYPE HookDIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
+    ++g_draws;
     if (widescreen::faces::drawing) widescreen::faces::Replay(dev, g_dipHook.Original<DIP_t>(dev), t, a, b, c, d, e);
     if (g_surveyFrame) SurveyDraw(dev, "DIP", t, e, nullptr, 0);
     NativeDraw nd(dev);
     return g_dipHook.Original<DIP_t>(dev)(dev, t, a, b, c, d, e);
 }
 HRESULT STDMETHODCALLTYPE HookDPUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT a, const void* b, UINT c) {
+    ++g_draws;
     if (g_surveyFrame) SurveyDraw(dev, "DPUP", t, a, b, c);
     NativeDraw nd(dev);
     return g_dpupHook.Original<DPUP_t>(dev)(dev, t, a, b, c);
@@ -1689,8 +1696,10 @@ void ScaleLoadingFrame(IDirect3DDevice9* dev) {
     bb->GetDesc(&desc);
     HRESULT hr = desc.MultiSampleType == D3DMULTISAMPLE_NONE ? MakeLayer(dev) : D3DERR_INVALIDCALL;
     if (SUCCEEDED(hr) && !g_loadCopy) hr = dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_loadCopy, nullptr);
-    LONG cx = (static_cast<LONG>(desc.Width) - g_layerW) / 2, cy = (static_cast<LONG>(desc.Height) - g_layerH) / 2;
-    RECT mid{cx, cy, cx + g_layerW, cy + g_layerH};
+    int areaW = 0, areaH = 0;
+    widescreen::GameArea(dev, desc, &areaW, &areaH);
+    LONG cx = (areaW - g_layerW) / 2, cy = (areaH - g_layerH) / 2;
+    RECT mid{cx, cy, cx + g_layerW, cy + g_layerH}, area{0, 0, areaW, areaH};
     if (SUCCEEDED(hr) && cx >= 0 && cy >= 0) {
         hr = dev->StretchRect(bb, nullptr, g_loadCopy, nullptr, D3DTEXF_POINT);
         if (SUCCEEDED(hr)) hr = dev->StretchRect(bb, &mid, g_layerSurface, nullptr, D3DTEXF_POINT);
@@ -1699,14 +1708,29 @@ void ScaleLoadingFrame(IDirect3DDevice9* dev) {
             IDirect3DSurface9* src;
             D3DTEXTUREFILTERTYPE filter;
             Source(dev, &tex, &src, &filter);
-            hr = dev->StretchRect(src, nullptr, bb, nullptr, filter);
+            hr = dev->StretchRect(src, nullptr, bb, &area, filter);
         }
         g_loadScaled = SUCCEEDED(hr);
     }
     bb->Release();
 }
 
+// The game presents two cleared frames between the menu's last one and the first with the loading picture (both games, single and multiplayer):
+// a black flash, or the loading screen's sides around a black middle. They are not presented, the menu stays up for those hundredths of a second.
+bool EmptyLoadingFrame(IDirect3DDevice9* dev) {
+    static int held = 0;
+    const bool drawn = g_draws > 0;
+    g_draws = 0;
+    int now = 0, pending = 0;   // (not MenuState: that one answers only with NativeMenus=1)
+    if (drawn || dev != g_device || !g_dpHook.Installed() || !ds2::d3dhub::impl::ReadWorldState(&now, &pending) || !ds2::d3dhub::impl::ShowsLoadingPicture(now)) {
+        held = 0;
+        return false;
+    }
+    return ++held <= 4;   // (never more: a loading screen that stands still is presented as before)
+}
+
 void AfterPresent(IDirect3DDevice9* dev) {
+    g_draws = 0;   // (not what was drawn around the Present)
     bwbackdrop::Restore(dev);
     widescreen::loadfit::AfterPresent(dev);
     if (!g_loadScaled || !g_loadCopy || dev != g_device) return;
@@ -1786,14 +1810,14 @@ void BeforePresent(IDirect3DDevice9* dev) {
         ds2::log().Write("survey: frame end");
     }
     const int state = widescreen::MenuState();
-    // load_map, loading_map, loaded_map and loading_save_game in d3dhub.h
-    const bool loading = state == 7 || state == 8 || state == 9 || state == 12;
+    // (the state changes between a menu's last frame and its Present: that frame, drawn by the wide front end, is still the menu)
+    const bool loading = ds2::d3dhub::impl::ShowsLoadingPicture(state) && !g_wideOn;
     if (!loading) bwbackdrop::EndLoading();
     const bool bw = ds2::ExeKind() == ds2::Exe::BrokenWorld;
-    if (!loading || dev != g_device || (!g_nativeShell && !g_pending) ||
+    if (!loading || dev != g_device || (!g_nativeShell && !g_pending) || widescreen::loadfit::PanelOnly() ||
         !bwbackdrop::Loading(dev, bw ? 1024 : 800, bw ? 768 : 600, g_nativeShell)) {
-        // [Display] LoadingFit: any HudScale (the panel is the game's 800x600 in the middle either way); not for the front-end device's corner panel
-        if (!(dev == g_device && !g_nativeShell && !g_savedTarget && widescreen::loadfit::BeforePresent(dev, bw))) ScaleLoadingFrame(dev);   // (BeforePresent checks the loading state itself)
+        // [Display] LoadingFit: any HudScale (the panel is the game's 800x600 in the middle either way, in the corner on the wide front end's device)
+        if (!(dev == g_device && !g_wideOn && !g_savedTarget && !widescreen::MenuDevice(dev) && widescreen::loadfit::BeforePresent(dev, bw, g_nativeShell))) ScaleLoadingFrame(dev);   // (BeforePresent checks the loading state itself)
     }
     if (g_relayout && g_active && g_shell) {   // the layer failed: full-size interface, unscaled mouse
         ds2::log().Detail("hud: interface back to %dx%d", g_fullW, g_fullH);

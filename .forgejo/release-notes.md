@@ -1,47 +1,36 @@
-# DS2 Revival {tag} · Teleports in about two seconds, and settings that apply at once
+# DS2 Revival {tag} · Sliders keep your settings, and calmer loading screens
 
-This is a test build, and this page lists what changed since [v1.6.3-beta7]({repo_url}/releases/tag/v1.6.3-beta7). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
+This is a test build, and this page lists what changed since [v1.6.3-beta8]({repo_url}/releases/tag/v1.6.3-beta8). To go back to the last full release, turn off **Skip the graphics device lock** under **Options → Revival → Performance**, then extract [v1.6.2]({repo_url}/releases/tag/v1.6.2) over it.
 
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
-**The optional HD artwork has a new picture for Broken World's menus.** If you use the artwork with Broken World, download it again: extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. Its pictures are made new to match the originals, not upscaled. The v1.6.2 page explains [what HD means here]({repo_url}/releases/tag/v1.6.2).
+**The optional HD artwork** has no new pictures. If you have it from beta 8, you do not need to download it again. If you want to add it, extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. The v1.6.2 page explains [what HD means here]({repo_url}/releases/tag/v1.6.2).
 
 On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-## Teleports take two to three seconds instead of ten
+## Sliders keep what you set
 
-A town portal or teleporter used to take exactly ten seconds on every PC, and often textures and objects still appeared in front of you afterwards. Now you arrive as soon as the new area is loaded. We measured 2.0 to 3.2 seconds on one Windows PC with a fast drive. If loading takes longer on yours, the teleport waits, up to the game's ten seconds. On a slower Linux machine the first trip took 3.6 seconds instead of 10.5.
+If you dragged the handle of a number slider under **Options → Revival** and let go, the setting jumped back to its default. The page took one press on the handle for a double-click, which is meant to reset a slider. This has been in every version since v1.6.0-beta3, v1.6.2 included. Dragging now keeps your value.
 
-This works in single player and for your own trips in a multiplayer game that you host. Other players' trips keep the game's own time. To go back, turn off **Options → Revival → Performance → Fast teleports**.
+A double-click still resets a slider, and it now works on the bar as well as on the handle. **If a setting never seemed to stick, please set it again.**
 
-## The settings page
+## Loading screens
 
-- **Changes apply at once.** You see what a setting does while the menu is open. **OK** keeps it, **Cancel** puts back what you had. A few settings wait for **OK**, such as the resolution and the window mode, and the few that need a restart say so.
-- **Presets keep your settings safe.** Before a preset replaces them, your settings are saved as the first free one of your own three presets, and the button becomes **Undo** until you close the menu.
-- **All categories in one list.** Press the name of the category to see them all. The arrows still go one by one.
-- **The menu opens where you left it**, until you close the game.
-- **Default** now says what it stands for, for example **Default: 1**.
-
-## Better picture
-
-- **Smooth leaves, grass, fur and cloth** (on by default). Anti-aliasing used to smooth the edges of models only. Leaves and grass are pictures with holes, and the edges of these holes stayed hard. They are smooth now, and thin twigs no longer break up into dots. It cost no frame rate in our tests. It needs one of the MSAA settings, which are the default. To go back, turn off **Smooth leaves and grass** under **Options → Revival → Image quality**.
-- **Broken World's menus on wide screens** (optional HD artwork). The pictures beside the menu did not match the hall in the middle. They now continue it without a visible seam.
-- **Supersampling is more than twice as fast.** With `AntiAliasing=ssaa4` and contact shadows, two test scenes at 4K on an RTX 4070 went from 143 to 294 and from 120 to 305 frames per second.
+- **The wall goes on to both sides.** With the wide menus, the loading picture used to sit between two painted dragons that did not match it. The wall in the picture now continues across the whole screen, made from the game's own stones while the game runs.
+- **The same without the wide menus** (off by default). Choose **wall** for **Options → Revival → Interface → Loading screen size**.
+- **It keeps its size.** At the end of a multiplayer load the picture could jump small into the top left corner for a moment. On 4:3 screens with the wide menus it was small the whole time.
+- **It is no longer black** when **Resolution** is set below your screen's own.
+- **No flash at the start.** Between the menu and the loading picture there could be a few black or wrong frames.
 
 ## Fixed
 
-- **No hidden limit at the screen's refresh rate.** With the frame rate limit off, or set above the refresh rate, some graphics cards still held the game at the refresh rate in borderless mode. The frame rate limit also changes at once now, even with `maxfps=` in the launch options.
-- **A freeze of about five seconds.** The game could stand still when it stopped its loading thread, because both waited for each other. We found this in the original game's code and could repeat it with a test.
-- **Short standstills while files load.** With **Skip the graphics device lock** on, which is the default since beta 1, the game could stop for a tenth of a second or longer when textures were loaded.
-- **Safer device lock setting.** A few graphics calls did not wait for the loading thread. We found this in a review and do not know whether it caused any crash that a player reported.
-- **Broken World: the host's camera at the start.** The host of a new multiplayer game sometimes began with the camera about 3 m behind the hero. It starts at the normal distance now.
-- **For mod makers: the light of HD models works.** Lighting maps of glTF models never had an effect before.
+- **No flicker behind the Steam overlay.** In borderless mode the game could flicker while the overlay was open, because some frames got the overlay's dark layer twice. Other overlays that work the same way are covered, too.
 
 ## Please test
 
-We tested both games on Windows, on an AMD and an NVIDIA card, in single player and in multiplayer between two copies on one PC. Both also passed a short test on Linux with DXVK. We have not tested a game over the internet, and we started most teleports with a command, not at a teleporter. Reports help most about **teleports**, above all from PCs with a hard disk, and about **the frame rate without a limit** on AMD cards. If you arrive and the area is not complete, or the game freezes, please tell us where you came from and where you went, and send us `scripts\logs\DS2Revival.log` from the game folder.
+We tested both games on Windows, on an AMD and an NVIDIA card, in single player and as the host of a multiplayer game. On Linux with DXVK both games load, and we checked the new loading picture in Dungeon Siege II only. We have not tested exclusive fullscreen, or the loading screen of a player who joins a game that is already running. Reports help most about **settings that do not stay as you set them** and about **loading screens** that look wrong. Please tell us your screen's resolution, and send us `scripts\logs\DS2Revival.log` from the game folder.
 
-**Still in this build from the earlier test builds:** contact shadows that stay behind smoke with every anti-aliasing setting ([v1.6.3-beta7]({repo_url}/releases/tag/v1.6.3-beta7)). Contact shadows that cost far less, above all on NVIDIA cards, and no longer form rings ([v1.6.3-beta6]({repo_url}/releases/tag/v1.6.3-beta6)). Clearer water and ice, no contact shadows over smoke with the default anti-aliasing, a shorter start and two fixes for beta 4 ([v1.6.3-beta5]({repo_url}/releases/tag/v1.6.3-beta5)). The game starts three times as fast, optional cleaner shadows, the preset HD UI and steady motion on PCs that have been on for days ([v1.6.3-beta4]({repo_url}/releases/tag/v1.6.3-beta4)). Faster ground in Broken World and inventory pages that keep every item ([v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3)). The fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
+**Still in this build from the earlier test builds:** teleports in two to three seconds, settings that apply at once, smooth leaves and grass, and no hidden frame rate limit ([v1.6.3-beta8]({repo_url}/releases/tag/v1.6.3-beta8)). Contact shadows that stay behind smoke with every anti-aliasing setting ([v1.6.3-beta7]({repo_url}/releases/tag/v1.6.3-beta7)). Contact shadows that cost far less, above all on NVIDIA cards, and no longer form rings ([v1.6.3-beta6]({repo_url}/releases/tag/v1.6.3-beta6)). Clearer water and ice, no contact shadows over smoke with the default anti-aliasing, a shorter start and two fixes for beta 4 ([v1.6.3-beta5]({repo_url}/releases/tag/v1.6.3-beta5)). The game starts three times as fast, optional cleaner shadows, the preset HD UI and steady motion on PCs that have been on for days ([v1.6.3-beta4]({repo_url}/releases/tag/v1.6.3-beta4)). Faster ground in Broken World and inventory pages that keep every item ([v1.6.3-beta3]({repo_url}/releases/tag/v1.6.3-beta3)). The fix for the crash on the Camera page of the settings, text drawn a line at a time, faster character animation and lighting, and smooth motion without a frame limit ([v1.6.3-beta2]({repo_url}/releases/tag/v1.6.3-beta2)). The graphics device lock is skipped by default, and there are light beams on valuable items, damage per second on weapons, the full-height loading screen and more ([v1.6.3-beta1]({repo_url}/releases/tag/v1.6.3-beta1)).
 
 ## If Windows blocks the plugins
 

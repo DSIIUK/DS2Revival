@@ -149,6 +149,10 @@ inline const char* WorldStateName(int v) {
     return v >= 0 && v < static_cast<int>(sizeof(n) / sizeof(n[0])) ? n[v] : "?";
 }
 
+// The states in which the loading code draws its picture straight onto the back buffer: load_map, loading_map, loaded_map, wait_for_begin (multiplayer: a few
+// frames, or until the other players have loaded; left out until R70, so the small picture showed in the corner) and loading_save_game.
+inline bool ShowsLoadingPicture(int state) { return state == 7 || state == 8 || state == 9 || state == 11 || state == 12; }
+
 // WorldState* of the Steam v2.3 exe and of Broken World (the same table as tools/ds2state.py, keyed by the PE timestamp).
 inline bool ReadWorldState(int* cur, int* pend) {
     __try {

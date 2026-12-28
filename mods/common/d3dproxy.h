@@ -32,6 +32,7 @@ public:
     ULONG STDMETHODCALLTYPE Release() override {
         const LONG n = InterlockedDecrement(&m_ref);
         if (n == 0) {
+            DropClean();
             m_dev->Release();
             delete this;
         }
@@ -56,7 +57,10 @@ public:
     DS2_FWD(HRESULT, CreateAdditionalSwapChain, (D3DPRESENT_PARAMETERS* a, IDirect3DSwapChain9** b), (a, b))
     DS2_FWD(HRESULT, GetSwapChain, (UINT a, IDirect3DSwapChain9** b), (a, b))
     DS2_FWD(UINT, GetNumberOfSwapChains, (), ())
-    DS2_FWD(HRESULT, Reset, (D3DPRESENT_PARAMETERS* a), (a))
+    HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* a) override {
+        DropClean();
+        return m_dev->Reset(a);
+    }
     // The test harness (ds2dev) learns which Presents never reach the screen (idle ones, and the skipped ones below): its picture log counts only what is shown.
     static void NotShown() {
         static const auto fn = [] {
@@ -78,6 +82,9 @@ public:
     //   one, held every game that could do 165 to 236 frames per second at 165.
     // - otherwise (MaxFps=refresh, a slow scene) a skip would cost a whole refresh: a wait for the vertical blank up to kWaitMs, then one blocking Present
     //   (60 Hz, MaxFps=refresh: 7.8 ms to the screen with the wait, 14 ms with skips; Broken World's displayed 1% low 44 with skips).
+    // Overlays (Steam, Discord, RivaTuner, ReShade) hook the system's PresentEx and draw on the back buffer inside every call, also inside one that answers
+    // "queue full". The same frame sent again then had them twice, and what they lay over the game (Steam's dark layer while it is open) made it flicker (R72).
+    // With such a hook there the picture is kept before the first call and put back after each refused one (Overlaid, Send; DS2_FLIP_OVERLAY=0/1 for tests).
     // DS2_FLIP_PRESENT (tests): 0 = the device's blocking Present, 1 = always wait, 2 = FORCEIMMEDIATE blocking, 3 = FORCEIMMEDIATE + DONOTWAIT, 4 = always skip, 5 = the above.
     // DS2_FLIP_QUEUE=1 (tests): the queue takes one frame per refresh, on any card. DS2_FLIP_FREE=0 (tests): without the rule for no frame limit.
     HRESULT STDMETHODCALLTYPE Present(CONST RECT* a, CONST RECT* b, HWND c, CONST RGNDATA* d) override {
@@ -113,6 +120,8 @@ public:
         if (mode == 0) return m_dev->Present(a, b, c, d);
         const DWORD t0 = GetTickCount();
         const bool fast = FasterThanScreen(), free = LimitAboveScreen();
+        m_overlaid = Overlaid();
+        m_kept = false;
         static const int pace = [] {
             char v[8];
             return GetEnvironmentVariableA("DS2_FLIP_PACE", v, sizeof(v)) > 0 ? atoi(v) : 100;
@@ -166,8 +175,65 @@ public:
             if (beat == m_sent) return D3DERR_WASSTILLDRAWING;
             m_sent = beat;
         }
-        return m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+        if (m_overlaid && !m_kept) KeepClean();
+        const HRESULT hr = m_dev->PresentEx(a, b, c, d, D3DPRESENT_DONOTWAIT);
+        if (hr == D3DERR_WASSTILLDRAWING && m_kept) CopyClean(false);
+        return hr;
     }
+    // Something else runs inside PresentEx: its code starts with a jump (an overlay's hook), or it is not the system's own Direct3D (a wrapper such as
+    // ReShade). Looked at in every frame, because overlays come and go while the game runs; whose code it is, is only asked when it changed.
+    bool Overlaid() {
+        static const int test = [] {
+            char v[8];
+            return GetEnvironmentVariableA("DS2_FLIP_OVERLAY", v, sizeof(v)) > 0 ? atoi(v) : -1;
+        }();
+        if (test >= 0) return test != 0;
+        const BYTE* code = (*reinterpret_cast<const BYTE* const* const*>(m_dev))[121];   // IDirect3DDevice9Ex::PresentEx
+        DWORD start = 0;
+        memcpy(&start, code, sizeof(start));
+        if (code == m_presentCode && start == m_presentStart) return m_overlaid;
+        m_presentCode = code, m_presentStart = start;
+        HMODULE owner = nullptr;
+        wchar_t file[MAX_PATH] = {}, system[MAX_PATH] = {};
+        const bool jump = code[0] == 0xE9 || code[0] == 0xEB || (code[0] == 0xFF && code[1] == 0x25);
+        const bool known = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(code), &owner) &&
+                           GetModuleFileNameW(owner, file, MAX_PATH) && GetSystemWindowsDirectoryW(system, MAX_PATH);
+        const bool found = jump || !known || _wcsnicmp(file, system, wcslen(system)) != 0;
+        if (found && !m_overlaid) {
+            static int shown = 0;
+            if (++shown <= 5) ds2::log().Write("flip: another program draws inside Present (%s): a frame that has to be sent again gets its clean picture back first", jump ? "a hook" : "a wrapper");
+        }
+        return found;
+    }
+    void KeepClean() {
+        IDirect3DSurface9* bb = nullptr;
+        if (FAILED(m_dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return;
+        D3DSURFACE_DESC now{}, had{};
+        bb->GetDesc(&now);
+        bb->Release();
+        if (m_clean) m_clean->GetDesc(&had);
+        if (!m_clean || had.Width != now.Width || had.Height != now.Height || had.Format != now.Format) {
+            DropClean();
+            if (FAILED(m_dev->CreateRenderTarget(now.Width, now.Height, now.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &m_clean, nullptr))) m_clean = nullptr;
+        }
+        m_kept = m_clean && CopyClean(true);
+    }
+    bool CopyClean(bool keep) {
+        IDirect3DSurface9* bb = nullptr;
+        if (FAILED(m_dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return false;
+        const HRESULT hr = keep ? m_dev->StretchRect(bb, nullptr, m_clean, nullptr, D3DTEXF_NONE) : m_dev->StretchRect(m_clean, nullptr, bb, nullptr, D3DTEXF_NONE);
+        bb->Release();
+        return SUCCEEDED(hr);
+    }
+    void DropClean() {
+        if (m_clean) m_clean->Release();
+        m_clean = nullptr;
+        m_kept = false;
+    }
+    IDirect3DSurface9* m_clean = nullptr;   // the picture of the frame being sent, without what an overlay draws
+    bool m_overlaid = false, m_kept = false;
+    const BYTE* m_presentCode = nullptr;   // PresentEx as Overlaid() saw it last
+    DWORD m_presentStart = 0;
     LONGLONG m_sent = 0;   // (DS2_FLIP_QUEUE)
     // True when the time since the last call of Present is under 70% of a refresh. (The refresh rate is read once per 4096 frames.)
     bool FasterThanScreen() {
@@ -361,6 +427,7 @@ public:
     DS2_FWD(HRESULT, CreateDepthStencilSurfaceEx,
             DS2_P((UINT a, UINT b, D3DFORMAT c, D3DMULTISAMPLE_TYPE d, DWORD e, BOOL f, IDirect3DSurface9** g, HANDLE* h, DWORD i)), (a, b, c, d, e, f, g, h, i))
     HRESULT STDMETHODCALLTYPE ResetEx(D3DPRESENT_PARAMETERS* a, D3DDISPLAYMODEEX* b) override {
+        DropClean();
         m_rendered = 1;   // (a new chain: its first Present always goes out)
         return m_dev->ResetEx(a, b);
     }

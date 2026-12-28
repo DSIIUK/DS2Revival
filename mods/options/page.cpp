@@ -1175,9 +1175,50 @@ void CommitChoice(Row& r) {
 }
 // A double-click on a slider (track or thumb) puts the setting back to its default. Seen by the message hook, done at the next frame
 // (after the click's own move of the slider, so the end result is the default).
-int g_dblSlot = -1, g_dblArmed = -1;
+// One press reaches every window under the pointer (the slider's handle, its bar, the page behind them), so messages are gathered into
+// presses first: counted one by one, a single press on the handle was a double-click, and every drag of it ended in the default (R73).
+struct Press {
+    int slot = -1;        // the slider pressed on, -1 = something else
+    DWORD at = 0;
+    int x = 0, y = 0;     // in interface units
+    bool click = false;   // released where it was pressed, not dragged
+};
+Press g_press, g_pressBefore;
+bool g_pressHeld;
+int g_dblSlot = -1;
 DWORD g_dblAt;   // when the second click was released; the reset waits kDblSettleMs so the click's own slider move (it can arrive a frame later) is over
 constexpr DWORD kDblSettleMs = 300;
+void MouseAt(int* x, int* y) {
+    static auto mx = Export<ThisInt_t>("?GetMouseX@UIShell@@QBEHXZ"), my = Export<ThisInt_t>("?GetMouseY@UIShell@@QBEHXZ");
+    void* shell = Shell();
+    *x = mx && shell ? mx(shell) : 0;
+    *y = my && shell ? my(shell) : 0;
+}
+bool SamePlace(int x, int y, const Press& p) { return std::abs(x - p.x) <= 4 && std::abs(y - p.y) <= 4; }
+void NotePress(int slot) {   // a press message; slot = the slider the window belongs to, or -1
+    const DWORD now = GetTickCount();
+    if (!g_pressHeld || now - g_press.at > 50) {   // a new press (the messages of one press come together; the time is for a release that was never seen)
+        g_pressBefore = g_press;
+        g_press = Press();
+        g_press.at = now;
+        MouseAt(&g_press.x, &g_press.y);
+        g_pressHeld = true;
+        g_dblSlot = -1;   // a new press before the reset is done: the player goes on, nothing is reset
+    }
+    if (slot >= 0) g_press.slot = slot;
+}
+void NoteRelease() {   // two clicks on one slider in the same place within the system's double-click time, neither of them a drag
+    if (!g_pressHeld) return;
+    g_pressHeld = false;
+    int x, y;
+    MouseAt(&x, &y);
+    g_press.click = SamePlace(x, y, g_press);
+    const Press& b = g_pressBefore;
+    if (g_press.slot < 0 || !g_press.click || !b.click || b.slot != g_press.slot || g_press.at - b.at > GetDoubleClickTime() || !SamePlace(b.x, b.y, g_press)) return;
+    g_dblSlot = g_press.slot;
+    g_dblAt = GetTickCount();
+    g_press = Press();   // (a third click is the first of the next pair)
+}
 void ResetSliderToDefault(int slot) {
     Slot& s = g_slots[slot];
     if (s.row < 0 || GreyReason(s.row)) return;
@@ -1338,16 +1379,12 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
             }
         }
         if (m[0] == 3 && g_tipUp) { HideTip(); g_tipClick = true; }
-        if (m[0] == 4 && g_dblArmed >= 0) { g_dblSlot = g_dblArmed; g_dblArmed = -1; g_dblAt = GetTickCount(); }
-        if (m[0] == 3) {   // a press: two on the same slider's track or thumb within the system's double-click time = reset to default
-            static int lastSlot = -1;
-            static DWORD lastAt;
+        if (m[0] == 4) NoteRelease();
+        if (m[0] == 3) {
             int hit = -1;
             for (int i = 0; i < kSlots; ++i)
                 if (g_slots[i].row >= 0 && g_slots[i].slider && (window == g_slots[i].slider || window == g_slots[i].st) && gen::kRows[g_slots[i].row].kind == gen::kNumber) hit = i;
-            const DWORD now = GetTickCount();
-            if (hit >= 0 && hit == lastSlot && now - lastAt <= GetDoubleClickTime()) { g_dblArmed = hit; lastSlot = -1; }   // done when the button is released: the click's own move of the slider comes with the release
-            else { lastSlot = hit; lastAt = now; }
+            NotePress(hit);
         }
         if (m[0] == 9) {
             for (Slot& s : g_slots) {
@@ -1533,6 +1570,8 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
         std::snprintf(n, sizeof(n), "slot%d_track", i); one(n, g_slots[i].slider);
         std::snprintf(n, sizeof(n), "slot%d_unit", i); one(n, g_slots[i].valText);
     }
+    static auto mx = Export<ThisInt_t>("?GetMouseX@UIShell@@QBEHXZ"), my = Export<ThisInt_t>("?GetMouseY@UIShell@@QBEHXZ");
+    if (mx && my) ds2::log().Write("revivalui: rect mouse %d %d (0x0)", mx(shell), my(shell));   // (where the harness's pointer is, for its scale)
     one("ok", g_find(shell, "button_ok", "options")); one("cancel", g_find(shell, "button_cancel", "options")); one("tab_revival", g_tab);
 }
 void BumpSlider(const Slot& s) {   // test only: a slider moves one position first, as the pad's Right does

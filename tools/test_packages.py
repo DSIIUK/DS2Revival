@@ -77,7 +77,7 @@ class Packages(unittest.TestCase):
     def test_wide_panels(self):
         import struct
         with zipfile.ZipFile(DIST / 'DS2Revival-HD.zip') as hd:
-            for scope, name, w, h in [('both', 'book', 2172, 724), ('bw', 'hall', 1696, 768)]:
+            for scope, name, w, h in [('bw', 'hall', 1696, 768)]:
                 path = f"Mods/{HD_MODS[scope]}/art/revival/menus/{name}.bmp"
                 data = hd.read(path)
                 self.assertEqual(data[:2], b'BM', path)

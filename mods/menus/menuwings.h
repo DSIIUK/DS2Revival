@@ -2,7 +2,7 @@
 // hall.bmp: 1696x768 = the hall continued to the left (columns 0..847) and to the right (848..1695), painted for exactly the texels beside the game's
 // picture (its rows 256..1023), so the walls, the ledge and the rune band run on and the join cannot be seen. Any other size is not used.
 // Included in bwbackdrop.cpp, inside its private namespace.
-constexpr wchar_t kHallArt[] = L"Mods\\DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp", kBookArt[] = L"Mods\\DS2Revival-HD\\art\\revival\\menus\\book.bmp";
+constexpr wchar_t kHallArt[] = L"Mods\\DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp";
 // <game>\name: the shared ASI lives in <game>\scripts for both editions.
 bool ArtPath(const wchar_t* name, wchar_t (&path)[MAX_PATH]) {
     HMODULE self = nullptr;
@@ -62,7 +62,7 @@ struct ArtFile {
         return texture;
     }
 };
-ArtFile g_hall, g_book;
+ArtFile g_hall;
 bool g_painted = false;
 bool g_panorama = false;
 struct Surface {
@@ -204,7 +204,7 @@ bool Snapshot(IDirect3DDevice9* d, IDirect3DSurface9* bb, const D3DSURFACE_DESC&
     }
     return SUCCEEDED(d->StretchRect(bb, nullptr, g_frameSurf, nullptr, D3DTEXF_NONE));
 }
-void EdgeFade(const Surface& a, float x, float y, float w, float h, float u, float v, float du, float dv, bool right) {
+void EdgeFade(const Surface& a, float x, float y, float w, float h, float u, float v, float du, float dv, bool right, DWORD rgb = 0xffffff) {
     // Fade into the unmodified panel, sampling only static portions of the loading artwork.
     IDirect3DDevice9* d = a.dev;
     d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
@@ -212,25 +212,31 @@ void EdgeFade(const Surface& a, float x, float y, float w, float h, float u, flo
     d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
     d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-    const DWORD c = right ? 0x00ffffff : 0xffffffff, e = right ? 0xffffffff : 0x00ffffff;
+    const DWORD c = right ? rgb : rgb | 0xff000000, e = right ? rgb | 0xff000000 : rgb;
     float x0 = a.ox + x * a.sx - .5f, x1 = x0 + w * a.sx, y0 = a.oy + y * a.sy - .5f, y1 = y0 + h * a.sy;
     float l = (a.tu + u) / a.uw, r = (a.tu + u + du) / a.uw, t = (a.tv + v) / a.vh, b = (a.tv + v + dv) / a.vh;
     const Vtx q[] = {{x0, y0, 0, 1, c, l, t}, {x1, y0, 0, 1, e, r, t}, {x0, y1, 0, 1, c, l, b}, {x1, y1, 0, 1, e, r, b}};
     d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vtx));
     d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
+#include "loadwall.h"
+// The loading screen: the game's 800 x 600 picture in the middle at the screen's height, its wall beside it.
 void Book(IDirect3DDevice9* d, float w, float h, float cx, float cy) {
     float scale = h / 600.f, pad = .5f * (w / scale - 800);
     Surface s{d, pad * scale, 0, scale, scale, w, h, cx - 400, cy - 300};
-    auto painting = g_painted ? g_book.Get(d, kBookArt, 2172, 724) : nullptr;
-    if (painting) {
-        d->SetTexture(0, painting);
-        float k = std::max(h / 724.f, w / 2172.f);
-        Surface alt{d, 0, (h - 724 * k) * .5f, k, k, 2172, 724, 0, 0};
-        float half = w / (2 * k);
-        alt.Panel(0, 0, half, 724, 0, 0, half, 724);
-        alt.Panel(half, 0, half, 724, 2172 - half, 0, half, 724);
+    if (IDirect3DTexture9* wall = g_wall.Get(d)) {
+        DrawWall(s, wall, pad);
+        // The game's picture over it, faded in where its own dark edge ends: there the wall below shows the same stones.
         d->SetTexture(0, g_frameTex);
+        s.Panel(86, 0, 624, 600, 86, 0, 624, 600);
+        EdgeFade(s, 58, 0, 28, 600, 58, 0, 28, 600, true);
+        EdgeFade(s, 710, 0, 28, 600, 710, 0, 28, 600, false);
+        // The dark edge itself moves out to the screen's sides.
+        d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+        const float rim = std::min(56.f, pad);
+        EdgeFade(s, -pad, 0, rim, 600, 0, 0, 1, 1, false, 0);
+        EdgeFade(s, 800 + pad - rim, 0, rim, 600, 0, 0, 1, 1, true, 0);
+        d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     } else {
         // Fold narrow, unlettered strips of the illuminated border around
         // their own edges. The rails stay level and share exact end samples.
@@ -247,14 +253,10 @@ void Book(IDirect3DDevice9* d, float w, float h, float cx, float cy) {
             }
         }
         s.Panel(104, 0, 592, 600, 104, 0, 592, 600);
-        return;
     }
-    s.Panel(90, 0, 620, 600, 90, 0, 620, 600);
-    EdgeFade(s, 0, 0, 90, 600, 0, 0, 90, 600, true);
-    EdgeFade(s, 710, 0, 90, 600, 710, 0, 90, 600, false);
 }
 bool MakeLoading(IDirect3DDevice9* d, int shellW, int shellH, bool cornerPanel) {
-    if (!g_panorama || !d || g_restoreFrame) return false;
+    if (!d || g_restoreFrame) return false;
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return false;
     D3DSURFACE_DESC bd{};
@@ -273,8 +275,9 @@ bool MakeLoading(IDirect3DDevice9* d, int shellW, int shellH, bool cornerPanel) 
             d->SetViewport(&vp);
             SetCommonStates(d, g_frameTex);
             ClampArt(d);
-            Book(d, float(bd.Width), float(bd.Height), cornerPanel ? shellW * .5f : bd.Width * .5f,
-                 cornerPanel ? shellH * .5f : bd.Height * .5f);
+            int areaW = shellW, areaH = shellH;
+            if (!cornerPanel) widescreen::GameArea(d, bd, &areaW, &areaH);
+            Book(d, float(bd.Width), float(bd.Height), areaW * .5f, areaH * .5f);
             g_restoreFrame = true;
             d->SetRenderTarget(0, prev);
             static int seen = 0;

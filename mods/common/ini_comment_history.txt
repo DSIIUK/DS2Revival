@@ -3066,3 +3066,26 @@
 ; Text values (paths, host names, key names) and developer switches are not on the page: edit this file for them.
 ; 0 = no tab (the Options menu stays the game's own).
 ; The page is English; with a Polish game the category names, buttons and the most used labels are Polish (the explanations stay English).
+
+; Choose a backdrop for wide menus in Broken World.
+; bars = keep the original 4:3 menu with MenuBars.
+; hall = build side aisles from the original hall's stonework.
+; painted = use optional DS2Revival-HD artwork for the hall.
+; Missing artwork falls back to the game's own textures.
+; blur = place a blurred copy behind the original hall.
+; mirror = reflect the hall at each edge.
+; edge = stretch the outer edges.
+
+; The loading screen at the size of the screen (Dungeon Siege II and Broken World, any Mode and any HudScale).
+; The game draws its loading picture as a fixed panel (800x600) in the middle of the screen, which HudScale enlarges by a whole number only.
+; It does nothing where the game's window is no bigger than that panel (Mode=window and Mode=off at the game's own size): the log says so.
+; off = the game's panel, enlarged by HudScale.
+; wall = the picture at the full height of the screen, and the wall behind it goes on to both sides, built from the game's own stones.
+; black = the panel enlarged to the full height of the screen, in the middle, with black beside it.
+; blur = the same, with a dark, blurred, mirrored glow of the picture beside it.
+; The picture is enlarged from what the game has just drawn on your PC; nothing is stored, and no detail is added to it.
+
+; The painted side panels of the optional DS2Revival-HD.zip in Broken World's main menu (Mode=borderless only).
+; 1 = on when DS2Revival-HD.zip is installed (default): both games' menus are drawn wide at your screen's resolution, Broken World's with these panels, whatever WideMenus, NativeMenus and WideMenusBackdrop say.
+; 0 = the menus as those three settings say.
+; Without DS2Revival-HD.zip it does nothing.

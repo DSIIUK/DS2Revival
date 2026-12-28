@@ -51,7 +51,7 @@ const HdPack& CheckHdPack() {
     g_pack = HdPack{};
     const std::string mods = Game() + "\\Mods\\";
     const bool bw = ds2::ExeKind() == ds2::Exe::BrokenWorld;
-    g_pack.panels = IsFile(mods + (bw ? "DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp" : "DS2Revival-HD\\art\\revival\\menus\\book.bmp"));
+    g_pack.panels = bw ? IsFile(mods + "DS2Revival-HD-BW\\art\\revival\\menus\\hall.bmp") : IsDir(mods + "DS2Revival-HD");   // (Dungeon Siege II has no painted panel of its own)
     // one picture of each part stands for all of them: they are always packed together
     g_pack.portraits = IsFile(mods + "DS2Revival-HD\\art\\revival\\portraits\\m_i_p-e-drevin.bmp") &&
                        (!bw || IsFile(mods + "DS2Revival-HD-BW\\art\\revival\\portraits\\m_i_p-e-drevin.bmp"));
