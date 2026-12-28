@@ -3169,3 +3169,7 @@
 ; The settings black and blur of LoadingFit show no wall, so they show no dragons either.
 ; The wider the screen, the more of them you see: at 21:9 all of it, at 16:9 the head, a claw and part of the tail.
 ; Without DS2Revival-HD.zip it does nothing.
+
+; Broken World: on some graphics cards (seen with AMD) many characters have no shadow, or only their shiny armour has one.
+; 1 = fixed;
+; 0 = the game's own shadows.

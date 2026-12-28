@@ -1,47 +1,24 @@
-# DS2 Revival {tag} · More room at the Inn, auto-engage, dragons on the loading screen and four game bugs
+# DS2 Revival {tag} · Missing shadows in Broken World on AMD graphics cards
 
-This is a test build, and this page lists what changed since [v1.6.3]({repo_url}/releases/tag/v1.6.3). To go back, extract v1.6.3 over it. Before you do that in Dungeon Siege II, read the warning at **Places in the Inn**. Please report problems.
+This is a test build, and this page lists what changed since [v1.6.4-beta1]({repo_url}/releases/tag/v1.6.4-beta1). To go back to the last full release, extract [v1.6.3]({repo_url}/releases/tag/v1.6.3) over it. Before you do that in Dungeon Siege II, read the warning at **Places in the Inn** on the [page of beta 1]({repo_url}/releases/tag/v1.6.4-beta1). Please report problems.
 
 **Install or update** by extracting the contents of [DS2Revival.zip]({repo_url}/releases/download/{tag}/DS2Revival.zip) beside `DungeonSiege2.exe` in your Steam game folder. Allow replacement of the previous Revival files. Your `DS2Revival.ini` stays in place. Broken World is optional and requires your own copy.
 
-**The optional HD artwork has a new picture: the dragons on the loading screen.** To see them, download it again and extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder. The portraits and the menu picture in it are the same as in v1.6.3.
+**The optional HD artwork** has no new pictures. If you have it from beta 1, you do not need to download it again. If you want to add it, or if yours is from v1.6.3 and you want the dragons on the loading screen, extract [DS2Revival-HD.zip]({repo_url}/releases/download/{tag}/DS2Revival-HD.zip) into the same folder.
 
 On Linux or Steam Deck, set Steam Launch Options to `WINEDLLOVERRIDES="version=n,b" %command%`.
 
-## New options
+## Fixed: characters without a shadow
 
-All of these are under **Options → Revival** and work without a restart, in both games, in single player and in multiplayer.
+In Broken World on an AMD graphics card, many characters had no shadow, or only a part of one. Fighters in shiny armour had one, while archers, mages and many people in town did not.
 
-- **Places in the Inn** (20 by default). The Inn takes up to 100 party members and pets instead of 20. Turning the number down later loses nobody. Careful with Dungeon Siege II without DS2 Revival: if you open such a party there and save, everyone above 20 is gone. Broken World keeps them all.
-- **Attack by itself**, also known as auto-engage (off by default). The character you control attacks enemies nearby when it has nothing to do, as your companions do. Your own orders always come first, and it keeps quiet while you talk to somebody or hold a healing spell. In a multiplayer game only you need it. This is for everybody who misses the "Auto Engage" script mods; it changes no game files, so it works together with other mods.
-- **Drink health below** and **Drink mana below** (off by default). The character you control drinks a potion by itself at the percentage you choose, with or without auto-engage.
+This is a bug of the original game. When it draws a shadow, it asks for a second picture that only shiny armour has. AMD's driver answers "nothing here" for everything else, and so cloth, faces and many weapons were left out. Now every part of a character is in its shadow. Dungeon Siege II does not have this bug, and nothing changes there. Thanks to Artyom for the report.
 
-## Dragons on the loading screen
+- **It is on by default.** To compare, switch **Options → Revival → Game fixes → Missing shadows** while you play.
+- **The game decides who has a shadow.** If you want one for everybody and not only for your party, set **Options → Video → Shadows** to **All Complex**.
+- **We tested it on an AMD card.** We have not tried it on NVIDIA and Intel cards or on Linux. If a shadow is missing or looks wrong there, please tell us which graphics card you have.
 
-With the optional HD artwork, a dragon is carved into the wall on each side of the loading picture, in both games. An earlier version had painted dragons there, and they did not match the picture in the middle. These have its colour and its light, and they are part of the same wall. The game's own picture in the middle is unchanged. It is shown at the full height of the screen. At 21:9 you see all of them, at 16:9 the head, a claw and part of the tail.
-
-The dragons are painted with an AI image tool. They are new, not a sharper copy of something in the game. To turn them off, use **Options → Revival → HD features → Loading screen dragons**. Without the HD artwork the loading screen stays as it is.
-
-## Find a setting
-
-**Options → Revival** has a search box. Type a word or two, for example "shadow" or "fps", and you see the matching settings of all categories. Esc or the X brings you back to where you were.
-
-## Game bugs fixed
-
-Each of these is in the original game, and each has a switch under **Options → Revival** if you want the old behaviour.
-
-- **Broken World: buying a pet crashed the game for a player who had joined.** The party panel worked with a place that the new pet did not have yet.
-- **The Archmage could become invincible for ever.** If you left the fight and came back more than ten minutes later, his shield crystals were gone, and with them the only way to end his shield. They now stay. Thanks to everyone who reported it.
-- **Grasping Vines did not hold enemies that run away.** They ran 3 to 15 metres with "Immobilized" over their heads. Now they stand.
-- **Broken World: the Blood Assassin's Rune of Blood did melee damage** where the Ranger's powers do ranged damage, so enemies resisted it with the wrong resistance.
-
-## Our own bug fixed
-
-- **The wall on the loading screen in the plain window mode.** With **Loading screen size** set to **Full height, wall**, `Mode=off` and the interface size off, the wall was only there for a moment. It stays now.
-
-## Not tested yet
-
-A game over the internet, more than two players, and Intel graphics. If you play the Archmage fight on Elite or use Grasping Vines in a multiplayer game, please tell us how it went.
+Still in this build from the earlier test build: more places in the Inn, auto-engage, dragons on the loading screen, a search box for the settings and four game bugs ([v1.6.4-beta1]({repo_url}/releases/tag/v1.6.4-beta1)).
 
 ## If Windows blocks the plugins
 
