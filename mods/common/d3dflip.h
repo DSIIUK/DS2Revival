@@ -868,6 +868,7 @@ inline bool CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND fo
     }
     pp->BackBufferWidth = fp.BackBufferWidth;
     pp->BackBufferHeight = fp.BackBufferHeight;
+    thr::Init(dev);
     auto* proxy = new ProxyDevice(dev);   // (the wrapper holds the reference CreateDeviceEx returned)
     g_dev = proxy;
     *out = proxy;

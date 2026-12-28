@@ -110,7 +110,8 @@ ds2::VtableHook g_levelDesc(17, reinterpret_cast<void*>(HookLevelDesc)), g_getSu
 __declspec(thread) int t_direct = 0;   // this (other) thread is making a runtime call itself: what the runtime and the plugins below call back into passes straight through
 
 bool OnMain() { return GetCurrentThreadId() == g_mainTid; }
-bool OffThread() { return !OnMain() && !t_direct; }
+const ds2::d3dhub::Api* g_holder = nullptr;   // [Display] DeviceThread: the hub's second thread makes the main thread's calls, it is not the loader
+bool OffThread() { return !OnMain() && !t_direct && !(g_holder && *g_holder->deviceThreadId == GetCurrentThreadId()); }
 
 // The gate. While the main thread is inside a hooked Direct3D call (g_inside) no other thread enters the runtime, and while another thread is inside
 // (g_direct) the main thread waits at the door of its next hooked call. The main thread passes the door thousands of times per frame, the other side a few
@@ -411,6 +412,7 @@ bool BeginDirect(bool force = false, int waits = 0) {
     }
     if (outside || force) {
         ++g_directs;
+        if (g_holder) g_holder->HoldDeviceThread(true);
         g_loaderIn.store(1, std::memory_order_seq_cst);
         static const DWORD slow = [] {   // tests: stay inside this many ms longer, so that a missing guard shows
             char v[8];
@@ -429,6 +431,7 @@ bool BeginDirect(bool force = false, int waits = 0) {
 }
 void EndDirect() {
     --t_direct;
+    if (g_holder) g_holder->HoldDeviceThread(false);
     g_loaderIn.store(0, std::memory_order_seq_cst);
     g_direct.store(0, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_directLock);
@@ -1190,6 +1193,7 @@ void InstallTextureFill() {
         ds2::log().Write("SKIP SkipDeviceLock: the Direct3D hooks it needs are not all available (0x%lX of 0x%lX)", static_cast<unsigned long>(have), static_cast<unsigned long>(need));
         return;
     }
+    if (ds2::d3dhub::HasHold(hub)) g_holder = hub;
     hub->SetSingleThread(true);
     g_active = true;
     ds2::log().Write("SkipDeviceLock: on (the device has no global lock; the texture loader's calls go through the main thread)%s", g_check ? " [check mode]" : "");

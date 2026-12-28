@@ -785,7 +785,7 @@ void ResolveDepthResz(IDirect3DDevice9* dev) {
 bool TakeDepth(IDirect3DDevice9* dev) {
     if (g_msDepth == DepthSource::Resz) ResolveDepthResz(dev);
     if (g_msDepth != DepthSource::NvApi && g_msDepth != DepthSource::Copy) return true;
-    const int status = g_msDepth == DepthSource::Copy ? static_cast<int>(depthcopy::Copy(dev)) : nvdepth::Copy();
+    const int status = g_msDepth == DepthSource::Copy ? static_cast<int>(depthcopy::Copy(dev)) : nvdepth::Copy(dev);
     if (status == 0) return true;
     ds2::log().Write("post: SSAO: the depth copy (%s) failed (%d), repeating the depth-writing draws from the next frame", kDepthSource[static_cast<int>(g_msDepth)], status);
     nvdepth::Release();

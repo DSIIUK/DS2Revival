@@ -285,6 +285,7 @@ unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 
 
 // When a change is seen, for the last help line and the tooltip.
 const char* WhenText(const Row& r) {
+    if (NoEffectHere(r.ref)) return T("It has no effect on this PC, see the help.");
     if (NeedsRestart(r.ref)) return T(r.changed ? "OK saves it. It applies at the next game start." : "Saved. Restart the game to apply it.");
     if (r.g->cls == gen::kLive) {
         if (*r.g->when) return T(r.g->when);
@@ -388,7 +389,7 @@ bool g_untried;       // a choice changed and the plugins have not been asked si
 DWORD g_chosenAt;
 void Chosen() { g_untried = true; g_chosenAt = GetTickCount(); }
 void Give(Row& r, const std::string& value) {
-    if (AskPlugins(r.g->section, r.g->key, value.c_str()) == 1) r.tried = true;
+    if (AskPlugins(r.g->section, r.g->key, value.c_str()) > 0) r.tried = true;
     r.shown = value;
 }
 void TryOut() {
@@ -404,7 +405,7 @@ void TakeBack(Row& r) {
     const bool tried = r.tried;
     const int res = AskPlugins(r.g->section, r.g->key, was.c_str());
     r.shown = was;
-    if (res != 1 && !tried) SetNeedsRestart(r.ref, r.neededRestart);   // no plugin ever took the other value: nothing has changed
+    if (res <= 0 && !tried) SetNeedsRestart(r.ref, r.neededRestart);   // no plugin ever took the other value: nothing has changed
 }
 // The typed text becomes the row's value: digits only, clamped to 0..2000, shown clamped. Only while the row is on its Custom button
 // (a text left over in the hidden box is never taken).

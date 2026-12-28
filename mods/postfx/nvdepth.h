@@ -49,8 +49,11 @@ inline bool Native(IUnknown* object) {
     return n && n < std::size(path) && w && w < std::size(windows) && _wcsnicmp(path, windows, w) == 0 && path[w] == L'\\';
 }
 
-// Before the two surfaces are let go of, and so before a device reset.
+// Before the two surfaces are let go of, and so before a device reset. GetDevice is asked for its side effect only: with [Display] DeviceThread it waits until the
+// second thread has made its calls, and the driver is not called from two threads.
 inline void Release() {
+    IDirect3DDevice9* d = nullptr;
+    if (g_from && SUCCEEDED(g_from->GetDevice(&d)) && d) d->Release();
     if (g_from) g_unregister(g_from);
     if (g_to) g_unregister(g_to);
     g_from = nullptr, g_to = nullptr, g_real = nullptr;
@@ -77,6 +80,10 @@ inline bool Use(IDirect3DSurface9* from, IDirect3DTexture9* to) {
     return no("the driver does not take the depth buffer");
 }
 
-inline int Copy() { return g_stretch(g_real, g_from, nullptr, g_to, nullptr, D3DTEXF_POINT); }
+// The driver is called past our wrapper: with [Display] DeviceThread the calls before this one must have been made (any call that asks the device something waits for them).
+inline int Copy(IDirect3DDevice9* dev) {
+    dev->TestCooperativeLevel();
+    return g_stretch(g_real, g_from, nullptr, g_to, nullptr, D3DTEXF_POINT);
+}
 
 }  // namespace nvdepth

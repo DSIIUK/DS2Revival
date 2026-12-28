@@ -100,10 +100,18 @@ struct Api {
     // The game's device without D3DCREATE_MULTITHREADED ([Fixes] SkipDeviceLock). Only for the plugin that keeps the game's texture loader thread off the
     // device (mods/performance/texfill.cpp), after its own hooks are registered. Check `size` before calling.
     void (*SetSingleThread)(bool on);
+    // [Display] DeviceThread and its probe (d3dthread.h): 1 = done, 2 = it has no effect on this PC, -1 = not now. Check `size` before calling.
+    int (*DeviceThread)(const char* key, const char* value);
+    // For the texture loader's gate (texfill.cpp): stops and continues the second thread; its id (0 = none).
+    void (*HoldDeviceThread)(bool on);
+    const volatile DWORD* deviceThreadId;
 };
 inline bool HasReuse(const Api* api) { return api && api->size >= offsetof(Api, SetReuseDevice) + sizeof(void*) && api->SetReuseDevice; }
 inline bool HasFlip(const Api* api) { return api && api->size >= offsetof(Api, SetFlipModel) + sizeof(void*) && api->SetFlipModel; }
 inline bool HasSingleThread(const Api* api) { return api && api->size >= offsetof(Api, SetSingleThread) + sizeof(void*) && api->SetSingleThread; }
+
+inline bool HasHold(const Api* api) { return api && api->size >= offsetof(Api, deviceThreadId) + sizeof(void*) && api->HoldDeviceThread && api->deviceThreadId; }
+inline bool HasDeviceThread(const Api* api) { return api && api->size >= offsetof(Api, DeviceThread) + sizeof(void*) && api->DeviceThread; }
 
 namespace impl {
 
@@ -766,7 +774,22 @@ inline void SetFlipModel(bool on) {
 
 inline void SetSingleThread(bool on) { g_singleThread = on; }
 
-inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel, SetSingleThread};
+inline int DeviceThread(const char* key, const char* value) {
+    if (_stricmp(key, "DeviceThread") == 0) {   // (before the device is made or while the game runs)
+        const bool on = atoi(value) != 0;
+        if (on && !flip::g_wanted) {
+            ds2::log().Write("d3dthread: DeviceThread has no effect: the game has no flip-model device");
+            return 2;
+        }
+        return flip::thr::Want(on);
+    }
+    if (!flip::g_dev) return -1;
+    if (_stricmp(key, "DeviceThreadStats") == 0) return flip::thr::LogStats(), 1;
+    if (_stricmp(key, "DeviceThreadProbe") == 0) return flip::thr::g_probe ? flip::thr::ProbeAsk(value), 1 : -1;
+    return 0;
+}
+
+inline Api g_api = {kApiVersion, sizeof(Api), Register, SetRevalidate, nullptr, SetReuseDevice, SetFlipModel, SetSingleThread, DeviceThread, flip::thr::Hold, &flip::thr::g_workerTid};
 
 }  // namespace impl
 

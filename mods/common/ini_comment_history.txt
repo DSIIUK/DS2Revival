@@ -3089,3 +3089,25 @@
 ; 1 = on when DS2Revival-HD.zip is installed (default): both games' menus are drawn wide at your screen's resolution, Broken World's with these panels, whatever WideMenus, NativeMenus and WideMenusBackdrop say.
 ; 0 = the menus as those three settings say.
 ; Without DS2Revival-HD.zip it does nothing.
+
+; A town portal or teleporter takes ten seconds in the original game, on every PC, and most of that time nothing is loaded any more.
+; 1 = you arrive as soon as the new area is loaded: about two seconds, with nothing left to appear in front of you.
+; It works in single player and in multiplayer: for the host, and for everyone who joins with DS2 Revival when the host has it, too.
+; Everyone else keeps the game's ten seconds, and a journey with a travel picture keeps its own time.
+; 0 = the game's ten seconds.
+
+; An experiment, off by default.
+; 1 = a second processor thread makes the game's Direct3D calls, so that the main thread has less to do; it needs FlipModel=1 and a processor with a free core.
+; 0 = the main thread makes them, as the game does.
+
+; An experiment, off by default.
+; 1 = a second processor thread makes the game's Direct3D calls, so that the main thread has less to do; it needs FlipModel=1 and at least 4 logical processors.
+; 0 = the main thread makes them, as the game does.
+
+; More frames per second where the processor is the limit: a second processor thread makes the game's drawing calls, so that the game's main thread has less to do.
+; New, and off by default until more players have tried it.
+; Where the graphics card is the limit it gains nothing.
+; It needs FlipModel=1 with Mode=borderless or Mode=window, Windows' own Direct3D 9 (not DXVK, Wine or Proton) and a processor with at least 4 logical cores.
+; Without them it does nothing, and the log says why.
+; 1 = on.
+; 0 = off: the main thread makes the calls, as the game does (default).

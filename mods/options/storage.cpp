@@ -9,6 +9,7 @@ namespace {
 
 using Live_t = int(__stdcall*)(const char* section, const char* key, const char* value);
 std::set<std::string> g_restartRows;   // rows saved but not applied in the running game (a restart is needed), by "Section.Key"
+std::set<std::string> g_uselessRows;   // rows whose value a plugin took although it cannot work on this PC
 int CallLive(Live_t fn, const char* section, const char* key, const char* value) {   // (no objects here: __try)
     __try { return fn(section, key, value); } __except (PassAv(GetExceptionCode())) { return -2; }
 }
@@ -46,6 +47,7 @@ bool PutSettings(const Changes& changes) {
 
 void MarkRestart(const std::string& ref) { g_restartRows.insert(ref); }
 bool NeedsRestart(const std::string& ref) { return g_restartRows.count(ref) != 0; }
+bool NoEffectHere(const std::string& ref) { return g_uselessRows.count(ref) != 0; }
 void SetNeedsRestart(const std::string& ref, bool needs) {
     if (needs) g_restartRows.insert(ref);
     else g_restartRows.erase(ref);
@@ -53,8 +55,8 @@ void SetNeedsRestart(const std::string& ref, bool needs) {
 
 
 // Asks every loaded Revival plugin (every module of the process that exports DS2ApplyLiveSetting; the first non-zero answer wins).
-// 1 = applied now, -1 = the plugin owns the key but a restart is needed, 0 = no plugin took it. Rows that did not get a 1 are
-// remembered in g_restartRows: the help line of such a row says that a restart is needed, whatever the row's class says.
+// 1 = applied now, 2 = taken, but it cannot work on this PC (the plugin's log line says why, the page says so), -1 = the plugin owns the key but a restart is
+// needed, 0 = no plugin took it. Rows that got neither 1 nor 2 are remembered in g_restartRows: the help line of such a row says that a restart is needed, whatever the row's class says.
 __declspec(noinline) int AskPlugins(const char* section, const char* key, const char* value) {
     int answer = 0;
     const bool everyone = !_stricmp(key, "HdFeatures");   // more than one plugin has a part in it: ask them all, the worst answer counts
@@ -75,7 +77,8 @@ __declspec(noinline) int AskPlugins(const char* section, const char* key, const 
     CloseHandle(snap);
     if (!answer) ds2::log().Write("revivalui: live [%s] %s=%s -> no plugin took it", section, key, value);
     const std::string ref = std::string(section) + "." + key;
-    if (answer == 1) g_restartRows.erase(ref); else g_restartRows.insert(ref);
+    if (answer > 0) g_restartRows.erase(ref); else g_restartRows.insert(ref);
+    if (answer == 2) g_uselessRows.insert(ref); else g_uselessRows.erase(ref);
     return answer;
 }
 

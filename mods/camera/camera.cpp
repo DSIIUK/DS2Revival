@@ -606,6 +606,7 @@ void InstallCamera(const ds2::Ini& ini) {
 // the hook puts the game's own value back when a value goes off), [Camera] FogDistance by HookFogNearFar at every fog update.
 namespace widescreen {
 int ApplyLiveMaxFps(const char* value);   // display.cpp
+int ApplyLiveDeviceThread(const char* key, const char* value);   // display.cpp
 namespace wideinv { bool Complete(); }   // wideinv.cpp
 int ApplyLiveDisplay(const char* key, const char* value);   // display.cpp (Resolution, Mode)
 namespace photo { int ApplyLive(const char* key, const char* value); }   // photo.cpp
@@ -686,6 +687,7 @@ extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* ke
             return r == 1 && std::atoi(value) && !widescreen::wideinv::Complete() ? -1 : r;
         }
         if (_stricmp(key, "MaxFps") == 0) return widescreen::ApplyLiveMaxFps(value);
+        if (_strnicmp(key, "DeviceThread", 12) == 0) return widescreen::ApplyLiveDeviceThread(key, value);
         if (_stricmp(key, "CursorScale") == 0) return widescreen::cursor::ApplyLive(value);
         if (_stricmp(key, "DS1Cursor") == 0) return widescreen::cursor::ApplyLiveDs1(std::atoi(value) != 0);
         if (_stricmp(key, "LootBeams") == 0) return widescreen::lootbeams::ApplyLive(value);

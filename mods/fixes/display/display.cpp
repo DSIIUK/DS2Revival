@@ -136,6 +136,8 @@ enum class MenuScale { Smooth, Sharp, Integer };
 using widescreen::menus::MenuBars;
 MenuBars g_bars = MenuBars::Blur;
 bool g_barsFailed = false;
+const char* g_noFlip = "FlipModel=0";   // why there is no flip-model device, for [Display] DeviceThread
+bool g_noFlipHere = false;              // and never will be with this Direct3D 9
 bool g_flip = false;    // FlipModel is on: a game window smaller than the monitor is scaled by us (the flip swap effect has no Present rectangle)
 MenuScale g_menuScale = MenuScale::Sharp;
 int g_width = 0, g_height = 0;   // requested resolution (0 = desktop)
@@ -1550,6 +1552,17 @@ int ApplyLiveMaxFps(const char* value) {
     return 1;
 }
 
+// [Display] DeviceThread, its statistics and its probe (tests): mods/common/d3dthread.h. It works behind the flip-model device's wrapper only.
+// 1 = done, 2 = it has no effect on this PC (the log says why), -1 = after a restart (FlipModel or the Mode may have been changed on the page since).
+int ApplyLiveDeviceThread(const char* key, const char* value) {
+    const bool on = _stricmp(key, "DeviceThread") == 0 && std::atoi(value) != 0;
+    if (!g_flip) {
+        if (on) ds2::log().Write("display: DeviceThread has no effect: %s", g_noFlip);
+        return !on ? 1 : g_noFlipHere ? 2 : -1;
+    }
+    return ds2::d3dhub::HasDeviceThread(g_hub) ? g_hub->DeviceThread(key, value) : -1;
+}
+
 // ---- class C live settings: [Display] Resolution (docs/handoff/live-settings-audit.md sections 5 and 7) --------------------------------
 // The game's own "set the window size" (AppModule, thiscall(this, int* {w, h})) is what the game itself calls when its window changes: it
 // moves the window (our MoveWindow / SetWindowPos hooks keep the real window on the monitor and tell the game its new client size with a
@@ -1806,11 +1819,15 @@ void InstallDisplay(const ds2::Ini& ini) {
     char d3d9Path[MAX_PATH] = "";
     const bool otherD3d9 = flipModel && !wine && ThirdPartyD3d9(d3d9Path, sizeof(d3d9Path));
     if (flipModel && (wine || (g_mode != Mode::Borderless && g_mode != Mode::Window) || DxvkD3d9() || otherD3d9)) {
-        ds2::log().Write("display: FlipModel not used (%s)", wine ? "Wine / Proton" : DxvkD3d9() ? "DXVK's d3d9.dll" : otherD3d9 ? "a d3d9.dll from outside the system folder" : "Mode is not borderless or window");
+        g_noFlipHere = wine || DxvkD3d9() || otherD3d9;
+        g_noFlip = wine ? "Wine / Proton" : DxvkD3d9() ? "DXVK's d3d9.dll" : otherD3d9 ? "a d3d9.dll from outside the system folder" : "Mode is not borderless or window";
+        ds2::log().Write("display: FlipModel not used (%s)", g_noFlip);
         if (otherD3d9) ds2::log().Write("display: FlipModel: d3d9.dll is %s", d3d9Path);
         flipModel = false;
     }
     g_flip = flipModel;
+    const bool deviceThread = ini.Bool("Display", "DeviceThread", false);
+    if (deviceThread && !g_flip) ds2::log().Write("display: DeviceThread has no effect: %s", g_noFlip);
     bool borderless = g_mode == Mode::Borderless;
     const bool fullscreen = g_mode == Mode::Fullscreen;
     const bool hudMode = borderless || fullscreen;   // the modes where the world is the monitor's size and the HUD layer applies
@@ -1875,6 +1892,7 @@ void InstallDisplay(const ds2::Ini& ini) {
                 if (ds2::d3dhub::HasFlip(hub)) {
                     hub->SetFlipModel(true);
                     ds2::log().Write("display: FlipModel=1 - Direct3D 9Ex device with the flip swap effect ");
+                    if (deviceThread && ds2::d3dhub::HasDeviceThread(hub)) hub->DeviceThread("DeviceThread", "1");   // (docs/analysis/device-thread.md)
                 } else {
                     ds2::log().Write("SKIP display: FlipModel (the Direct3D hub of %s is older and has no flip model)", hub->owner ? hub->owner : "another plugin");
                 }

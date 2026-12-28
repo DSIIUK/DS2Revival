@@ -103,6 +103,7 @@ const Tr kTr[] = {
     {"Applied, %d of %d after a restart. OK keeps it.", "Zastosowano, po restarcie: %d z %d."},
     {"Applies when you press OK.", "Dzia\xB3" "a po naci\x9Cni\xEA" "ciu OK."},
     {"OK saves it. It applies at the next game start.", "OK zapisuje. Dzia\xB3" "a po restarcie gry."},
+    {"It has no effect on this PC, see the help.", "Na tym PC nie dzia\xB3" "a, patrz opis."},
     {"Only matters while the game starts.", "Dzia\xB3" "a tylko podczas uruchamiania gry."},
     {"Restart needed for the changes above", "Zmiany wymagaj\xB9 restartu gry"},
 };
