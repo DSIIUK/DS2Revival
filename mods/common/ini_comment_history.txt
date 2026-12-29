@@ -3173,3 +3173,18 @@
 ; Broken World: on some graphics cards (seen with AMD) many characters have no shadow, or only their shiny armour has one.
 ; 1 = fixed;
 ; 0 = the game's own shadows.
+
+; Give back the animation memory (about 7 MB per region) of objects left behind when you leave a region, so long sessions do not run out of address space.
+; 1 = on, 0 = off, auto = on, in Broken World too.
+
+; Broken World: the Death Burst that some weapons set off does death damage, as its name and its effect say, so enemies resist it with their death resistance.
+; The game counted it as ice damage.
+; In multiplayer only the host's setting counts.
+; 0 = the game's own behaviour.
+
+; Your characters do not shoot or cast at an enemy behind a wall: they walk to where the line is clear, and attack from there.
+; In the game they stand and shoot at the wall.
+; A companion that is told to hold its ground does not walk, it only stops shooting.
+; A change to the game, not a fix.
+; It counts in single player and for the host's own party; for a player who joined it does nothing.
+; 0 = the game's own behaviour, 1 = on.
