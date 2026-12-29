@@ -127,12 +127,24 @@ struct Stats {
     unsigned long long commands, waits, waited, roomWaits, uploads, uploadBytes, directLocks, refills, wakes, sleeps, frames;
     unsigned waitOf[640];
 } inline g_st;
+inline volatile DWORD g_staleTests = 0, g_stale = 0, g_near[16];   // DS2_D3DTHREAD_STALE (tests, see Upload)
+inline bool g_staleOn = false;
 inline volatile unsigned long long g_workCycles = 0;
 
 inline bool OnMain() { return ThisThread() == g_main; }
 inline bool List() { return (g_mode & 3) == kModeOn && ThisThread() == g_main; }
 
+// The game copies vertices with streaming writes (movntdq, Steam 0x501b4f), and they are not ordered like others: another processor can see the new g_wr before
+// it sees them. Each thread therefore finishes its own with a fence before it says that something is there. Without it the second thread now and then drew a wall
+// or a floor with a part of the vertices that were in this memory before (R79). The memory of the graphics card is written the same way, so the second thread
+// does it, too, before it reports the end of the list: the main thread may go straight on to Present.
+#ifdef __clang__
+__attribute__((target("sse")))
+#endif
+inline void Fence() { _mm_sfence(); }
+
 inline void Publish() {
+    Fence();
     _ReadWriteBarrier();
     g_wr.v = g_w;
     _ReadWriteBarrier();
@@ -251,6 +263,7 @@ inline DWORD WINAPI Worker(void*) {
                 const DWORD size = c->size;
                 c->run(c, g_real);
                 r += size;
+                if (r == end || g_hold.v) Fence();
                 _ReadWriteBarrier();
                 g_rd.v = r;
             }
@@ -277,6 +290,7 @@ inline DWORD WINAPI Worker(void*) {
 inline void Hold(bool on) {
     if (!g_thread) return;
     if (!on) {
+        Fence();
         g_hold.v = 0;
         return;
     }
@@ -558,7 +572,33 @@ struct Held {   // a buffer lock that got memory of ours
     UINT off, size;
     DWORD flags, start;
     BYTE* mem;
+    unsigned long long done;
 };
+// Second thread: what the game wrote into our memory goes into the buffer. Tests (DS2_D3DTHREAD_STALE=1): was all of it there when it was copied? The copy is
+// compared with our memory once more after the upload; g_near counts how soon after the game's Unlock the copying began (2^n cycles).
+inline BYTE g_copied[1 << 16];
+inline void Upload(void* dst, const Held& h) {
+    BYTE(&copy)[1 << 16] = g_copied;
+    if (!g_staleOn || h.size > sizeof(copy)) {
+        std::memcpy(dst, h.mem, h.size);
+        return;
+    }
+    const unsigned long long late = __rdtsc() - h.done;
+    std::memcpy(copy, h.mem, h.size);
+    std::memcpy(dst, copy, h.size);
+    DWORD bit = 0;
+    _BitScanReverse(&bit, static_cast<DWORD>(late < 0x7FFFFFFF ? late | 1 : 0x7FFFFFFF));
+    ++g_near[bit < 6 ? 0 : bit > 21 ? 15 : bit - 6];
+}
+inline void Stale(const Held& h) {
+    if (h.size > sizeof(g_copied)) return;
+    ++g_staleTests;
+    if (!std::memcmp(g_copied, h.mem, h.size)) return;
+    DWORD first = h.size, last = 0;
+    for (DWORD i = 0; i < h.size; ++i)
+        if (g_copied[i] != h.mem[i]) first = i < first ? i : first, last = i;
+    if (++g_stale <= 40) ds2::log().Write("d3dthread stale: upload %lu, %u bytes: bytes %lu to %lu were not there yet", g_staleTests, h.size, first, last);
+}
 inline Held g_held[8];
 inline int g_heldCount = 0;
 // Memory for a lock, at the same offset within 64 bytes as the buffer's own (the game copies with movntdq, which wants 16). nullptr = no room.
@@ -607,7 +647,8 @@ template <Kind K> HRESULT STDMETHODCALLTYPE TimedUnlock(void* o) {
     if ((g_mode & kModeOn) && OnMain()) {
         for (int i = g_heldCount - 1; i >= 0; --i) {
             if (g_held[i].buf != o) continue;
-            const Held h = g_held[i];
+            Held h = g_held[i];
+            if (g_staleOn) h.done = __rdtsc();
             for (int k = i + 1; k < g_heldCount; ++k) g_held[k - 1] = g_held[k];
             --g_heldCount;
             if (g_check) CheckPast(h.mem + h.size, h.size, h.flags);
@@ -617,9 +658,10 @@ template <Kind K> HRESULT STDMETHODCALLTYPE TimedUnlock(void* o) {
             Rec([h, freeTo](IDirect3DDevice9Ex*) {
                 void* dst = nullptr;
                 if (SUCCEEDED(reinterpret_cast<Lock_t>(g_orig[K][11])(h.buf, h.off, h.size, &dst, h.flags)) && dst) {
-                    std::memcpy(dst, h.mem, h.size);
+                    Upload(dst, h);
                     reinterpret_cast<One_t>(g_orig[K][12])(h.buf);
                 }
+                if (g_staleOn) Stale(h);
                 _ReadWriteBarrier();
                 g_arRd.v = freeTo;
             });
@@ -821,6 +863,7 @@ inline void Init(IDirect3DDevice9Ex* real) {
     char v[16];
     g_ready = Processors() >= kMinProcessors;
     g_check = GetEnvironmentVariableA("DS2_D3DTHREAD_CHECK", v, sizeof(v)) > 0 && atoi(v) != 0;
+    g_staleOn = GetEnvironmentVariableA("DS2_D3DTHREAD_STALE", v, sizeof(v)) > 0 && atoi(v) != 0;
     if (GetEnvironmentVariableA("DS2_D3DTHREAD_SPIN", v, sizeof(v)) > 0) g_spin = _strtoui64(v, nullptr, 10);
     g_real = real;
     g_main = ThisThread();
@@ -844,6 +887,12 @@ inline void LogStats() {
                      "%.3f refills, %.2f wake-ups, %.2f sleeps; the second thread works %.0f cycles",
                      n, d.commands / n, d.waits / n, d.waited / n, d.roomWaits / n, d.uploads / n, d.uploadBytes / n / 1024, d.directLocks / n, d.refills / n,
                      d.wakes / n, d.sleeps / n, workCycles / n);
+    if (g_staleOn) {
+        char b[256];
+        int at = 0;
+        for (int i = 0; i < 16; ++i) at += sprintf_s(b + at, sizeof(b) - at, " %lu", g_near[i]);
+        ds2::log().Write("d3dthread stale: %lu of %lu uploads were copied before all of their data was there; copied 2^6, 2^7 ... cycles after the game's Unlock:%s", g_stale, g_staleTests, b);
+    }
     for (int k = 0; k < 14; ++k) {
         int best = 0;
         for (int i = 1; i < 640; ++i)

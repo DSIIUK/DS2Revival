@@ -583,8 +583,16 @@ bool HavePaintings() {
     wchar_t path[MAX_PATH];
     return ArtPath(ds2::ExeKind() == ds2::Exe::BrokenWorld ? kHallArt : L"Mods\\DS2Revival-HD", path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
+// [Display] LoadingDragons / HdFeatures: the pack's dragons beside the loading picture. False = they are wanted, but not installed.
+bool LoadingDragons(bool on) {
+    wchar_t path[MAX_PATH];
+    g_dragonsOn = on && ArtPath(kDragonArt, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (g_dragonsOn && !g_dragons.texture) g_dragons.tried = false;   // (installed while the game runs)
+    return g_dragonsOn || !on;
+}
+bool DragonsOn() { return g_dragonsOn; }
 bool Loading(IDirect3DDevice9* d,int sw,int sh,bool cornerPanel) { return g_panorama && MakeLoading(d,sw,sh,cornerPanel); }
-// [Display] LoadingFit=wall: the same screen in every Mode; the game has drawn its picture in the middle.
+// [Display] LoadingFit=wall, or off with the dragons: the same screen in every Mode; the game has drawn its picture in the middle.
 bool LoadingWall(IDirect3DDevice9* d) { return MakeLoading(d,800,600,false); }
 bool Drawn() { return g_restoreFrame; }
 void EndLoading() { if (g_frameTex && !g_restoreFrame) ReleaseFrame(); }
@@ -601,6 +609,7 @@ void ReleaseAll() {
     ReleaseFrame();
     g_hall.Release();
     g_wall.Release();
+    g_dragons.Release();
     g_rim = {};
     ReleaseBlur();
     if (g_state) g_state->Release();

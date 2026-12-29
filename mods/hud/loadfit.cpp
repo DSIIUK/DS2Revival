@@ -7,6 +7,7 @@
 //   LoadingFit=blur    the picture on a dark, strongly blurred, mirrored copy of itself (added over the picture's edge band, fading inwards, so the panel's dark
 //                      edges let the background through and no seam shows)
 //   LoadingFit=wall    the picture with the wall behind it continued to both sides of the screen (mods/menus/loadwall.h); black where that cannot be drawn
+//   LoadingFit=off     the game's own panel, or the wall when the HD pack's dragons are on ([Display] LoadingDragons)
 //   LoadingFilter      lanczos (default: windowed sinc, 6x6 taps, a ps_3_0 shader), bilinear, point (hard pixels)
 // Everything is made at run time from the picture the game has just drawn in the player's own session: no game art is stored or shipped, and an
 // enlargement adds no detail, it only avoids blocks and blur (docs/handoff/sprint2-loading-screen.md compares this with re-drawing the
@@ -24,6 +25,7 @@ void GameArea(IDirect3DDevice9* dev, const D3DSURFACE_DESC& backBuffer, int* w, 
 }
 namespace widescreen::bwbackdrop {
 bool LoadingWall(IDirect3DDevice9* d);   // bwbackdrop.cpp
+bool DragonsOn();                        // the HD pack's dragons belong on that wall
 }
 
 namespace widescreen::loadfit {
@@ -148,6 +150,8 @@ bool Shaders(IDirect3DDevice9* d) {
 
 }  // namespace
 
+Fit Chosen() { return g_fit == Fit::Off && bwbackdrop::DragonsOn() ? Fit::Wall : g_fit; }
+
 bool Setup(const ds2::Ini& ini) {
     char v[16];
     ini.String("Display", "LoadingFit", "off", v, sizeof(v));
@@ -159,14 +163,15 @@ bool Setup(const ds2::Ini& ini) {
     if (GetEnvironmentVariableA("DS2_LOADINGFILTER", e, sizeof(e)) > 0) g_filt = !_stricmp(e, "bilinear") ? Filt::Bilinear : !_stricmp(e, "point") ? Filt::Point : Filt::Lanczos;
     if (g_fit != Fit::Off) ds2::log().Write("loadfit: LoadingFit=%s LoadingFilter=%s", g_fit == Fit::Black ? "black" : g_fit == Fit::Blur ? "blur" : "wall",
                                               g_filt == Filt::Lanczos ? "lanczos" : g_filt == Filt::Bilinear ? "bilinear" : "point");
-    return g_fit != Fit::Off;
+    return Chosen() != Fit::Off;
 }
 
-bool Wanted() { return g_fit != Fit::Off; }
+bool Wanted() { return Chosen() != Fit::Off; }
 bool PanelOnly() { return g_fit == Fit::Black || g_fit == Fit::Blur; }   // the player's own choice: before the wide menus' loading screen
 
 // display.cpp: the Present stage this is drawn from is registered (always in Mode=borderless and with an enlarged interface; else only when it was on at start).
 void SetReady(bool ready) { g_ready = ready; }
+bool Ready() { return g_ready; }
 
 // A setting changed while the game runs: both are read at each loading frame.
 int ApplyLive(const char* key, const char* value) {
@@ -315,7 +320,7 @@ bool Draw(IDirect3DDevice9* d, IDirect3DSurface9* bb, const D3DSURFACE_DESC& bd,
         ok = true;
         if (g_logged++ < 6)
             ds2::log().Write("loadfit: %ux%u panel -> %.0fx%.0f at %.0f,%.0f in %ux%u (%s, %s)", panelW, panelH, dw, dh, dx, dy, bd.Width, bd.Height,
-                             g_fit == Fit::Black ? "black" : "blur", lanczos ? "lanczos" : g_filt == Filt::Point ? "point" : "bilinear");
+                             g_fit == Fit::Blur ? "blur" : "black", lanczos ? "lanczos" : g_filt == Filt::Point ? "point" : "bilinear");
     }
     d->SetRenderTarget(0, prev);
     d->SetViewport(&oldVp);
@@ -330,7 +335,7 @@ bool Draw(IDirect3DDevice9* d, IDirect3DSurface9* bb, const D3DSURFACE_DESC& bd,
 bool BeforePresent(IDirect3DDevice9* d, bool bw, bool corner) {
     // corner: the wide front end's device, where the panel would stay small at the top left. There this runs with LoadingFit=off too, for what the
     // wide menus' own loading screen leaves (a 4:3 monitor, which has no sides to fill: R71).
-    if ((g_fit == Fit::Off && !corner) || !d || g_restore) return false;
+    if ((Chosen() == Fit::Off && !corner) || !d || g_restore) return false;
     int st = 0, pend = 0;
     if (!ds2::d3dhub::impl::ReadWorldState(&st, &pend)) return false;
     if (!ds2::d3dhub::impl::ShowsLoadingPicture(st)) return false;
@@ -344,7 +349,7 @@ bool BeforePresent(IDirect3DDevice9* d, bool bw, bool corner) {
     if (traced++ < 4) ds2::log().Detail("loadfit: loading frame (state %d) on a %ux%u back buffer, panel %dx%d", st, desc.Width, desc.Height, pw, ph);
     if (desc.MultiSampleType == D3DMULTISAMPLE_NONE && desc.Width >= static_cast<UINT>(pw) && desc.Height >= static_cast<UINT>(ph) &&
         (desc.Width > static_cast<UINT>(pw) || desc.Height > static_cast<UINT>(ph))) {
-        if (g_fit == Fit::Wall && bwbackdrop::LoadingWall(d)) {   // (it keeps and puts back the game's picture itself)
+        if (Chosen() == Fit::Wall && bwbackdrop::LoadingWall(d)) {   // (it keeps and puts back the game's picture itself)
             bb->Release();
             return true;
         }

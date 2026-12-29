@@ -1,5 +1,5 @@
 #pragma once
-// [Display] HdFeatures: the one switch over every HD feature. Each feature keeps its own setting (HdPortraits, HdMenuPanels,
+// [Display] HdFeatures: the one switch over every HD feature. Each feature keeps its own setting (HdPortraits, HdMenuPanels, LoadingDragons,
 // [Graphics] HDLighting), which decides while this one says custom.
 #include "patch.h"
 #include <cstring>

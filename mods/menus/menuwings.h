@@ -29,7 +29,8 @@ struct ArtFile {
         texture = nullptr;
         tried = false;
     }
-    IDirect3DTexture9* Get(IDirect3DDevice9* d, const wchar_t* name, int w, int h) {
+    // bits: 24, or 32 with an alpha channel.
+    IDirect3DTexture9* Get(IDirect3DDevice9* d, const wchar_t* name, int w, int h, int bits = 24) {
         if (tried) return texture;
         tried = true;
         wchar_t path[MAX_PATH];
@@ -39,17 +40,21 @@ struct ArtFile {
         BITMAP b{};
         GetObjectW(bmp, sizeof(b), &b);
         IDirect3DTexture9* src = nullptr;
-        if (b.bmWidth == w && b.bmHeight == h && b.bmBitsPixel == 24 && b.bmBits &&
-            SUCCEEDED(d->CreateTexture(w, h, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &src, nullptr))) {
+        const D3DFORMAT format = bits == 32 ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+        if (b.bmWidth == w && b.bmHeight == h && b.bmBitsPixel == bits && b.bmBits &&
+            SUCCEEDED(d->CreateTexture(w, h, 1, 0, format, D3DPOOL_SYSTEMMEM, &src, nullptr))) {
             D3DLOCKED_RECT lr{};
             if (SUCCEEDED(src->LockRect(0, &lr, nullptr, 0))) {
                 for (int j = 0; j < h; j++) {
                     const BYTE* s = static_cast<BYTE*>(b.bmBits) + (h - 1 - j) * b.bmWidthBytes;
                     DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + j * lr.Pitch);
-                    for (int i = 0; i < w; i++, s += 3) row[i] = D3DCOLOR_XRGB(s[2], s[1], s[0]);
+                    if (bits == 32)
+                        memcpy(row, s, size_t(w) * 4);
+                    else
+                        for (int i = 0; i < w; i++, s += 3) row[i] = D3DCOLOR_XRGB(s[2], s[1], s[0]);
                 }
                 src->UnlockRect(0);
-                if (SUCCEEDED(d->CreateTexture(w, h, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &texture, nullptr)) &&
+                if (SUCCEEDED(d->CreateTexture(w, h, 1, 0, format, D3DPOOL_DEFAULT, &texture, nullptr)) &&
                     FAILED(d->UpdateTexture(src, texture))) {
                     texture->Release();
                     texture = nullptr;
@@ -225,7 +230,9 @@ void Book(IDirect3DDevice9* d, float w, float h, float cx, float cy) {
     float scale = h / 600.f, pad = .5f * (w / scale - 800);
     Surface s{d, pad * scale, 0, scale, scale, w, h, cx - 400, cy - 300};
     if (IDirect3DTexture9* wall = g_wall.Get(d)) {
-        DrawWall(s, wall, pad);
+        IDirect3DTexture9* dragons = g_dragonsOn ? g_dragons.Get(d, kDragonArt, kDragonW, kDragonH, 32) : nullptr;
+        DrawWall(s, wall, pad, dragons ? kDragonFall : kWallFall);
+        if (dragons) DrawDragons(s, dragons);
         // The game's picture over it, faded in where its own dark edge ends: there the wall below shows the same stones.
         d->SetTexture(0, g_frameTex);
         s.Panel(86, 0, 624, 600, 86, 0, 624, 600);

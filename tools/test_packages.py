@@ -77,13 +77,13 @@ class Packages(unittest.TestCase):
     def test_wide_panels(self):
         import struct
         with zipfile.ZipFile(DIST / 'DS2Revival-HD.zip') as hd:
-            for scope, name, w, h in [('bw', 'hall', 1696, 768)]:
+            for scope, name, w, h, bits in [('bw', 'hall', 1696, 768, 24), ('both', 'dragons', 1000, 1200, 32)]:   # (the sizes mods/menus reads)
                 path = f"Mods/{HD_MODS[scope]}/art/revival/menus/{name}.bmp"
                 data = hd.read(path)
                 self.assertEqual(data[:2], b'BM', path)
-                self.assertEqual(struct.unpack_from('<iiHHI', data, 18), (w, h, 1, 24, 0), path)
+                self.assertEqual(struct.unpack_from('<iiHHI', data, 18), (w, h, 1, bits, 0), path)
                 offset = struct.unpack_from('<I', data, 10)[0]
-                self.assertEqual(len(data) - offset, w * h * 3, path)
+                self.assertEqual(len(data) - offset, w * h * bits // 8, path)
 
     def test_portraits(self):
         """Every regenerated portrait has a name the game's portraits are recognised by and the one layout portrait_art.cpp reads."""
