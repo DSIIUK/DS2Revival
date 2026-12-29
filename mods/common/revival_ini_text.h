@@ -380,6 +380,7 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; 0 = the game's own behaviour.\n"
     "FixArchmageShield=1\n"
     "; The character you control attacks by itself: whenever it stands idle and an enemy it can see is close (10 metres, or 14 with a bow or a spell), it attacks the nearest one, as your companions do.\n"
+    "; With the party order Mirror your companions attack the same enemy, as they do when you click on it; with the other orders they act as usual.\n"
     "; Your own orders always come first: it stays out of the way while you move, talk, cast or hold a mouse button.\n"
     "; The game's own Auto-Attack option only repeats an attack that you started.\n"
     "; When you join somebody else's game, turn that on too: your blows then follow each other a little faster.\n"

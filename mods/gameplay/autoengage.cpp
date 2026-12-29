@@ -8,6 +8,10 @@
 // game's own attack order, the one the companions' AI gives (GoMind::RSAttack, origin "reflex"). An order the player gives always wins,
 // because the character then is not idle any more.
 //
+// The companions: in Rampage and Defend their AI finds its own work. In Mirror they do what the player orders, and an attack that starts by
+// itself is no order of the player: they get the same enemy here, as the game does it for a click on an enemy (command_attack$ in
+// world/global/ui/commands.skrit, which sends the whole party in Mirror and only the selected character in every other mode).
+//
 // The RS... calls are requests to the machine that runs the game: they work the same for the host and for a player who joined, and
 // nobody else needs the plugin. A joiner's PC does not know the jobs of its own party (they run on the host), so "idle" is read from the
 // animation there.
@@ -31,6 +35,7 @@ using Int0 = int(__thiscall*)(const void*);
 
 constexpr int kFront = 2, kReflex = 2;                 // eQPlace QP_FRONT, eActionOrigin AO_REFLEX
 constexpr int kAllItems = 13;                          // eInventoryLocation IL_ALL
+constexpr int kMirror = 3;                             // eStandingOrders SO_Mirror
 constexpr int kInGame = 29, kMpInGame = 42, kMpInGameJip = 43;   // eWorldState
 constexpr float kMelee = 10.f, kRanged = 14.f;         // metres; the script mods used the same (the companions' AI: 8 and 6)
 constexpr DWORD kThink = 100, kSettle = 300;           // ms between two looks; how long the character must have been idle before a new fight
@@ -39,9 +44,10 @@ constexpr DWORD kSip = 3000;                           // ms between two potions
 
 struct Engine {
     Single server, world, app, goDb, query, bits, dialogue;
-    Int0 worldState, lifeState, chore;
-    Obj0 screenHero, mind, aspect, party, inventory, magic, tempColl, aspectPtr, weapon, spell, parent;
+    Int0 worldState, lifeState, chore, partyOrders;
+    Obj0 screenHero, mind, aspect, party, inventory, magic, tempColl, aspectPtr, weapon, spell, parent, children;
     Goid(__thiscall* focus)(const void*);
+    Goid(__thiscall* goal)(const void*);
     Goid(__thiscall* goid)(const void*);
     Go(__thiscall* goOf)(Goid);
     Bool0 paused, busy, mayInterrupt, allowed, talking, armed, visible, mine, isMelee, isPotion, isHealth, isMana, isRejuvenation;
@@ -84,6 +90,9 @@ struct { void* slot; const char* name; } const kExports[] = {
     {&g.weapon, "?GetSelectedWeapon@GoInventory@@QBEPAVGo@@XZ"},
     {&g.spell, "?GetSelectedSpell@GoInventory@@QBEPAVGo@@XZ"},
     {&g.parent, "?GetParent@Go@@QBEPAV1@XZ"},
+    {&g.children, "?GetChildren@Go@@QBEABUGopColl@@XZ"},
+    {&g.partyOrders, "?GetStandingOrders@GoParty@@QBE?AW4eStandingOrders@@XZ"},
+    {&g.goal, "?GetFrontActionGoalObject@GoMind@@QAEPBUGoid_@@XZ"},
     {&g.focus, "?GetFocusGo@GoDb@@QBEPBUGoid_@@XZ"},
     {&g.goid, "?GetGoid@Go@@QBEPBUGoid_@@XZ"},
     {&g.goOf, "?GetGo@Goid_@@ABEPAVGo@@XZ"},
@@ -128,6 +137,10 @@ struct { Goid target; DWORD ordered; int useless; bool acted; } g_fight = {};   
 struct Skipped { Goid target; DWORD until; };
 std::vector<Skipped> g_skip;
 
+// The companions in Mirror: who got which enemy when, and until when somebody who can do nothing with it is left alone.
+struct Mate { Goid who, target; DWORD ordered, idleSince, until; int useless; };
+std::vector<Mate> g_mates;
+
 std::vector<Go> Contents(void* coll) {
     Go* const first = coll ? static_cast<Go**>(coll)[0] : nullptr;
     Go* const last = coll ? static_cast<Go**>(coll)[1] : nullptr;
@@ -135,10 +148,15 @@ std::vector<Go> Contents(void* coll) {
     return std::vector<Go>(first, last);
 }
 
-bool Standing(Go who) {                                // the animation of somebody with nothing to do
+const char* Chore(Go who) {                            // the animation, by name
     void* const body = g.aspectPtr(g.aspect(who));
     const char* const name = body ? g.choreName(g.chore(body)) : nullptr;
-    return name && (!_stricmp(name, "chore_default") || !_stricmp(name, "chore_fidget"));
+    return name ? name : "";
+}
+
+bool Standing(Go who) {                                // the animation of somebody with nothing to do
+    const char* const name = Chore(who);
+    return !_stricmp(name, "chore_default") || !_stricmp(name, "chore_fidget");
 }
 
 bool Skip(Goid target, DWORD now) {
@@ -232,10 +250,44 @@ void Engage(Go hero, Go who, void* mind, void* coll, DWORD now) {
     if (foes.empty()) g_fight = {};
 }
 
+// Mirror: everybody else in the party who has nothing to do gets the enemy the character is fighting. Only while it does fight: when the player
+// leads it away, nobody is sent back.
+void Follow(Go hero, Go who, void* mind, void* group, DWORD now) {
+    const bool host = g.serverLocal();
+    Go const foe = g_fight.target ? g.goOf(g_fight.target) : nullptr;
+    if (!foe || !g.conscious(g.lifeState(foe)) || now - g_lastClick < kClick) return;
+    // (A joiner's game learns late that the player has led the character away: once the attack was seen, only the attack itself counts, not the last second.)
+    const bool fighting = host ? g.goal(mind) == g_fight.target
+                               : !_stricmp(Chore(who), "chore_attack") || !_stricmp(Chore(who), "chore_magic") || (!g_fight.acted && now - g_fight.ordered < 1000);
+    if (!fighting) return;
+    for (Go m : Contents(g.children(group))) {
+        void* const its = m && m != who && g.mine(m) && g.aspect(m) ? g.mind(m) : nullptr;
+        if (!its || !g.conscious(g.lifeState(m))) continue;
+        const Goid id = g.goid(m);
+        auto at = std::find_if(g_mates.begin(), g_mates.end(), [&](const Mate& x) { return x.who == id; });
+        if (at == g_mates.end()) at = g_mates.insert(g_mates.end(), Mate{id, nullptr, 0, 0, 0, 0});
+        if (host ? g.busy(its) || !g.mayInterrupt(its) : !Standing(m)) { at->idleSince = 0; continue; }
+        if (!at->idleSince) at->idleSince = now | 1;
+        if (at->target != g_fight.target) { at->target = g_fight.target; at->ordered = at->until = 0; at->useless = 0; }
+        if (at->until && static_cast<LONG>(now - at->until) < 0) continue;
+        // (A joiner's game shows the pause between two blows as standing still, see Engage.)
+        if (!host && at->ordered && (now - at->ordered < 1000 || now - at->idleSince < (AutoAttack(hero) ? 2000u : 100u))) continue;
+        void* const inventory = g.inventory(m);
+        if (!g.allowed(its) || (inventory && g.spell(inventory) && !g.armed(inventory)) || !g.mayAttack(its, foe, true)) continue;
+        // An order that ended at once, again and again (no way there, no mana), or none at all (every place around the enemy is taken).
+        if (at->ordered && now - at->ordered < 400) { if (++at->useless >= 3) { at->useless = 0; at->until = now + 3000; continue; } }
+        else at->useless = 0;
+        if (!g.attack(its, g_fight.target, kFront, kReflex)) { at->until = now + 1000; continue; }
+        at->ordered = now | 1;
+        at->idleSince = 0;
+        ++g_orders;
+    }
+}
+
 void Think(DWORD now) {
     void* const world = g.world();
     const int state = world ? g.worldState(world) : 0;
-    if (state != kInGame && state != kMpInGame && state != kMpInGameJip) { g_fight = {}; g_skip.clear(); g_idleSince = 0; return; }
+    if (state != kInGame && state != kMpInGame && state != kMpInGameJip) { g_fight = {}; g_skip.clear(); g_mates.clear(); g_idleSince = 0; return; }
     void* const app = g.app();
     if (app && g.paused(app)) return;
     void* const server = g.server();
@@ -255,7 +307,10 @@ void Think(DWORD now) {
     void* const coll = party ? g.tempColl(party) : nullptr;
     if (!coll) return;
     if (g_life || g_mana) Drink(who, mind, coll, now);
-    if (g_engage) Engage(hero, who, mind, coll, now);
+    if (g_engage) {
+        Engage(hero, who, mind, coll, now);
+        if (g.partyOrders(party) == kMirror) Follow(hero, who, mind, group, now);
+    }
     g.clear(coll);
 }
 
@@ -312,7 +367,7 @@ int ApplyAutoEngage(const char* key, const char* value) {   // 0 = not one of th
     const bool engage = !_stricmp(key, "AutoEngage"), life = !_stricmp(key, "DrinkHealthBelow"), mana = !_stricmp(key, "DrinkManaBelow");
     if (!engage && !life && !mana) return 0;
     if (v && !Ready()) return -1;
-    if (engage) { g_engage = v != 0; g_fight = {}; g_skip.clear(); }
+    if (engage) { g_engage = v != 0; g_fight = {}; g_skip.clear(); g_mates.clear(); }
     if (life) g_life = Percent(v);
     if (mana) g_mana = Percent(v);
     Say();

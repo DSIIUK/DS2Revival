@@ -8,6 +8,8 @@
 // Ten times a second this code looks at what the party does. A character that shoots at an enemy, or casts a spell that needs a clear line, is within range and
 // does not see it, gets the game's own order to walk to the nearest place with a clear line (AIQuery::FindClearLosSpotForAttack), or towards the enemy if there is none, and
 // the order to attack again as soon as the line is clear. Any other order ends that at once. A companion told to hold its ground does not walk, it only stops.
+// An attack that has just been ordered is looked at in the same frame: a player who clicks on the enemy again and again starts a new one with every click, and a fast
+// weapon would let go of an arrow between two looks.
 //
 // The jobs run on the PC that runs the game: single player and the host. For a player who joined it does nothing. No game file is involved.
 // Everything is reached through functions that both executables export under the same names (Steam v2.30 and Broken World 2.3).
@@ -109,6 +111,7 @@ struct Member {
     bool walking;
     float to[16];                                                 // where the way leads (SiegePos)
     float near_;                                                  // metres from there that count as arrived
+    int seen;                                                     // the job after the last look: another one has just been ordered
 };
 std::vector<Member> g_members;
 bool g_on = false;
@@ -143,27 +146,28 @@ void Walk(Member& m, Go who, void* mind, Go target, DWORD now) {
     ++g_walks;
 }
 
-void Look(Member& m, Go who, void* mind, bool focus, DWORD now) {
+void Look(Member& m, Go who, void* mind, bool focus, bool fresh, DWORD now) {
     const int jat = g.frontJat(mind);
     if (m.walking) {
         Go const target = g.goOf(m.target);
         const bool there = FrontId(mind) != m.id;
         const bool other = there && (jat == kRanged || jat == kCast ? g.frontGoal(mind) != m.target : jat != 0 && g.frontOrigin(mind) == 1);   // somebody ordered something else
         if (!target || !g.conscious(g.lifeState(target)) || !g.mayAttack(mind, target, true) || other) { m = {m.who}; return; }
-        if (there && g.distance(g.query(), m.to, g.position(g.placement(who))) > m.near_) {   // stopped on the way: by the player, or there is no way
-            if (g_say) ds2::log().Write("clear line: %p was stopped on its way", m.who);
-            m = {m.who, m.target, 0, now, m.origin == 1 ? 0 : now + kGiveUp};
-            return;
-        }
-        if (g.los(mind, target) && g.inRange(mind, target)) {
+        const bool again = there && (jat == kRanged || jat == kCast);     // the same enemy once more: the player clicks on it again and again
+        if (again || (there && g.distance(g.query(), m.to, g.position(g.placement(who))) > m.near_)) {   // or stopped on the way: by the player, or there is no way
+            if (g_say) ds2::log().Write("clear line: %p %s", m.who, again ? "got the same enemy again" : "was stopped on its way");
+            m = {m.who, m.target, 0, now, (again ? g.frontOrigin(mind) : m.origin) == 1 ? 0 : now + kGiveUp};
+            if (!again) return;
+        } else if (g.los(mind, target) && g.inRange(mind, target)) {
             m.walking = false;
             m.blocked = 0;
             const bool taken = g.attack(mind, m.target, kClear, m.origin);
             if (g_say) ds2::log().Write("clear line: %p sees the enemy after %lu ms, attack order %s", m.who, now - m.since, taken ? "taken" : "refused");
-        } else if (there || now - m.since > kWalk) {
-            Walk(m, who, mind, target, now);
+            return;
+        } else {
+            if (there || now - m.since > kWalk) Walk(m, who, mind, target, now);
+            return;
         }
-        return;
     }
     if (jat != kRanged && jat != kCast) { m.blocked = 0; return; }
     const Goid goal = g.frontGoal(mind);
@@ -180,12 +184,12 @@ void Look(Member& m, Go who, void* mind, bool focus, DWORD now) {
     if (!g.inRange(mind, target) || g.los(mind, target)) { m.blocked = 0; return; }   // (out of range: the character is on its way already)
     m.touched = now;
     m.origin = origin;
-    if (++m.blocked < 2 && !m.tries) return;                      // (somebody who runs past a pillar is no reason to walk)
+    if (++m.blocked < 2 && !m.tries && !fresh) return;            // (somebody who runs past a pillar is no reason to walk)
     if ((m.notBefore && static_cast<LONG>(now - m.notBefore) < 0) || (!focus && g.movement(mind) == kHold)) { g.stop(mind, origin); ++g_stops; return; }
     Walk(m, who, mind, target, now);
 }
 
-void Think(DWORD now) {
+void Think(DWORD now, bool all) {                                 // all: everybody; else only those who have just got something else to do
     void* const world = g.world();
     const int state = world ? g.worldState(world) : 0;
     if ((state != kInGame && state != kMpInGame && state != kMpInGameJip) || !g.serverLocal()) { g_members.clear(); return; }
@@ -211,16 +215,19 @@ void Think(DWORD now) {
             g_members.push_back({id});
             m = &g_members.back();
         }
-        Look(*m, who, mind, id == focus, now);
+        const bool fresh = FrontId(mind) != m->seen;
+        if (!all && !fresh) continue;
+        Look(*m, who, mind, id == focus, fresh, now);
+        m->seen = FrontId(mind);
     }
 }
 
 void OnFrame(IDirect3DDevice9*) {
     if (!g_on) return;
     const DWORD now = GetTickCount();
-    if (now - g_last < kLook) return;
-    g_last = now;
-    Think(now);
+    const bool all = now - g_last >= kLook;
+    if (all) g_last = now;
+    Think(now, all);
 }
 
 // Everything is found, or nothing is done (the log names what is missing). The frame callback stays registered from the first use on.
