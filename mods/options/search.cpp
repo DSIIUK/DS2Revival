@@ -82,7 +82,7 @@ std::vector<int> SearchRows(const std::string& query) {
     std::vector<Hit> hits;
     for (int cat = 0; cat < gen::kCategoryCount; ++cat) {
         for (const int row : CatRows(cat)) {
-            const gen::Row& g = gen::kRows[row];
+            const gen::Row& g = *g_rows[row].g;
             std::string field[3];   // label; key and category; help
             Add(field[0], g.label);
             Add(field[1], g.key);

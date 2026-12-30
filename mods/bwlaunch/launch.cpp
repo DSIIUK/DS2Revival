@@ -1,4 +1,5 @@
 #include "launch.h"
+#include "../common/nextgame.h"
 #include "../common/patch.h"
 #include <winternl.h>   // NTSTATUS for bcrypt.h
 #include <bcrypt.h>
@@ -143,14 +144,15 @@ LPSTR WINAPI LaunchBrokenWorld() {
     sprintf_s(line, "%c%s%c%s", 34, g_bwExe, 34, args);
     strcpy_s(dir, g_bwExe);
     if (char* s = std::strrchr(dir, 92)) *s = 0;
-    RetireOldBrokenWorldCopies(dir);
-    RetireRepackWidescreenFix(dir);
+    PrepareBrokenWorld();
     STARTUPINFOA si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (CreateProcessA(g_bwExe, line, nullptr, nullptr, FALSE, 0, nullptr, dir, &si, &pi)) {
         ds2::log().Write("started Broken World (pid %lu): %s", pi.dwProcessId, line);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (HMODULE loader = GetModuleHandleA("DS2ModLoader.asi"))   // this start never gets to a main menu, and that is no fault of a mod
+            if (auto handedOver = reinterpret_cast<void(__stdcall*)()>(GetProcAddress(loader, "DS2ModsHandedOver"))) handedOver();
         ExitProcess(0);
     }
     ds2::log().Write("could not start Broken World (%lu); running the original game", GetLastError());
@@ -160,18 +162,29 @@ LPSTR WINAPI LaunchBrokenWorld() {
 
 }  // namespace
 
+void PrepareBrokenWorld() {
+    std::string dir = g_bwExe;
+    if (dir.empty()) return;
+    dir.resize(dir.rfind('\\'));
+    RetireOldBrokenWorldCopies(dir.c_str());
+    RetireRepackWidescreenFix(dir.c_str());
+}
+
 void SetupBrokenWorldLauncher(const ds2::Ini& ini) {
     char mode[16], dir[MAX_PATH];
     ini.String("BrokenWorld", "Launch", "auto", mode, sizeof(mode));
     g_retireWidescreenFix = ini.Bool("BrokenWorld", "RetireWidescreenFix", true);
-    if (_stricmp(mode, "off") == 0) return;
     ds2::ExeDir(dir, sizeof(dir));
     sprintf_s(g_bwExe, "%s%cBroken World%cDungeonSiege2.exe", dir, 92, 92);
     if (!ds2::FileExists(g_bwExe)) return;
-    if (GetAsyncKeyState(VK_SHIFT) < 0) {
-        ds2::log().Write("Broken World found, Shift held: starting the original game");
+    if (ds2::next::Has("chosen")) {
+        ds2::log().Write("Broken World found; the original game was chosen in the game before this one");
         return;
     }
+    // Shift always means the other game: not the one that Launch names.
+    const bool original = _stricmp(mode, "off") == 0, shift = ds2::HeldAtStart(VK_SHIFT, "shift");
+    if (shift) ds2::log().Write("Broken World found, Shift held: starting %s", original ? "Broken World" : "the original game");
+    if (original != shift) return;
     g_launchGetCommandLineA = static_cast<LaunchGetCommandLineA_t>(ds2::HookImport(
         "KERNEL32.dll", "GetCommandLineA", reinterpret_cast<void*>(LaunchBrokenWorld), "GetCommandLineA (Broken World launcher)"));
 }

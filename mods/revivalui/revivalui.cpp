@@ -2,6 +2,8 @@
 #include "../common/plugin.h"
 #include "../common/d3dhub.h"
 #include "../options/page.h"
+#include "../options/herowindow.h"
+#include "../options/leave.h"
 #include "../revivalmenu/menu.h"
 
 namespace {
@@ -21,6 +23,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_asleep = options::Asleep();
         return 0;
     }
+    if (options::HeroMessage(m, w, l)) return 0;   // while the hero editor is up, the mouse buttons and the keys are its own
     // Ctrl+F on the Revival page: into its search box (not AltGr+F, which is Ctrl and Alt).
     if (m == WM_KEYDOWN && w == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && options::SearchKey()) return 0;
     return CallWindowProcA(g_prevProc, h, m, w, l);
@@ -58,6 +61,8 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
         return TRUE;
     }
     if (!options::Init(g_plugin.ini)) return TRUE;
+    if (ini.Bool("RevivalUI", "DeveloperTools", false)) ds2::log().Write("revivalui: developer tools are on ([RevivalUI] DeveloperTools=1): the page has the category Hero editor");
+    options::InitLeave(g_plugin.baseDir);
     const ds2::d3dhub::Api* hub = ds2::d3dhub::Connect("DS2RevivalUI");
     if (!hub) { ds2::log().Write("SKIP revivalui: no usable d3d hub"); return TRUE; }
     ds2::d3dhub::Callbacks cb;

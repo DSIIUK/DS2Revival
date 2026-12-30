@@ -17,6 +17,7 @@ package's README.txt. The same package as mods/build.py + the packaging script o
 Needs python3, clang and lld 19 or newer (the MSVC STL rejects older Clang): clang-cl or clang, and lld-link,
 on PATH or in /usr/lib/llvm-<n>/bin.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import glob, hashlib, io, os, re, shutil, struct, subprocess, sys, tarfile, time, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +33,7 @@ LOADER_DLL_SHA256 = 'd5a059aa467a7a7127c8f6169f79fa63ff0f55986ee9eb2fd9a281bebf2
 MIN_CLANG = 19
 # DS2's packager owns both outputs. The editor still produces a single archive.
 PROJECTS = {
-    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI'],
+    'ds2': dict(plugins=['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI', 'DS2Online'],
                 select=['--release'], package='package.py', versioned=False),
     'se2': dict(plugins=['DS2Toolkit', 'BWCompat'], select=['--only', 'DS2Toolkit,BWCompat'],
                 package='package_toolkit.py', zip='SE2-Revival.zip', versioned=True),

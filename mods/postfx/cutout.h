@@ -51,9 +51,11 @@ class Draw {
     }
 
 public:
-    explicit Draw(IDirect3DDevice9* dev) {
-        DWORD v = 0, ref = 0, fvf = 0;
-        if (!dev || FAILED(dev->GetRenderState(D3DRS_ALPHATESTENABLE, &v)) || !v) return;
+    // `fvf`: the vertex format, when the caller has asked for it already.
+    explicit Draw(IDirect3DDevice9* dev, DWORD fvf = 0xFFFFFFFF) {
+        constexpr DWORD kFormat = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+        DWORD v = 0, ref = 0;
+        if (!dev || (fvf != 0xFFFFFFFF && fvf != kFormat) || FAILED(dev->GetRenderState(D3DRS_ALPHATESTENABLE, &v)) || !v) return;
         auto rs = [&](D3DRENDERSTATETYPE t, DWORD want) { return SUCCEEDED(dev->GetRenderState(t, &v)) && v == want; };
         auto stage = [&](DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD want) { return SUCCEEDED(dev->GetTextureStageState(s, t, &v)) && v == want; };
         if (!rs(D3DRS_ALPHABLENDENABLE, FALSE) || !rs(D3DRS_ZWRITEENABLE, TRUE) || !rs(D3DRS_ALPHAFUNC, D3DCMP_GREATER) ||
@@ -61,7 +63,7 @@ public:
             !stage(0, D3DTSS_COLOROP, D3DTOP_MODULATE) || !stage(0, D3DTSS_COLORARG1, D3DTA_TEXTURE) || !stage(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE) ||
             !stage(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1) || !stage(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE) || !stage(1, D3DTSS_COLOROP, D3DTOP_DISABLE) ||
             !stage(0, D3DTSS_TEXCOORDINDEX, 0) || !stage(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE) || !rs(D3DRS_SPECULARENABLE, FALSE) ||
-            FAILED(dev->GetFVF(&fvf)) || fvf != (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1)) return;
+            (fvf != kFormat && (FAILED(dev->GetFVF(&fvf)) || fvf != kFormat))) return;
         IDirect3DPixelShader9* ps = nullptr;
         IDirect3DVertexShader9* vs = nullptr;
         dev->GetPixelShader(&ps), dev->GetVertexShader(&vs);

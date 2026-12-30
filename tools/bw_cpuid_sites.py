@@ -9,6 +9,7 @@ stub's exit. Each entry has a CRC32 of the overwritten bytes, checked before pat
 alone). --check PID samples a running game and reports which
 CPUID sites its main thread is waiting on and whether they are in the table.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import re, struct, sys, zlib
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_GRP_JUMP, CS_GRP_CALL, CS_GRP_RET
 

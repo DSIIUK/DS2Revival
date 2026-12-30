@@ -6,4 +6,5 @@ namespace options {
 bool GuardEditBoxScroll();
 // The width of a text in an edit box's own font, in interface units; 0 = not known (no guard, or the box has no font yet).
 int EditTextWidth(void* editBox, const char* text);
+int FontTextWidth(void* font, const char* text);   // the same in any font of the game
 }  // namespace options

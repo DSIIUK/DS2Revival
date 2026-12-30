@@ -7,11 +7,14 @@
 //   <game>\Mods\[<ModName>\]...\NAME.glb|.gltf  glTF models, converted at start-up into Mods\.cache\gltf (gltf_mods.cpp,
 //                                               docs/architecture/gltf-loading.md) and mounted above the mod's loose files
 //   <game>\Mods\load_order.txt                  optional: one mod folder per line, later lines win; "-Name" turns a
-//                                               mod off; mods not listed load after the listed ones, by name
+//                                               mod off; mods not listed load after the listed ones, by name;
+//                                               what comes with DS2 Revival (BestiaryFix, QuestFixes, HD pack) loads first
 // Later mods override earlier ones; inside a mod, its loose files override its tanks; every mod overrides the game's
 // own archives (base game, Broken World's overlays, priority-0x3000 patch tanks). Broken World also loads the base
 // game's Mods folder first ([ModLoader] BaseGameMods=1), then its own "Broken World\Mods".
-//   <game>\Mods\<ModName>\modinfo.ini           optional, [Mod] Games=ds2|bw|both: which game the mod is for (below)
+//   <game>\Mods\<ModName>\modinfo.ini           optional, [Mod] Games=ds2|bw|both: which game the mod is for (below); Title=, Version=,
+//                                               Author=, About=: what the list in Options > Revival > Mods shows
+// Ctrl held at the start, or a start before this one that did not reach the main menu: the player's mods are left out once (manage.cpp).
 //
 // Which game a mod is for (docs/architecture/file-system.md, "Which game a mod is for"):
 //   * a mod in "Broken World\Mods" is for Broken World by its place and always wins there; the base game never sees it;
@@ -41,6 +44,8 @@
 #include "../portraits/models/art.h"
 #include "../gltf/linear_dds.h"
 #include "../gltf/gltf_mods.h"   // glTF files in mods: converted into a cache mounted above the mod's loose files
+#include "files.h"
+#include "manage.h"   // the list in Options > Revival > Mods, the start without mods
 #include "../datapatch/datapatch.h"   // datapatch.txt in a mod: edits of the game's own files, built at start-up (bestiary fix)
 #include <algorithm>
 #include <cctype>
@@ -50,6 +55,8 @@
 #include <set>
 #include <string>
 #include <vector>
+
+using namespace modfiles;
 
 namespace {
 
@@ -70,6 +77,8 @@ struct Mod {
     std::string gltfCache;   // converted glTF files to mount above the loose files ("" = none)
     bool patch = false;      // has a datapatch.txt (datapatch.cpp)
     std::string patchCache;  // the patched copies of the game's own files, mounted above everything of this mod ("" = none)
+    bool off = false;        // turned off in load_order.txt, but ready to be switched on while the game runs: mounted and switched off
+    bool active = false;     // the game finds its files now
 };
 
 std::vector<Mod> g_mods;   // load order: later entries win
@@ -91,6 +100,28 @@ std::map<void*, int> g_tankMod;   // TankFileMgr object -> mod index (last succe
 std::map<void*, std::wstring> g_artTanks;
 std::set<void*> g_masters;        // MasterFileMgrs that already have our loose-file managers
 
+// What each mod put into the engine's list of file sources, for switching a mod while the game runs. MasterFileMgr::EnableFileMgr is the engine's own
+// switch (Dungeon Siege 1 has it by that name): the source stays in the list with everything that is open in it, and the file index is made again
+// without it at the next look-up.
+struct Mounted {
+    void* master;
+    void* mgr;
+    int mod;
+    int priority;
+    std::wstring path;   // the tank or the folder
+    bool folder;
+};
+std::vector<Mounted> g_mounted;
+using EnableFileMgr_t = bool(__fastcall*)(void* master, void* edx, void* mgr, bool on);
+EnableFileMgr_t g_enableFileMgr;
+std::string g_leftOut;            // why the player's mods are not loaded at this start (manage::LeftOut), "" = they are
+
+void SwitchSource(const Mounted& m, bool on) {
+    if (g_enableFileMgr) g_enableFileMgr(m.master, nullptr, m.mgr, on);
+    if (on) portrait::AddArtLayer(m.path, m.priority, m.folder);
+    else portrait::RemoveArtLayer(m.path, m.priority);
+}
+
 // --- priorities ----------------------------------------------------------------------------------------------------
 // The engine gives a tank 0x3fffffff - header priority (base 0 -> 0x3fffffff, Broken World 0x2000, patches 0x3000)
 // and searches lower values first. Mod i gets a band below 0x20000000 that later mods undercut: its tanks keep their
@@ -101,224 +132,8 @@ int ModLoosePriority(int i) { return ModBand(i) - 0x18000; }
 int ModGltfPriority(int i) { return ModBand(i) - 0x1c000; }   // converted glTF files win over the mod's own loose files
 int ModPatchPriority(int i) { return ModBand(i) - 0x1e000; }  // data patches (datapatch.txt) win over all of the mod's other files
 
-// --- helpers -------------------------------------------------------------------------------------------------------
-std::string Narrow(const std::wstring& w, UINT cp = CP_ACP) {
-    if (w.empty()) return std::string();
-    int n = WideCharToMultiByte(cp, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(n, '\0');
-    WideCharToMultiByte(cp, 0, w.c_str(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
-    return s;
-}
-
-std::wstring Widen(const std::string& s, UINT cp) {
-    if (s.empty()) return std::wstring();
-    int n = MultiByteToWideChar(cp, cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return std::wstring();
-    std::wstring w(n, L'\0');
-    MultiByteToWideChar(cp, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
-
-std::string U8(const std::wstring& w) { return Narrow(w, CP_UTF8); }
-
-bool IEndsWith(const std::wstring& s, const wchar_t* tail) {
-    size_t n = wcslen(tail);
-    return s.size() >= n && _wcsicmp(s.c_str() + s.size() - n, tail) == 0;
-}
-
-bool IsDir(const std::wstring& p) {
-    DWORD a = GetFileAttributesW(p.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-std::vector<WIN32_FIND_DATAW> List(const std::wstring& dir) {
-    std::vector<WIN32_FIND_DATAW> out;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return out;
-    do {
-        if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) out.push_back(fd);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    std::sort(out.begin(), out.end(), [](const WIN32_FIND_DATAW& a, const WIN32_FIND_DATAW& b) {
-        return _wcsicmp(a.cFileName, b.cFileName) < 0;
-    });
-    return out;
-}
-
-bool IsTankName(const std::wstring& n) { return IEndsWith(n, L".ds2res") || IEndsWith(n, L".ds2map"); }
-
-// Lower-case path with '/' separators: how the engine names files inside its namespace.
-std::string ResPath(const std::wstring& rel) {
-    std::string s = U8(rel);
-    for (char& c : s) c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// --- tank index (DSg2Tank, see tools/tank.py): the file paths inside, for the log ------------------------------------
-bool ReadTankIndex(const std::wstring& path, std::vector<std::string>& files, int& priority) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    BYTE head[0x60] = {};
-    DWORD got = 0;
-    LARGE_INTEGER size{};
-    GetFileSizeEx(h, &size);
-    bool ok = ReadFile(h, head, sizeof(head), &got, nullptr) && got == sizeof(head) && !std::memcmp(head, "DSg2Tank", 8);
-    DWORD dirset = 0, fileset = 0, indexSize = 0;
-    if (ok) {
-        std::memcpy(&dirset, head + 0x0c, 4);
-        std::memcpy(&fileset, head + 0x10, 4);
-        std::memcpy(&indexSize, head + 0x14, 4);
-        std::memcpy(&priority, head + 0x34, 4);
-        ok = dirset && fileset > dirset && indexSize >= fileset - dirset && indexSize < (64u << 20) &&
-             static_cast<ULONGLONG>(dirset) + indexSize <= static_cast<ULONGLONG>(size.QuadPart);
-    }
-    std::vector<BYTE> idx;
-    if (ok) {
-        idx.resize(indexSize);
-        LARGE_INTEGER at;
-        at.QuadPart = dirset;
-        ok = SetFilePointerEx(h, at, nullptr, FILE_BEGIN) && ReadFile(h, idx.data(), indexSize, &got, nullptr) && got == indexSize;
-    }
-    CloseHandle(h);
-    if (!ok) return false;
-    // Sanity checks: a damaged index makes the engine stop with an error dialog, so such tanks are not offered to it.
-    // Every read is bounded by the set it belongs to (64-bit offsets: no wrap-around) and a read outside sets 'bad';
-    // names must be followed by their NUL, parents must be 0 or a directory entry, and every file's stored bytes (for
-    // zlib entries the chunk table and the chunks inside the compressed size) must lie inside the tank. These hold for
-    // every retail Dungeon Siege II / Broken World tank and for tools/tank.py's.
-    bool bad = false;
-    auto u32 = [&](ULONGLONG o, size_t end) -> DWORD {
-        DWORD v = 0;
-        if (o + 4 <= end) std::memcpy(&v, &idx[static_cast<size_t>(o)], 4);
-        else bad = true;
-        return v;
-    };
-    auto u16 = [&](ULONGLONG o, size_t end) -> WORD {
-        WORD v = 0;
-        if (o + 2 <= end) std::memcpy(&v, &idx[static_cast<size_t>(o)], 2);
-        else bad = true;
-        return v;
-    };
-    auto name = [&](ULONGLONG o, size_t len, size_t end) {
-        if (o + len + 1 > end || idx[static_cast<size_t>(o + len)]) {
-            bad = true;
-            return std::string();
-        }
-        return std::string(reinterpret_cast<const char*>(&idx[static_cast<size_t>(o)]), len);
-    };
-    auto pad4 = [](ULONGLONG n) { return (n + 3) & ~3ull; };
-    DWORD dataOffset = 0;
-    std::memcpy(&dataOffset, head + 0x18, 4);
-    const size_t fs = fileset - dirset, end = idx.size();
-    // directories: offset (relative to the dir set) -> (parent, name). Entry: parent, child count, FILETIME, u16 name
-    // length, name + NUL padded to 4, u32 child offsets (relative to the dir set; files' point into the file set).
-    std::map<DWORD, std::pair<DWORD, std::string>> dirs;
-    DWORD ndirs = u32(0, fs);
-    if (bad || dataOffset > dirset || static_cast<ULONGLONG>(ndirs) * 4 + 4 > fs) return false;
-    for (DWORD i = 0; i < ndirs; ++i) {
-        DWORD rel = u32(4 + 4ull * i, fs), kids = u32(rel + 4ull, fs);
-        WORD len = u16(rel + 16ull, fs);
-        std::string n = name(rel + 18ull, len, fs);
-        ULONGLONG kid = rel + pad4(18 + len + 1);
-        if (bad || rel < 4 + 4ull * ndirs || kid + 4ull * kids > fs) return false;
-        for (DWORD k = 0; k < kids; ++k)
-            if (u32(kid + 4ull * k, fs) >= end) return false;
-        dirs[rel] = {u32(rel, fs), n};
-    }
-    for (const auto& d : dirs)
-        if (d.second.first && !dirs.count(d.second.first)) return false;
-    auto dirPath = [&](DWORD rel) {
-        std::string out;
-        for (int guard = 0; rel && guard < 64; ++guard) {
-            auto it = dirs.find(rel);
-            if (it == dirs.end() || it->second.second.empty()) break;
-            out = it->second.second + "/" + out;
-            rel = it->second.first;
-        }
-        return out;
-    };
-    // files. Entry: parent, size, offset (from the data offset), CRC32, FILETIME, u16 format, u16 flags, u16 name
-    // length, name + NUL padded to 4; zlib entries then hold compressed size, chunk size and per chunk (size,
-    // compressed size, extra, offset into the compressed bytes).
-    DWORD nfiles = u32(fs, end);
-    if (bad || static_cast<ULONGLONG>(nfiles) * 4 + 4 > end - fs) return false;
-    for (DWORD i = 0; i < nfiles; ++i) {
-        ULONGLONG o = fs + static_cast<ULONGLONG>(u32(fs + 4 + 4ull * i, end));
-        DWORD parent = u32(o, end), bytes = u32(o + 4, end), at = u32(o + 8, end);
-        WORD format = u16(o + 24, end), len = u16(o + 28, end);
-        std::string n = name(o + 30, len, end);
-        ULONGLONG stored = bytes;
-        if (format == 1) {
-            ULONGLONG c = o + pad4(30 + len + 1);
-            stored = u32(c, end);
-            DWORD chunk = u32(c + 4, end);
-            ULONGLONG chunks = chunk ? (bytes + chunk - 1ull) / chunk : 0;
-            if (bad || (bytes && !chunk) || c + 8 + 16 * chunks > end) return false;
-            for (ULONGLONG k = 0, e = c + 8; k < chunks; ++k, e += 16)
-                if (u32(e, end) > chunk || static_cast<ULONGLONG>(u32(e + 4, end)) + u32(e + 8, end) + u32(e + 12, end) > stored)
-                    return false;
-        } else if (format != 0) {
-            return false;
-        }
-        if (bad || o < fs + 4 + 4ull * nfiles || (parent && !dirs.count(parent)) ||
-            static_cast<ULONGLONG>(dataOffset) + at + stored > static_cast<ULONGLONG>(size.QuadPart))
-            return false;
-        std::string p = dirPath(parent) + n;
-        for (char& ch : p) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
-        files.push_back(p);
-    }
-    return true;
-}
-
 // --- discovering the mods ------------------------------------------------------------------------------------------
 bool g_bwRun = false;   // this is the Broken World exe (the per-game rules only apply there)
-
-std::wstring Lower(std::wstring s) {
-    for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
-    return s;
-}
-
-// A small text file as UTF-16 (UTF-8 with or without BOM, else the ANSI code page).
-std::wstring ReadText(const std::wstring& file) {
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return std::wstring();
-    std::string text;
-    char buf[4096];
-    DWORD got;
-    while (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got && text.size() < (1u << 20)) text.append(buf, got);
-    CloseHandle(h);
-    if (text.size() >= 3 && !std::memcmp(text.data(), "\xEF\xBB\xBF", 3)) text.erase(0, 3);
-    std::wstring w = Widen(text, CP_UTF8);
-    if (w.empty() && !text.empty()) w = Widen(text, CP_ACP);
-    return w;
-}
-
-// Calls fn(line) for every non-blank line, trimmed.
-template <class Fn>
-void EachLine(const std::wstring& w, Fn fn) {
-    size_t at = 0;
-    while (at <= w.size()) {
-        size_t end = w.find_first_of(L"\r\n", at);
-        std::wstring line = w.substr(at, end == std::wstring::npos ? std::wstring::npos : end - at);
-        at = end == std::wstring::npos ? w.size() + 1 : end + 1;
-        size_t a = line.find_first_not_of(L" \t"), b = line.find_last_not_of(L" \t");
-        if (a == std::wstring::npos) continue;
-        fn(line.substr(a, b - a + 1));
-    }
-}
-
-std::vector<std::pair<std::wstring, bool>> ReadLoadOrder(const std::wstring& file) {
-    std::vector<std::pair<std::wstring, bool>> out;
-    EachLine(ReadText(file), [&](std::wstring line) {
-        if (line[0] == L'#' || line[0] == L';') return;
-        bool on = line[0] != L'-';
-        if (!on) line = line.substr(line.find_first_not_of(L" \t-") == std::wstring::npos ? line.size() : line.find_first_not_of(L" \t-"));
-        while (!line.empty() && (line.back() == L'\\' || line.back() == L'/')) line.pop_back();
-        if (!line.empty()) out.push_back({line, on});
-    });
-    return out;
-}
 
 // <mod>\modinfo.ini:  [Mod]  Games=ds2 | bw | both   (a missing file or key = not set; an unknown word is logged, not set)
 Games ReadModInfo(const Mod& m) {
@@ -374,6 +189,33 @@ Mod Describe(const std::wstring& name, const std::wstring& dir, bool tanksOnly) 
 std::vector<std::wstring> g_scanned;         // the Mods folders that were scanned
 std::vector<std::wstring> g_otherGameMods;   // mods left out because of their Games= (their glTF caches are kept)
 
+// The paths of everything in a mod's folder that the game can find: loose files and the contents of its tanks. Kept, because the list of the settings
+// page asks for them again and again.
+const std::vector<std::string>& FilesOf(const std::wstring& dir, bool tanksOnly = false) {
+    static std::map<std::wstring, std::vector<std::string>> known;
+    const auto at = known.find(dir);
+    if (at != known.end()) return at->second;
+    std::vector<std::string>& files = known[dir];
+    std::vector<std::wstring> loose;
+    if (!tanksOnly) CollectLoose(dir, L"", loose);
+    for (const std::wstring& r : loose) files.push_back(ResPath(r));
+    for (const auto& f : List(dir)) {
+        int priority = 0;
+        std::vector<std::string> inside;
+        if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsTankName(f.cFileName) && ReadTankIndex(dir + L"\\" + f.cFileName, inside, priority))
+            files.insert(files.end(), inside.begin(), inside.end());
+    }
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    return files;
+}
+// Only pictures, models and sounds: such a mod can be switched while the game runs.
+bool Live(const Mod& m) {
+    if (m.map || m.patch) return false;
+    const std::vector<std::string>& files = FilesOf(m.dir, m.modsFolder);
+    return std::all_of(files.begin(), files.end(), manage::LiveFile);
+}
+
 // The mods of one Mods folder, in load order. own: it is "Broken World\Mods", the expansion's own folder.
 void ScanModsFolder(const std::wstring& root, bool own) {
     if (!IsDir(root)) {
@@ -381,29 +223,6 @@ void ScanModsFolder(const std::wstring& root, bool own) {
         return;
     }
     g_scanned.push_back(root);
-    std::vector<std::wstring> names;
-    for (const auto& f : List(root))
-        if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && f.cFileName[0] != L'.' && f.cFileName[0] != L'_')
-            names.push_back(f.cFileName);
-    std::vector<std::wstring> order;
-    std::set<std::wstring> placed;   // lower-case names already ordered or turned off
-    std::wstring lo = root + L"\\load_order.txt";
-    auto listed = ReadLoadOrder(lo);
-    if (!listed.empty()) ds2::log().Write("load order from %s (%u lines)", U8(lo).c_str(), static_cast<unsigned>(listed.size()));
-    for (const auto& e : listed) {
-        auto it = std::find_if(names.begin(), names.end(), [&](const std::wstring& n) { return !_wcsicmp(n.c_str(), e.first.c_str()); });
-        if (it == names.end()) {
-            ds2::log().Write("  load_order.txt: no folder \"%s\" - ignored", U8(e.first).c_str());
-            continue;
-        }
-        if (!placed.insert(Lower(*it)).second) continue;
-        if (e.second)
-            order.push_back(*it);
-        else
-            ds2::log().Write("  %s: turned off in load_order.txt", U8(*it).c_str());
-    }
-    for (const auto& n : names)
-        if (placed.insert(Lower(n)).second) order.push_back(n);   // not listed: after the listed ones, by name
     // Bare files straight in Mods\ (the "(Mods folder)" entry) have no modinfo.ini: they count as "not set" (their
     // tanks always load; their glTF files get the Broken World default of a main-Mods mod).
     Mod top = Describe(L"(Mods folder)", root, true);
@@ -411,8 +230,13 @@ void ScanModsFolder(const std::wstring& root, bool own) {
     top.root = root;
     top.bwOwn = own;
     top.protect = g_bwRun && !own;
-    if (top.res || top.map || top.gltf) g_mods.push_back(top);
-    for (const auto& n : order) {
+    if ((top.res || top.map || top.gltf) && g_leftOut.empty()) g_mods.push_back(top);
+    for (const manage::Entry& e : manage::Order(root, true)) {
+        const std::wstring& n = e.name;
+        if (!g_leftOut.empty() && !manage::Included(n)) {
+            ds2::log().Write("  %s: left out, this start is without mods", U8(n).c_str());
+            continue;
+        }
         Mod m = Describe(n, root + L"\\" + n, false);
         m.root = root;
         m.bwOwn = own;
@@ -435,22 +259,17 @@ void ScanModsFolder(const std::wstring& root, bool own) {
             ds2::log().Write("  %s: modinfo.ini says Games=ds2, but the mod is in Broken World\\Mods (Broken World's own folder) - "
                              "loaded here anyway", U8(n).c_str());
         m.protect = g_bwRun && !own && m.games == Games::Unset;
+        if (!e.on) {
+            m.off = !m.gltf && Live(m);
+            ds2::log().Write("  %s: turned off in load_order.txt%s", U8(n).c_str(), m.off ? " (ready to be switched on while the game runs)" : "");
+            if (!m.off) continue;
+        }
+        m.active = !m.off;
         g_mods.push_back(m);
     }
 }
 
 // Every file a mod brings, for the log: loose files (relative path) and each tank's contents.
-void CollectLoose(const std::wstring& dir, const std::wstring& rel, std::vector<std::wstring>& out) {
-    for (const auto& f : List(dir)) {
-        std::wstring r = rel.empty() ? std::wstring(f.cFileName) : rel + L"\\" + f.cFileName;
-        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            CollectLoose(dir + L"\\" + f.cFileName, r, out);
-        else if (!rel.empty())   // files at the mod's top level are its tanks / readme, not resources
-            out.push_back(r);
-        if (out.size() > 200000) return;
-    }
-}
-
 // --- Broken World: the protective default -------------------------------------------------------------------------------
 // A main-Mods mod without Games= may be written for the base game. In Broken World a loose file of it whose path
 // Broken World's own archives (x*.ds2res, x*.ds2map) also hold would replace the expansion's changed file with the base
@@ -755,6 +574,10 @@ void LogMods() {
                          m.res ? " [resource tanks]" : "", m.map ? " [map tanks]" : "", m.loose ? " [loose files]" : "",
                          m.bwOwn && g_bwRun ? " [Broken World's own Mods folder]" : "",
                          m.games != Games::Unset ? (std::string(" [Games=") + GamesName(m.games) + "]").c_str() : "");
+        if (m.off) {
+            ds2::log().Write("  off");
+            continue;
+        }
         for (const auto& f : List(m.dir)) {
             if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !IsTankName(f.cFileName)) continue;
             std::vector<std::string> files;
@@ -881,7 +704,9 @@ void AddLooseFolders(void* master, void* edx) {
             return;
         }
         g_addFileMgr(master, edx, mgr, 0, prio, nullptr);
-        portrait::AddArtLayer(Widen(folder, CP_ACP), prio, true);
+        g_mounted.push_back({master, mgr, static_cast<int>(&m - g_mods.data()), prio, Widen(folder, CP_ACP), true});
+        if (m.off) SwitchSource(g_mounted.back(), false);
+        else portrait::AddArtLayer(g_mounted.back().path, prio, true);
         ds2::log().Detail("mounted %s of %s (priority 0x%08X)", what, U8(m.name).c_str(), prio);
     };
     for (size_t i = 0; i < g_mods.size(); ++i) {
@@ -896,17 +721,20 @@ void AddLooseFolders(void* master, void* edx) {
 // also adds the loose-file folders (the master rebuilds its index after the mount, as for every unnamed manager).
 DWORD __fastcall HookAddFileMgr(void* master, void* edx, void* mgr, int owned, int priority, const char* prefix) {
     if (g_masters.insert(master).second) AddLooseFolders(master, edx);
-    auto it = g_tankMod.find(mgr);
-    if (it != g_tankMod.end() && !prefix) {
+    const auto it = g_tankMod.find(mgr);
+    const auto art = g_artTanks.find(mgr);
+    const Mod* mod = it != g_tankMod.end() && !prefix ? &g_mods[it->second] : nullptr;
+    if (mod) {
         int header = 0x3fffffff - priority;
         int mine = ModTankPriority(it->second, header);
-        ds2::log().Detail("mounted a tank of %s: header priority 0x%X -> 0x%08X (game tanks 0x3FFFxxxx)",
-                         U8(g_mods[it->second].name).c_str(), header, mine);
+        ds2::log().Detail("mounted a tank of %s: header priority 0x%X -> 0x%08X (game tanks 0x3FFFxxxx)", U8(mod->name).c_str(), header, mine);
         priority = mine;
+        g_mounted.push_back({master, mgr, it->second, priority, art != g_artTanks.end() ? art->second : std::wstring(), false});
     }
-    auto art = g_artTanks.find(mgr);
-    if (!prefix && art != g_artTanks.end()) portrait::AddArtLayer(art->second, priority, false);
-    return g_addFileMgr(master, edx, mgr, owned, priority, prefix);
+    const DWORD result = g_addFileMgr(master, edx, mgr, owned, priority, prefix);
+    if (mod && mod->off) SwitchSource(g_mounted.back(), false);
+    else if (!prefix && art != g_artTanks.end()) portrait::AddArtLayer(art->second, priority, false);
+    return result;
 }
 
 // --- installation --------------------------------------------------------------------------------------------------
@@ -921,6 +749,7 @@ DWORD CallTarget(DWORD site) { return site + 5 + *reinterpret_cast<const LONG*>(
 const char kExpandSig[] = "6A 01 FF 30 8D 45 E8 50 E8 ?? ?? ?? ?? 8D 4D E4 E8";
 const char kOpenSig[] = "53 FF 75 0C 8B CE FF 75 F4 E8 ?? ?? ?? ?? 84 C0 0F 84";
 const char kAddSig[] = "8B 46 08 8B 78 10 8B CF E8 ?? ?? ?? ?? 8B 40 34 53 B9 FF FF FF 3F 2B C8 8B 45 E0 51 8B 08 6A 01 57 E8";
+const char kEnableSig[] = "55 8B EC 83 EC 54 89 4D B0 8D 45 F8 50 8B 4D B0 83 C1 0C E8";
 const char kPathMgrSig[] = "3B C3 59 74 0C 8B C8 E8 ?? ?? ?? ?? 89 45 B0 EB 03 89 5D B0 39 5D B0 8B 0D ?? ?? ?? ?? "
                            "68 84 00 00 00 68 ?? ?? ?? ?? 8D 45 AC 50 0F 95 45 ?? E8 ?? ?? ?? ?? 8B 00 8B 4D B0 6A 01 50 E8";
 
@@ -939,6 +768,12 @@ bool InstallHooks() {
     g_expand = reinterpret_cast<Expand_t>(CallTarget(expandSite));
     g_tankOpen = reinterpret_cast<TankOpen_t>(CallTarget(openSite));
     g_addFileMgr = reinterpret_cast<AddFileMgr_t>(CallTarget(addSite));
+    g_enableFileMgr = reinterpret_cast<EnableFileMgr_t>(ds2::FindUnique(kEnableSig));
+    if (!g_enableFileMgr) {
+        ds2::log().Write("SKIP switching mods while the game runs: MasterFileMgr::EnableFileMgr not found");
+        for (Mod& m : g_mods)
+            if (m.off) m.res = m.loose = false;   // nothing of it is mounted
+    }
     if (DWORD pm = ds2::FindUnique(kPathMgrSig)) {
         g_pathCtor = reinterpret_cast<PathCtor_t>(CallTarget(pm + 7));
         g_setRoot = reinterpret_cast<SetRoot_t>(CallTarget(pm + 0x3c));
@@ -969,6 +804,141 @@ std::wstring Absolute(const std::wstring& base, const std::wstring& folder) {
     return out;
 }
 
+// --- the list of Options > Revival > Mods (mods/options/modrows.cpp) ----------------------------------------------------------------
+std::wstring g_modsFolder;   // the Mods folder players use: the main game's, also in Broken World when it loads those mods
+bool g_loaderOn;
+struct Listed { std::wstring root, name, dir; int mod; };   // mod: its place in g_mods, -1 = not loaded at this start
+std::vector<Listed> g_listed;
+
+bool CanSwitch(int mod) { return mod >= 0 && g_enableFileMgr && !g_mods[mod].modsFolder && Live(g_mods[mod]); }
+size_t SharedFiles(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+    size_t n = 0;
+    for (size_t i = 0, k = 0; i < a.size() && k < b.size();) {
+        const int c = a[i].compare(b[k]);
+        n += c == 0;
+        i += c <= 0;
+        k += c >= 0;
+    }
+    return n;
+}
+std::string Clean(std::string s) {   // no tab or line end inside a field
+    for (char& c : s)
+        if (static_cast<unsigned char>(c) < ' ') c = ' ';
+    return s;
+}
+
+// One line per mod, fields separated by tabs (the reader is ReadList in mods/options/modrows.cpp):
+//   number, folder, on in load_order.txt, in force now, can be switched while the game runs, waits for the next start, Broken World's own folder,
+//   only for the other game ("ds2" / "bw"), what it holds (letters: p pictures, m models, s sounds, w maps, r rules, x patches, o other), files,
+//   title, version, author, about, and "mod|files|1 when this mod wins" for every other mod in use that holds the same files
+std::string ListMods() {
+    g_listed.clear();
+    std::string out;
+    std::vector<bool> isOn;
+    std::vector<Games> games;
+    for (const std::wstring& root : g_scanned)
+        for (const manage::Entry& e : manage::Order(root, false)) {
+            if (manage::Included(e.name)) continue;
+            Listed l{root, e.name, root + L"\\" + e.name, -1};
+            const Mod found = Describe(e.name, l.dir, false);
+            if (!(found.res || found.map || found.loose || found.gltf || found.patch)) continue;
+            for (size_t i = 0; i < g_mods.size(); ++i)
+                if (!_wcsicmp(g_mods[i].dir.c_str(), l.dir.c_str())) l.mod = static_cast<int>(i);
+            const Games g = ReadModInfo(found);
+            const bool own = g_bwRun && g_scanned.size() > 1 && root == g_scanned.back();
+            games.push_back(!g_bwRun ? (g == Games::Bw ? g : Games::Unset) : (g == Games::Ds2 && !own ? g : Games::Unset));
+            isOn.push_back(e.on);
+            g_listed.push_back(l);
+        }
+    for (size_t i = 0; i < g_listed.size(); ++i) {
+        const Listed& l = g_listed[i];
+        const std::vector<std::string>& files = FilesOf(l.dir);
+        const Mod now = Describe(l.name, l.dir, false);
+        const bool active = l.mod >= 0 && g_mods[l.mod].active, other = games[i] != Games::Unset;
+        bool waits = !other && isOn[i] != active;
+        std::string holds, shares;
+        auto has = [&](char c) { if (holds.find(c) == std::string::npos) holds += c; };
+        if (now.map) has('w');
+        if (now.patch) has('x');
+        if (now.gltf) has('m');
+        for (const std::string& f : files) {
+            const char* dot = std::strrchr(f.c_str(), '.');
+            const std::string kind = dot ? dot + 1 : "";
+            if (manage::ChangesRules(f)) has('r');
+            else if (now.map && !f.compare(0, 6, "world/")) continue;
+            else if (kind == "dds" || kind == "raw") has('p');
+            else if (kind == "asp" || kind == "prs") has('m');
+            else if (kind == "wav" || kind == "mp3") has('s');
+            else has('o');
+        }
+        for (size_t k = 0; k < g_listed.size(); ++k) {
+            if (k == i || !isOn[k] || games[k] != Games::Unset) continue;
+            const size_t n = SharedFiles(files, FilesOf(g_listed[k].dir));
+            if (!n) continue;
+            shares += Clean(Narrow(g_listed[k].name)) + "|" + std::to_string(n) + "|" + (i > k ? "1" : "0") + ";";
+            // The order counts for files that both hold; the game took it over as it started.
+            if (isOn[i] && active && g_listed[k].mod >= 0 && g_mods[g_listed[k].mod].active && (l.mod > g_listed[k].mod) != (i > k)) waits = true;
+        }
+        const manage::Info info = manage::ReadInfo(l.dir);
+        const std::string fields[] = {std::to_string(i), Clean(Narrow(l.name)), isOn[i] ? "1" : "0", active ? "1" : "0", CanSwitch(l.mod) ? "1" : "0", waits ? "1" : "0",
+                                      g_bwRun && g_scanned.size() > 1 && l.root == g_scanned.back() ? "1" : "0", other ? GamesName(games[i]) : "", holds, std::to_string(files.size()),
+                                      info.title, info.version, info.author, info.about, shares};
+        for (const std::string& f : fields) out += f + "\t";
+        out.back() = '\n';
+    }
+    return out;
+}
+
+// `text`: "number on" per line, the numbers of the last list in the order the player wants. Writes the load_order.txt files that change and switches
+// what can be switched. -1 = a file could not be written, else how many mods were switched at once.
+int SaveMods(const char* text) {
+    struct Want { int item; bool on; };
+    std::vector<Want> wants;
+    for (const char* p = text; *p;) {
+        char* end;
+        const long item = std::strtol(p, &end, 10);
+        if (end == p) break;
+        const long on = std::strtol(end, &end, 10);
+        if (item >= 0 && item < static_cast<long>(g_listed.size())) wants.push_back({static_cast<int>(item), on != 0});
+        p = end + std::strspn(end, "\r\n ");
+    }
+    for (const std::wstring& root : g_scanned) {
+        std::vector<manage::Entry> order;
+        const std::vector<manage::Entry> before = manage::Order(root, false);
+        // What the page does not show keeps its state: the included packs, folders without a mod in them. An included pack that somebody put behind
+        // all other mods by hand stays there; in front of them it needs no line.
+        const auto shown = [&](const manage::Entry& e) { return std::any_of(g_listed.begin(), g_listed.end(), [&](const Listed& l) { return l.root == root && l.name == e.name; }); };
+        size_t behind = before.size();
+        while (behind > 0 && !shown(before[behind - 1])) --behind;
+        for (size_t i = 0; i < behind; ++i)
+            if (!shown(before[i]) && !before[i].on) order.push_back(before[i]);
+        for (const Want& w : wants)
+            if (g_listed[w.item].root == root) order.push_back({g_listed[w.item].name, w.on});
+        for (size_t i = behind; i < before.size(); ++i)
+            if (!before[i].on || manage::Included(before[i].name)) order.push_back(before[i]);
+        std::vector<manage::Entry> old;
+        for (const manage::Entry& e : before)
+            if (std::any_of(order.begin(), order.end(), [&](const manage::Entry& o) { return o.name == e.name; })) old.push_back(e);
+        const bool same = old.size() == order.size() && std::equal(old.begin(), old.end(), order.begin(), [](const manage::Entry& a, const manage::Entry& b) { return a.name == b.name && a.on == b.on; });
+        if (!same && !manage::WriteOrder(root, order)) return -1;
+    }
+    int switched = 0;
+    for (const Want& w : wants) {
+        const int mod = g_listed[w.item].mod;
+        if (!CanSwitch(mod) || g_mods[mod].active == w.on) continue;
+        g_mods[mod].active = w.on;
+        int sources = 0;
+        for (const Mounted& m : g_mounted)
+            if (m.mod == mod) {
+                SwitchSource(m, w.on);
+                ++sources;
+            }
+        ds2::log().Write("%s: switched %s while the game runs (%d source(s))", U8(g_mods[mod].name).c_str(), w.on ? "on" : "off", sources);
+        ++switched;
+    }
+    return switched;
+}
+
 // The included pack Mods\QuestFixes (R41: companions get the quest skill points they missed) has one section, switched by DS2Revival.ini [Fixes] CompanionQuestSkillPoints.
 const wchar_t* const kQuestFixesPack = L"QuestFixes";
 
@@ -981,6 +951,20 @@ extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* ke
     return bestiary::ApplyLive(section, key);
 }
 
+// For the settings page. Text goes out in the code page of the PC; the return value is the size it needs.
+#pragma comment(linker, "/EXPORT:DS2ModsList=_DS2ModsList@8")
+extern "C" int __stdcall DS2ModsList(char* out, int size) {
+    const std::string text = Narrow(g_modsFolder) + "\t" + g_leftOut + "\t" + (g_loaderOn ? "1" : "0") + "\n" + ListMods();
+    if (out && size > static_cast<int>(text.size())) std::memcpy(out, text.c_str(), text.size() + 1);
+    return static_cast<int>(text.size()) + 1;
+}
+#pragma comment(linker, "/EXPORT:DS2ModsSave=_DS2ModsSave@4")
+extern "C" int __stdcall DS2ModsSave(const char* order) { return order ? SaveMods(order) : -1; }
+#pragma comment(linker, "/EXPORT:DS2ModsArrived=_DS2ModsArrived@0")
+extern "C" void __stdcall DS2ModsArrived() { manage::Arrived(); }   // the main menu is there
+#pragma comment(linker, "/EXPORT:DS2ModsHandedOver=_DS2ModsHandedOver@0")
+extern "C" void __stdcall DS2ModsHandedOver() { manage::HandedOver(); }   // this exe only starts Broken World (mods/bwlaunch)
+
 BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
@@ -988,10 +972,6 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (!ds2::StartPlugin(self, "DS2ModLoader", plugin)) return TRUE;
     ds2::SummaryAtExit summary;
     ds2::Ini ini(plugin.ini);
-    if (!ini.Bool("ModLoader", "Enabled", true)) {
-        ds2::log().Write("[ModLoader] Enabled=0 - off");
-        return TRUE;
-    }
     const bool linearDds = linear_dds::Install(plugin.exe);
     g_looseFiles = ini.Bool("ModLoader", "LooseFiles", true);
     char folderA[MAX_PATH];
@@ -1002,8 +982,20 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_bwRun = plugin.exe == ds2::Exe::BrokenWorld;
     portrait::InitArtLayers(exeDir, g_bwRun ? Widen(plugin.baseDir, CP_ACP) : exeDir, g_bwRun);
     std::wstring ownRoot = Absolute(exeDir, folder);
-    if (g_bwRun && plugin.baseDir[0] && ini.Bool("ModLoader", "BaseGameMods", true) && ds2::LooksLikeDs2Folder(plugin.baseDir)) {
-        std::wstring baseRoot = Absolute(Widen(plugin.baseDir, CP_ACP), folder);
+    const bool baseMods = g_bwRun && plugin.baseDir[0] && ini.Bool("ModLoader", "BaseGameMods", true) && ds2::LooksLikeDs2Folder(plugin.baseDir);
+    const std::wstring baseRoot = baseMods ? Absolute(Widen(plugin.baseDir, CP_ACP), folder) : std::wstring();
+    // Broken World\Mods is seldom there: the note about a failed start belongs where the mods are.
+    g_modsFolder = baseMods && (IsDir(baseRoot) || !IsDir(ownRoot)) ? baseRoot : ownRoot;
+    if (!ini.Bool("ModLoader", "Enabled", true)) {
+        ds2::log().Write("[ModLoader] Enabled=0 - off");
+        return TRUE;
+    }
+    g_loaderOn = true;
+    g_leftOut = manage::LeftOut(g_modsFolder, g_bwRun);
+    if (!g_leftOut.empty())
+        ds2::log().Write("this start is without the player's mods: %s", g_leftOut == "failed" ? "the last start with mods did not get to the main menu" :
+                         g_leftOut == "key" ? "Ctrl was held" : "chosen in the game");
+    if (baseMods) {
         ScanModsFolder(baseRoot, false);
         if (!_wcsicmp(baseRoot.c_str(), ownRoot.c_str()))
             ds2::log().Write("[ModLoader] Folder is the same folder for both games - scanned once (as the main Mods folder)");
@@ -1020,6 +1012,12 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     LogMods();
     if (!InstallHooks()) return TRUE;
     ds2::log().Write("%u mod(s) will be mounted (later ones win)", static_cast<unsigned>(g_mods.size()));
+    // Only the settings page's plugin says that the main menu is there; without it a start cannot be judged.
+    char page[MAX_PATH];
+    GetModuleFileNameA(self, page, MAX_PATH);
+    if (char* slash = std::strrchr(page, '\\')) strcpy_s(slash + 1, page + MAX_PATH - slash - 1, "DS2RevivalUI.asi");
+    if (GetFileAttributesA(page) != INVALID_FILE_ATTRIBUTES && ds2::SwitchedOn("DS2RevivalUI", plugin))
+        manage::Starting(static_cast<int>(std::count_if(g_mods.begin(), g_mods.end(), [](const Mod& m) { return m.active && !manage::Included(m.name); })));
     if (g_looseFiles && ini.Bool("ModLoader", "GLTF", true)) {   // .glb/.gltf in mods -> .asp/.prs/.dds (gltf_mods.cpp)
         std::vector<gltfmods::ModInfo> info;
         for (const Mod& m : g_mods) info.push_back({m.name, m.dir, m.modsFolder});

@@ -22,6 +22,7 @@ Layout as observed in party files (all little-endian):
   0x54 data CRC32 = crc32 of the uncompressed files concatenated in storage order. 16 zero bytes separate the
   data from the dir set.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import os, struct, sys, zlib
 
 

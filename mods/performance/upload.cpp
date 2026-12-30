@@ -16,51 +16,28 @@ namespace {
 // copy of the array padded with zeroes; everything else (the common case) is passed straight through.
 using UploadFn = bool(__fastcall*)(void*, void*, int, int*, const void*);
 UploadFn g_upload;
-constexpr BYTE kUploadPrologue[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x8B, 0xD9};   // push ebp; mov ebp,esp; sub esp,8; push ebx; mov ebx,ecx
+}  // namespace
+extern const BYTE kUploadPrologue[9];   // (also uploadcache.cpp)
+const BYTE kUploadPrologue[9] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x8B, 0xD9};   // push ebp; mov ebp,esp; sub esp,8; push ebx; mov ebx,ecx
+namespace {
 // The SSE2 copy loop inside the routine (2 x prefetchnta, 4 x movdqu, first movntdq): found in both exes.
 constexpr char kUploadLoop[] = "0F 18 86 80 00 00 00 0F 18 86 A0 00 00 00 F3 0F 6F 0E F3 0F 6F 56 10 F3 0F 6F 5E 20 F3 0F 6F 66 30 66 0F E7 0F";
 
-// True when `bytes` bytes starting at `p` can be read. The regions found by VirtualQuery are remembered for a quarter of a second (eight
-// of them: the arrays come from a handful of heap regions and the stack): the check is asked for thousands of arrays per second, and a
-// VirtualQuery per call was 0.6-2% of the main thread in the profile (docs/analysis/main-thread-profile.md).
-bool ReadableRange(const BYTE* p, size_t bytes) {
-    struct Region {
-        const BYTE *lo, *hi;
-    };
-    static Region cache[8];
-    static unsigned next;
-    static DWORD cacheTick;
-    const DWORD now = GetTickCount();
-    if (now - cacheTick >= 250) {
-        std::memset(cache, 0, sizeof(cache));
-        cacheTick = now;
+// Can the page after the array be read? The range behind an array is at most 168 bytes and its first byte's neighbour is the array's own last one, so one byte, the last, decides.
+// It is simply read (IsBadReadPtr reads it and catches the fault): right at this moment, and next to nothing when it works. Asking Windows for the region (VirtualQuery) was
+// 0.6-2% of the main thread, and remembering its answers (until v1.6.4, for a quarter of a second) could call memory readable that had been given back meanwhile.
+// Only a "no" is remembered, because a caught fault is expensive; at worst an array is copied that need not be.
+bool Readable(const BYTE* last) {
+    static volatile DWORD bad[64], since;   // by the page's number; 0 = none
+    const DWORD page = reinterpret_cast<DWORD>(last) >> 12;
+    if (bad[page & 63] == page) {
+        if (GetTickCount() - since < 250) return false;
+        for (auto& b : bad) b = 0;
     }
-    for (const Region& r : cache)
-        if (r.hi && p >= r.lo && p + bytes <= r.hi) return true;
-    // VirtualQuery describes the pages from the one that holds the address upward: a query at p alone only covers addresses above p. Ask from
-    // the start of the 64 KB block below p first; when that region reaches past the range, the whole block is remembered.
-    MEMORY_BASIC_INFORMATION w;
-    const BYTE* block = reinterpret_cast<const BYTE*>(reinterpret_cast<DWORD>(p) & ~0xFFFFu);
-    if (VirtualQuery(block, &w, sizeof(w)) && w.State == MEM_COMMIT && !(w.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-        static_cast<const BYTE*>(w.BaseAddress) + w.RegionSize >= p + bytes) {
-        cache[next++ % 8] = {block, static_cast<const BYTE*>(w.BaseAddress) + w.RegionSize};
-        return true;
-    }
-    const BYTE* lo = nullptr;
-    while (bytes) {
-        MEMORY_BASIC_INFORMATION m;
-        if (!VirtualQuery(p, &m, sizeof(m)) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
-        const BYTE* end = static_cast<const BYTE*>(m.BaseAddress) + m.RegionSize;
-        if (!lo) lo = static_cast<const BYTE*>(m.BaseAddress);
-        size_t got = static_cast<size_t>(end - p);
-        if (got >= bytes) {
-            cache[next++ % 8] = {lo, end};
-            return true;
-        }
-        bytes -= got;
-        p = end;
-    }
-    return true;
+    if (!IsBadReadPtr(last, 1)) return true;
+    bad[page & 63] = page;
+    since = GetTickCount();
+    return false;
 }
 
 bool __fastcall SafeVertexUpload(void* self, void* edx, int count, int* first, const void* src) {
@@ -70,7 +47,7 @@ bool __fastcall SafeVertexUpload(void* self, void* edx, int count, int* first, c
         const BYTE* end = static_cast<const BYTE*>(src) + have;
         // the over-read is on the page of the last valid byte (always readable) unless it crosses into the next page
         if (((reinterpret_cast<DWORD>(end) - 1) >> 12) != ((reinterpret_cast<DWORD>(end) + (padded - have) - 1) >> 12) &&
-            !ReadableRange(end, padded - have)) {
+            !Readable(end + (padded - have) - 1)) {
             BYTE stackBuf[2048];
             BYTE* buf = padded <= sizeof(stackBuf) ? stackBuf : static_cast<BYTE*>(VirtualAlloc(nullptr, padded, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             if (buf) {
@@ -87,19 +64,23 @@ bool __fastcall SafeVertexUpload(void* self, void* edx, int count, int* first, c
 
 }  // namespace
 
+// The start of the routine, 0 = not found. Two features hook it (this one and uploadcache.cpp), in either order: a jump at its start is one of ours.
+DWORD FindUploadRoutine() {
+    static DWORD found = 0;
+    if (found) return found;
+    const DWORD loop = ds2::FindUnique(kUploadLoop);
+    if (!loop) return 0;
+    for (DWORD a = loop - sizeof(kUploadPrologue); a + 0x200 > loop && !found; --a)
+        if (std::memcmp(reinterpret_cast<void*>(a), kUploadPrologue, sizeof(kUploadPrologue)) == 0) found = a;
+    return found;
+}
+
 void InstallSafeVertexUpload() {
-    DWORD loop = ds2::FindUnique(kUploadLoop);
-    if (!loop) {
-        ds2::log().Write("SKIP vertex upload over-read: copy loop not found");
-        return;
-    }
-    DWORD start = 0;
-    for (DWORD a = loop - sizeof(kUploadPrologue); a + 0x200 > loop && !start; --a)
-        if (std::memcmp(reinterpret_cast<void*>(a), kUploadPrologue, sizeof(kUploadPrologue)) == 0) start = a;
+    const DWORD start = FindUploadRoutine();
     if (!start) {
-        ds2::log().Write("SKIP vertex upload over-read: routine start not found before %08lX", loop);
+        ds2::log().Write("SKIP vertex upload over-read: the routine was not found");
         return;
     }
-    g_upload = static_cast<UploadFn>(ds2::Detour(start, kUploadPrologue, sizeof(kUploadPrologue),
-                                                  reinterpret_cast<void*>(SafeVertexUpload), "vertex upload (no read past the source array)"));
+    g_upload = static_cast<UploadFn>(ds2::DetourOrChain(start, kUploadPrologue, sizeof(kUploadPrologue),
+                                                         reinterpret_cast<void*>(SafeVertexUpload), "vertex upload (no read past the source array)"));
 }

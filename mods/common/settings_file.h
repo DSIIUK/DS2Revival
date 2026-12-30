@@ -728,12 +728,18 @@ struct OldIni {
 };
 constexpr OldIni kOldInis[] = {
     {"DS2Multiplayer", "network multiplayer"},
-    {"DS2Widescreen", "display graphics camera photo"},
+    {"DS2Widescreen", "display graphics camera photo movement"},
     {"DS2Graphics", "graphics"},
     {"DS2Fixes", "fixes"},
     {"DS2BrokenWorld", "brokenworld display"},   // [Display] Mode / ExclusiveCursor: it leaves the pointer edits to DS2Widescreen
     {"DS2ModLoader", "modloader"},
 };
+
+inline bool IsOldIni(const char* plugin) {
+    for (const OldIni& o : kOldInis)
+        if (!_stricmp(o.file, plugin)) return true;
+    return false;
+}
 
 // The very old all-in-one ds2fix.ini: its (section, key) -> the same setting in DS2Revival.ini and the default it had
 // (a value equal to it is not moved).

@@ -205,7 +205,9 @@ bool Virtualized(HWND h) { return (g_mode == Mode::Borderless || WinVirt()) && h
 namespace widescreen { bool InWorldNow() {   // the game shows the world (not the front end); false when the state cannot be read
     int cur = 0, pend = 0;
     return ds2::d3dhub::impl::ReadWorldState(&cur, &pend) && (cur == 29 || cur == 42 || cur == 43);
-} }
+}
+bool FrontEndShown() { return FrontEndNow(); }   // the menus outside the world
+}
 namespace {
 int MonW() { return g_mon.right - g_mon.left; }
 int MonH() { return g_mon.bottom - g_mon.top; }

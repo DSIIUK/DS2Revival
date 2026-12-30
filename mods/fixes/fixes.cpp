@@ -7,6 +7,14 @@ void InstallInputFixes(const ds2::Ini& ini);
 void InstallSafeVertexUpload();
 void InstallConfigCache();
 void InstallTextBatch();                         // textbatch.cpp
+void InstallKerning();                           // kerning.cpp
+void KerningChanged(bool on);
+void InstallUploadCache();                       // uploadcache.cpp
+int UploadCacheLevel(const char* value);
+void InstallShadowLists();                       // shadowlists.cpp
+void InstallCharacters();                       // characters.cpp
+void CharactersChanged(bool on);
+int CharactersLevel(const char* value);
 void InstallMinSpecFix();
 void InstallDormantAnimations(const ds2::Ini& ini);
 int ApplyDormantDelay(const char* value);
@@ -59,10 +67,21 @@ void InstallFastLighting();                      // vtxlight.cpp
 void InstallWeaponDps();                                                   // weapondps.cpp
 void InstallInnCapacity(const ds2::Ini& ini, ds2::Exe exe);                // inn.cpp
 int ApplyInnCapacity(ds2::Exe exe, int cap);
+void InstallPartySize(const ds2::Ini& ini, ds2::Exe exe);                   // party.cpp
+int ApplyPartySize(int n);
+int ApplyLobbyPartySize(int n);                                            // lobby.cpp
 void InstallAutoEngage(const ds2::Ini& ini);                               // autoengage.cpp
 int ApplyAutoEngage(const char* key, const char* value);
 void InstallClearLine(const ds2::Ini& ini);                                // clearline.cpp
 int ApplyClearLine(const char* key, const char* value);
+void InstallAutocast(const ds2::Ini& ini, ds2::Exe exe);                    // autocast.cpp, spellbook.cpp
+int ApplyAutocast(const char* key, const char* value);
+void InstallBuffLimits(const ds2::Ini& ini);                               // bufflimits.cpp
+int ApplyBuffLimits(const char* key, const char* value);
+void InstallSuitable(const ds2::Ini& ini, ds2::Exe exe);                    // suitable.cpp
+int ApplySuitable(const char* key, const char* value);
+void InstallProtect(const ds2::Ini& ini);                                  // protect.cpp
+int ApplyProtect(const char* key, const char* value);
 void InstallDeathBurstFix();                                               // deathburst.cpp
 void InstallPetSlotFix();                                                  // petslot.cpp
 void InstallRuneOfBloodFix();                                              // runeofblood.cpp
@@ -79,8 +98,12 @@ void SwitchedMorden(bool on) { if (on) ResetRebellionMorden(); }
 
 // Switched at once while the game runs (common/livefeature.h); the rest of the settings have their own function (below).
 ds2::LiveFeature g_safeUpload("Fixes", "SafeVertexUpload", InstallSafeVertexUpload);
+ds2::LiveFeature g_uploadCache("Fixes", "SkipRepeatedUploads", InstallUploadCache, nullptr, UploadCacheLevel);
+ds2::LiveFeature g_characters("Fixes", "FastCharacters", InstallCharacters, CharactersChanged, CharactersLevel);
+ds2::LiveFeature g_shadowLists("Fixes", "FastShadowLists", InstallShadowLists);
 ds2::LiveFeature g_configCache("Fixes", "ConfigReadCache", InstallConfigCache);
-ds2::LiveFeature g_textBatch("Fixes", "BatchText", InstallTextBatch);
+void InstallText() { InstallTextBatch(), InstallKerning(); }
+ds2::LiveFeature g_textBatch("Fixes", "BatchText", InstallText, KerningChanged);
 ds2::LiveFeature g_levelUpRevive("Fixes", "LevelUpRevive", InstallLevelUpRevive);
 ds2::LiveFeature g_radarSave("Fixes", "SafeRadarSave", InstallRadarSave);
 ds2::LiveFeature g_fastSkinning("Fixes", "FastSkinning", InstallFastSkinning);
@@ -110,6 +133,9 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallInputFixes(ini);
     InstallLargeMesh(plugin.exe);
     g_safeUpload.Start(ini.Bool("Fixes", "SafeVertexUpload", true));
+    g_uploadCache.Start(UploadCacheLevel(std::to_string(ini.Int("Fixes", "SkipRepeatedUploads", 1)).c_str()) != 0);   // after SafeVertexUpload: both hook the copy
+    g_characters.Start(CharactersLevel(std::to_string(ini.Int("Fixes", "FastCharacters", 2)).c_str()) != 0);
+    g_shadowLists.Start(ini.Bool("Fixes", "FastShadowLists", true));
     g_configCache.Start(ini.Bool("Fixes", "ConfigReadCache", true));
     g_textBatch.Start(ini.Bool("Fixes", "BatchText", true));
     if (ini.Bool("Fixes", "SkipMinSpecWarning", true)) InstallMinSpecFix();
@@ -141,6 +167,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallAzuniteArcherHero(ini);
     g_weaponDps.Start(ini.Bool("Fixes", "WeaponDps", false));
     InstallInnCapacity(ini, plugin.exe);
+    InstallPartySize(ini, plugin.exe);
     if (plugin.exe == ds2::Exe::BrokenWorld) g_petSlot.Start(ini.Bool("Fixes", "FixPetJoinCrash", true));
     if (plugin.exe == ds2::Exe::BrokenWorld) g_runeOfBlood.Start(ini.Bool("Fixes", "FixRuneOfBlood", true));
     if (plugin.exe == ds2::Exe::BrokenWorld) g_deathBurst.Start(ini.Bool("Fixes", "FixDeathBurst", true));
@@ -148,6 +175,10 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     g_archmageShield.Start(ini.Bool("Fixes", "FixArchmageShield", true));
     InstallAutoEngage(ini);                // opt-in (default off)
     InstallClearLine(ini);                 // opt-in (default off)
+    InstallAutocast(ini, plugin.exe);      // opt-in (default: the original's places)
+    InstallBuffLimits(ini);                // (default: the original's numbers)
+    InstallSuitable(ini, plugin.exe);      // opt-in (default off)
+    InstallProtect(ini);                   // opt-in (default off)
     InstallSaveFolderFixes(ini.Bool("Fixes", "AsciiDocumentsPath", true), ini.Bool("Fixes", "SaveFolderCheck", true),
                            plugin.exe == ds2::Exe::BrokenWorld);
     return TRUE;
@@ -190,8 +221,14 @@ int ApplyFix(const char* key, const char* value) {
     if (!_stricmp(key, "StashPages")) return ApplyLivePages(true, std::atoi(value));
     if (!_stricmp(key, "InventoryPages")) return ApplyLivePages(false, std::atoi(value));
     if (!_stricmp(key, "InnCapacity")) return ApplyInnCapacity(g_plugin.exe, std::atoi(value));
+    if (!_stricmp(key, "PartySize")) return ApplyPartySize(std::atoi(value));
+    if (!_stricmp(key, "LobbyPartySize")) return ApplyLobbyPartySize(std::atoi(value));
     if (const int r = ApplyAutoEngage(key, value)) return r;
     if (const int r = ApplyClearLine(key, value)) return r;
+    if (const int r = ApplyAutocast(key, value)) return r;
+    if (const int r = ApplyBuffLimits(key, value)) return r;
+    if (const int r = ApplySuitable(key, value)) return r;
+    if (const int r = ApplyProtect(key, value)) return r;
     // The lock belongs to the Direct3D device, and with [Display] FlipModel (the default) the first device is kept for the whole run.
     if (!_stricmp(key, "SkipDeviceLock")) return -1;
     // Read once while the game starts: the message script is compiled then, the template data is built then and at the first load, and

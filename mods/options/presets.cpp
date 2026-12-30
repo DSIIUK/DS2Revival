@@ -1,5 +1,7 @@
 #include "presets.h"
+#include "herowindow.h"
 #include "language.h"
+#include "leave.h"
 #include "rows.h"
 #include "storage.h"
 #include <cstdio>
@@ -26,12 +28,12 @@ Back g_back;
 
 const gen::Preset* Ready(int row) {
     for (const gen::Preset& p : gen::kPresets)
-        if (!std::strcmp(p.key, gen::kRows[row].key)) return &p;
+        if (!std::strcmp(p.key, g_rows[row].g->key)) return &p;
     return nullptr;
 }
 // "Load2" -> 2, "Save2" -> 2 with save = true, a ready-made preset -> 0.
 int Own(int row, bool* save) {
-    const char* key = gen::kRows[row].key;
+    const char* key = g_rows[row].g->key;
     *save = !std::strncmp(key, "Save", 4);
     return (*save || !std::strncmp(key, "Load", 4)) && key[4] >= '1' && key[4] <= '9' && !key[5] ? key[4] - '0' : 0;
 }
@@ -43,8 +45,9 @@ std::string Folder() {
 std::string File(int n) { return Folder() + "\\My preset " + std::to_string(n) + ".ini"; }
 bool Exists(const std::string& path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-// A setting that belongs to this PC and network, not to a preset someone may pass on.
-bool Personal(const Row& r) { return r.ref == "Network.SingleLanAddress"; }
+// A setting that belongs to this PC and network, or to the person in front of it, not to a preset someone may pass on: no preset takes a player out of the
+// MMO, and none puts one in.
+bool Personal(const Row& r) { return r.ref == "Network.SingleLanAddress" || r.ref == "RevivalUI.DeveloperTools" || r.ref == "Multiplayer.Mmo"; }
 
 bool Save(int n) {
     CreateDirectoryA(Folder().c_str(), nullptr);
@@ -146,7 +149,7 @@ bool Load(int n) {
 const char* Wanted(const gen::Preset& p, int row) {   // the value the preset gives a setting (null = it leaves it alone)
     for (int i = p.first; i < p.first + p.count; ++i)
         if (gen::kPresetValues[i].row == row) return gen::kPresetValues[i].value;
-    return p.defaults && !Personal(g_rows[row]) ? gen::kRows[row].def : nullptr;
+    return p.defaults && !Personal(g_rows[row]) ? g_rows[row].g->def : nullptr;
 }
 bool InUse(const gen::Preset& p) {
     for (int i = 0; i < gen::kSettingCount; ++i)
@@ -158,12 +161,16 @@ bool InUse(const gen::Preset& p) {
 }  // namespace
 
 const char* ActionGrey(int row) {
+    if (IsLeave(row)) return LeaveGrey(row);
+    if (IsHeroButton(row)) return HeroGrey();
     bool save;
     const int n = Own(row, &save);
     return n && !save && !Exists(File(n)) ? T("Nothing is saved here yet.") : nullptr;
 }
 
 std::string ActionText(int row) {
+    if (IsLeave(row)) return LeaveText(row);
+    if (IsHeroButton(row)) return T("Open");
     bool save;
     const int n = Own(row, &save);
     if (row == g_back.row) return T("Undo");
@@ -184,13 +191,15 @@ std::string ActionLead(int row) {
 }
 
 std::string ActionNote(int row) {
+    if (IsLeave(row)) return LeaveNote(row);
+    if (IsHeroButton(row)) return "";
     if (g_full == row) return T("Press again to use it.");
     if (g_undone == row) return T("Undone: your own settings are back.");
     if (g_replace == row) return T("Press again to replace the saved preset.");
     if (g_done == row) return T("Saved.");
     int changes = 0, restart = 0;
     for (const Row& r : g_rows)
-        if (r.changed) { ++changes; if (r.g->cls == gen::kRestart) ++restart; }
+        if (r.changed && r.mod < 0) { ++changes; if (r.g->cls == gen::kRestart) ++restart; }
     if (!changes) return "";
     char line[96];
     if (!restart) return T("Applied. OK keeps it, Cancel puts it back.");

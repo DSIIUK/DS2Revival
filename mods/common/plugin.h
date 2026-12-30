@@ -19,6 +19,7 @@
 // deleted there), else they stand alone. A plugin never starts when a module of the same name is already loaded.
 #pragma once
 #include "patch.h"
+#include "nextgame.h"
 #include <psapi.h>
 #include "settings_file.h"
 
@@ -93,7 +94,7 @@ inline void ChooseSettings(HMODULE self, const char* name, bool shared, const ch
         strcpy_s(p.ini, revival);
         found = true;
         for (const std::string& dir : oldDirs)
-            if (oldFile(dir, ignored)) break;
+            if (settings::IsOldIni(name) && oldFile(dir, ignored)) break;   // (DS2Online.ini is no old file: finer settings of the MMO)
             else ignored[0] = 0;
     } else {
         for (const std::string& dir : oldDirs)
@@ -143,6 +144,7 @@ inline bool SwitchedOn(const char* name, const Plugin& p) {
 }
 
 inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared = true) {
+    const std::string arrived = next::Arrive();   // (the game before this one still writes its log and its settings)
     char scriptsDir[MAX_PATH];   // the folder of this .asi: its logs folder holds the run's shared log (patch.h Log::OpenShared)
     GetModuleFileNameA(self, scriptsDir, MAX_PATH);
     if (char* s = std::strrchr(scriptsDir, '\\')) *s = 0;
@@ -151,6 +153,7 @@ inline bool StartPlugin(HMODULE self, const char* name, Plugin& p, bool shared =
     p.exe = ExeKind();
     log().Write("%s loaded; exe timestamp %08X (%s)", name, ExeTimestamp(),
                 p.exe == Exe::Steam23 ? "Steam v2.3" : p.exe == Exe::BrokenWorld ? "Broken World" : "unknown");
+    if (!arrived.empty()) log().Write("%s", arrived.c_str());
     if (p.exe == Exe::Unknown) {
         log().Write("unknown DungeonSiege2.exe build - no patches applied");
         return false;

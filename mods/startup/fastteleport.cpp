@@ -24,6 +24,7 @@
 // Teleports with a travel picture of their own (they have a name and a time of their own) are not touched.
 #include "../common/plugin.h"
 #include "../common/framelimit.h"
+#include "../common/shortwait.h"
 
 namespace {
 
@@ -157,7 +158,10 @@ void __stdcall LoaderRest(DWORD ms) {
         ReleaseSRWLockExclusive(&g_lock);
     }
     const int hurry = g_hurry;
-    Sleep(!hurry ? ms : hurry == 1 ? kRestForAnother : Waiting() ? 0 : 1);
+    if (!hurry) Sleep(ms);
+    else if (hurry == 1) ds2::shortwait::For(nullptr, kRestForAnother * 1000);
+    else if (Waiting()) Sleep(0);
+    else ds2::shortwait::For(nullptr, 1000);
 }
 
 void __fastcall SetSize(Area* area, void*, float a, float b, float c) {

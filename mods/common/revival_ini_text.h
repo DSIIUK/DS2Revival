@@ -14,7 +14,7 @@ inline constexpr const char* kRevivalIniParts[] = {
     ";\n"
     ";   [Network] [Multiplayer]               DS2Multiplayer.asi\n"
     ";   [Fixes]                               DS2Fixes.asi\n"
-    ";   [Display] [Camera] [Photo]            DS2Widescreen.asi\n"
+    ";   [Display] [Camera] [Photo] [Movement]  DS2Widescreen.asi\n"
     ";   [Graphics]                            DS2Graphics.asi\n"
     ";   [BrokenWorld]                         DS2BrokenWorld.asi\n"
     ";   [ModLoader] [Bestiary]                DS2ModLoader.asi\n"
@@ -134,6 +134,8 @@ inline constexpr const char* kRevivalIniParts[] = {
     "EightPlayers=1\n"
     "; When the host's game differs from yours (another DungeonSiege2.exe file, another version) the game used to stay silently in the staging area when the host started;\n"
     "; 1 = say so and go back to the game list.\n"
+    "; The same goes for a map of another version than yours, or one that you do not have: the game never compares maps, and monsters, bosses or ground would be missing.\n"
+    "; If you have the map, joining again lets you in anyway.\n"
     "; 0 = the game's own behaviour.\n"
     "JoinVersionMessage=1\n"
     "; Opt-in: on the \"Select Multiplayer Connection\" screen the third button says \"Community Server\" instead of \"GameSpy\", with a matching description.\n"
@@ -143,6 +145,15 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; 1 = the button says Community Server.\n"
     "; 0 = the game's own words (GameSpy).\n"
     "CommunityServerButton=0\n"
+    "; The MMO: one world that is always there, where you see, meet and talk to everybody else who is in it.\n"
+    "; 1 = a button \"MMO\" under Multiplayer.\n"
+    "; The game does not connect to it before you choose that button and sign in.\n"
+    "; You play copies of the characters in your GameSpy Vault, or new ones; the originals stay as they are, and so do single player, Internet and LAN games.\n"
+    "; 0 = without it, and nothing in the game is changed.\n"
+    "; Players of Dungeon Siege II and of Broken World meet in the same world, each with the characters of their own game.\n"
+    "; The game goes on while its window is not the active one.\n"
+    "; An early test, so expect faults.\n"
+    "Mmo=1\n"
     "\n"
     "\n"
     "; ======================================================================================================================\n"
@@ -331,6 +342,7 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; Nothing is drawn while the window is not active, and the game then runs at 10 frames per second and sleeps between them, so it needs hardly any processor time.\n"
     "; The picture comes back, in step with the world, when you return to the window.\n"
     "; 0 = the game's behaviour (it pauses).\n"
+    "; In the MMO the game always goes on, whatever this says.\n"
     "KeepRunningInBackground=0\n"
     "; The game draws every letter of its text by itself: item names on the ground, tooltips, chat, dialogs.\n"
     "; 1 = a whole line at once: the same picture, less CPU per frame when there is a lot of text.\n"
@@ -403,6 +415,76 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; It counts in single player and for the host's own party; for a player who joined it does nothing.\n"
     "; 0 = the game's own behaviour, 1 = on.\n"
     "ClearLineToShoot=0\n"
+    "; How many places of the spell book cast by themselves, below the four that you choose with a key.\n"
+    "; 0 = as in the game (two in Dungeon Siege II, four in Broken World), 4 = four in both games, 6 = all six, so that nothing is reserve any more.\n"
+    "; The spell book shows it.\n"
+    "; Only spells that the game lets cast by themselves do so: healing, buffs, curses and summoned creatures.\n"
+    "; In the further places healing comes first when somebody is badly hurt, then the spells go from top to bottom, and mana for one healing spell and for the chosen spell is kept back.\n"
+    "; Nothing changes in your saved game: the spells lie in the places the game has anyway.\n"
+    "; It counts for your own party, for a host and for a player who joined; nobody else needs it.\n"
+    "AutocastSlots=0\n"
+    "; How many buffs (embraces, wraths and the like) a character can hold at the same time: 2 in the game, 0 to 8 here.\n"
+    "; The game shows up to eight effects of a character, buffs and curses together.\n"
+    "; The same buff never counts twice, and a lower number ends nothing: what runs, runs out.\n"
+    "; It counts for every way to cast: your own clicks, spells that cast by themselves, companions, pets and monsters.\n"
+    "; A change to the balance of the game, not a fix.\n"
+    "; In multiplayer the host's number counts; when you join, set the same one, because your own game refuses a click beyond yours.\n"
+    "MaxBuffs=2\n"
+    "; How many curses a character can hold at the same time: 1 in the game, 0 to 8 here.\n"
+    "; Otherwise like the number of buffs.\n"
+    "MaxDebuffs=1\n"
+    "; The numbers of buffs and curses count for everybody, as in the game: monsters can hold more buffs, too, and your characters more curses.\n"
+    "; 0 = only on one side: that many buffs on the players' characters and creatures, and that many curses on everybody else; the other way round the game's own numbers stay.\n"
+    "; In multiplayer the host's setting counts.\n"
+    "LimitsForEverybody=1\n"
+    "; Characters and objects: the game bends their meshes to the pose and works out the light on every corner, on the processor, for each frame.\n"
+    "; 1 = the light only when it really changes (often it does not).\n"
+    "; 2 = and both on a second processor core, while the game goes on with the frame (needs 4 cores).\n"
+    "; The picture stays exactly the same.\n"
+    "; 0 = the game's own way.\n"
+    "FastCharacters=2\n"
+    "; The game sends every mesh to the graphics card again in each frame, although about nine in ten did not change: its corners (vertices) and the order in which they are joined.\n"
+    "; 1 = the order is sent only once.\n"
+    "; 2 = the corners, too, as long as they do not move: no gain on a Radeon, a little more on a GeForce (RTX 4070: another 2% of a fight's frame time, nothing with DeviceThread).\n"
+    "; The picture stays exactly the same.\n"
+    "; 0 = the game's own way.\n"
+    "SkipRepeatedUploads=1\n"
+    "; For every shadow of a character the game asks its memory manager for a large list and gives it back a moment later: a slow search, many times in each frame of a fight.\n"
+    "; 1 = the list is kept for the next shadow.\n"
+    "; The picture stays exactly the same.\n"
+    "; 0 = the game's own way.\n"
+    "FastShadowLists=1\n"
+    "; Spells that cast by themselves go only to those they do something for.\n"
+    "; In the game a buff for critical hits also goes to a mage, who cannot make any, and takes one of the two places there; and a curse against magic is wasted on a wolf.\n"
+    "; With this a buff goes to the first one it helps, and a curse to the enemy it hurts most.\n"
+    "; Of a group around the target only those get the spell who have a use for it; the target itself always gets it, so you can still give anybody anything with a click.\n"
+    "; A spell that nobody has a use for is not cast by itself.\n"
+    "; It counts for the companions and characters of all players, not for monsters.\n"
+    "; In multiplayer the host's setting counts; a player who joined needs it, too, for the further places of AutocastSlots.\n"
+    "; 0 = as in the game, 1 = on.\n"
+    "SuitableTargets=0\n"
+    "; Companions come to help: when an enemy attacks a party member whose health is below this many percent, companions leave their own fight and attack that enemy (0 = off, 50 is a good start).\n"
+    "; The one with the least health comes first, at most two helpers go for the same enemy, and the character you control is protected, too.\n"
+    "; It works with the party orders Rampage and Defend; in Mirror and Wait, and when you have given a companion an order yourself, nothing changes.\n"
+    "; It counts for your own party, for a host and for a player who joined; nobody else needs it.\n"
+    "ProtectHealthBelow=0\n"
+    "; The same for somebody who heals (with the chosen spell or one that casts by itself) and does not fight hand to hand, at any health.\n"
+    "; 0 = off, 1 = on.\n"
+    "ProtectHealer=0\n"
+    "; How many members your party can have in single player: the hero, the companions and the pets together, 7 to 12.\n"
+    "; 6 = the game's own rule (two at the start of the campaign, up to six later).\n"
+    "; With a higher number all places are there from the start.\n"
+    "; The members from the seventh on have small portraits beside the party panel: click them like the large ones, or press Shift+F1 to Shift+F6.\n"
+    "; Turning it down later loses nobody: everyone in the party stays, only nobody new joins.\n"
+    "; Dungeon Siege II without DS2 Revival opens such a save as well: six members are in the party, the others wait at the Inn with everything they carry.\n"
+    "; Multiplayer has its own number, below.\n"
+    "PartySize=6\n"
+    "; How many characters each player can have in a multiplayer game that you host, also when you play alone in it: the hero, the companions and the pets together, 2 to 6.\n"
+    "; 0 = the game's own rule: the mode of the lobby decides, and none allows more than three (Classic Mode one, Couples Mode two, Party Mode three).\n"
+    "; A mode that allows more than this number keeps its own.\n"
+    "; Only the host's setting counts.\n"
+    "; With three or more players, everyone needs this version of DS2 Revival when parties are larger than three: other games end when such a world starts.\n"
+    "LobbyPartySize=0\n"
     "\n"
     "\n"
     "; ======================================================================================================================\n"
@@ -780,9 +862,10 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; ======================================================================================================================\n"
     "\n"
     "[BrokenWorld]\n"
-    "; Starting the game starts Broken World when it is installed in the \"Broken World\" folder (hold Shift for the original game).\n"
-    "; auto = do that;\n"
-    "; off = never start Broken World.\n"
+    "; Which game starts when both are installed (Broken World in the \"Broken World\" folder).\n"
+    "; auto = Broken World;\n"
+    "; off = Dungeon Siege II.\n"
+    "; Hold Shift while the game starts for the other one.\n"
     "Launch=auto\n"
     "; Before starting Broken World, rename the 2018 repack's Resources\\Widescreen Fix.ds2res to .off: DS2Widescreen does its job, and it changes the game data checksum, so players with and without it could not join each other.\n"
     "; 0 = keep it.\n"
@@ -837,6 +920,8 @@ inline constexpr const char* kRevivalIniParts[] = {
     "Enabled=1\n"
     "; The mods folder, relative to the game's folder (or a full path).\n"
     "; Each mod is a folder in it.\n"
+    "; Options > Revival > Mods lists them: switch one on or off, change the order.\n"
+    "; Hold Ctrl while the game starts to leave your mods out once.\n"
     "Folder=Mods\n"
     "; 0 = only archives (.ds2res/.ds2map), no loose files (and no glTF files)\n"
     "LooseFiles=1\n"
@@ -893,6 +978,14 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; 1 = the button is there;\n"
     "; 0 = the main menu stays the game's own.\n"
     "MainMenu=0\n"
+    "; Tools for changing the game, for people who make mods or want to repair a hero.\n"
+    "; 1 = Options > Revival has the category \"Hero editor\" as well.\n"
+    "; Its window changes gold, level, skill points, skills and attributes and adds any item of the game, for the hero you are playing with and their companions, in single player.\n"
+    "; Nothing changes before you have seen the list of your changes and said yes, and the last change can be undone while you play.\n"
+    "; Your saves are copied first (folder \"Before hero edits\" next to them), and the window can go back to them.\n"
+    "; A changed hero is not on the leaderboards of dsii.uk and earns no new achievements there.\n"
+    "; 0 = no such category.\n"
+    "DeveloperTools=0\n"
     "\n"
     "; ======================================================================================================================\n"
     "; The Bestiary fix - corrections to the game's monster book (the included mod Mods\\BestiaryFix, applied by DS2ModLoader.asi)\n"
@@ -953,6 +1046,47 @@ inline constexpr const char* kRevivalIniParts[] = {
     "; 0 = the game's own pick.\n"
     "BossSpotsOfferNewBosses=0\n"
     "\n"
+    "; ======================================================================================================================\n"
+    "; Movement - walking with the keyboard, and a camera behind the hero (part of DS2Widescreen.asi)\n"
+    "; ======================================================================================================================\n"
+    "\n"
+    "[Movement]\n"
+    "; Walk with W, A, S and D, seen from the camera: W walks away from it, S towards it.\n"
+    "; Those keys then no longer turn the camera (the arrow keys and the middle mouse button still do), the party walks along, and clicking works as before.\n"
+    "; In a menu, in the chat line and in a conversation the keys are the game's.\n"
+    "; 1 = on, 0 = off.\n"
+    "WalkKeys=0\n"
+    "; The four keys for walking.\n"
+    "; wasd = W, A, S and D by their place on the keyboard (Z, Q, S and D on a French one).\n"
+    "; arrows = the arrow keys.\n"
+    "; Or four letters for forward, left, back and right, such as ESDF.\n"
+    "Keys=wasd\n"
+    "; A camera close behind your hero, controlled as in World of Warcraft: W and S walk ahead and back, A and D turn the hero.\n"
+    "; Drag with the left button to look around, drag with the right button to turn the hero with the view, hold both buttons to run.\n"
+    "; A left click selects an enemy or a person; a right click attacks, talks, picks up or opens.\n"
+    "; The mouse wheel still zooms.\n"
+    "; 1 = on, 0 = off.\n"
+    "HeroCamera=0\n"
+    "; This key switches between the camera behind the hero and the normal one (a name such as Home, End, F9 or a letter; none = no key).\n"
+    "HeroCameraKey=Home\n"
+    "; How far behind the hero the camera starts, in metres (2 to 15).\n"
+    "HeroCameraDistance=5\n"
+    "; How steeply the camera behind the hero looks down, in degrees (8 to 60).\n"
+    "HeroCameraPitch=20\n"
+    "; What the mouse buttons do behind the hero.\n"
+    "; wow = as in World of Warcraft (see HeroCamera).\n"
+    "; game = the same as with the normal camera.\n"
+    "HeroCameraMouse=wow\n"
+    "; How fast A and D turn the hero, in degrees per second (60 to 360).\n"
+    "TurnSpeed=180\n"
+    "; Plants, fences and companions between the camera and your hero are hidden on your screen (1), or they stay (0).\n"
+    "HideObjects=1\n"
+    "; The normal camera stays right above your hero while you run (1), or it lags behind as in the original game (0).\n"
+    "CloseFollow=0\n"
+    "; Behind the hero this key chooses the next enemy in view as the target, the nearest first, and with Shift the one before (a name such as Tab, F9 or a letter; none = no key).\n"
+    "; \"Attack by itself\" (AutoEngage) attacks the chosen enemy first, and a right click on the ground attacks it too.\n"
+    "TargetKey=Tab\n"
+    "\n"
     "\n"
     "[Settings]\n"
     "; Written by the plugins - do not edit.\n"
@@ -967,7 +1101,8 @@ inline constexpr const char* kRevivalIniParts[] = {
 // tools/ini_comment_history.py): the plugins refresh only such blocks in a player's file (settings_file.h RefreshComments).
 inline constexpr unsigned long long kShippedCommentRuns[] = {
     0x012F73757582E777ULL, 0x0142F56259918AAEULL, 0x0217D0B5CE4F1780ULL, 0x024338B138FBDE92ULL,
-    0x03431D52E2585B2BULL, 0x0466B52023EF0273ULL, 0x062F905D261113A4ULL, 0x06CB22ECE63134E6ULL,
+    0x02873E989C8FDCB4ULL, 0x03426823FC6FFAE0ULL, 0x03431D52E2585B2BULL, 0x0466B52023EF0273ULL,
+    0x05230D1F8B7711CFULL, 0x062F905D261113A4ULL, 0x06615296E30C1DD2ULL, 0x06CB22ECE63134E6ULL,
     0x06CCF54106BD9B48ULL, 0x071968A9CF3AC6C2ULL, 0x085DF8BFD687F2E4ULL, 0x08DF32A7C8830F94ULL,
     0x08ECD743B0BE01EEULL, 0x09454D823A47CB3FULL, 0x096D197CE5A1528EULL, 0x09A96B0EA27F1585ULL,
     0x0A0C603E17656E4EULL, 0x0A387F93706CCE26ULL, 0x0A659A397DAB162DULL, 0x0A7E3C0748B92103ULL,
@@ -976,112 +1111,127 @@ inline constexpr unsigned long long kShippedCommentRuns[] = {
     0x0F90C586B2806404ULL, 0x103F5384A679C9D8ULL, 0x104AA70850C10ACCULL, 0x114E711F82B7DCADULL,
     0x119A8BF99EDBF0F2ULL, 0x131D7EFDCDF065E9ULL, 0x13365A08E94AFBFBULL, 0x13C65B2ED03114BDULL,
     0x13CCE9169F7F745BULL, 0x13EAEEB7545286FCULL, 0x14437B0EDC6ABA18ULL, 0x146CA8B11775DC07ULL,
-    0x14878C5AD61E1FD2ULL, 0x152400DD87BAB42EULL, 0x16A2432CF48A0937ULL, 0x16A5BFE777B43A03ULL,
-    0x16C13792E482AC26ULL, 0x18D108A79CF08BDFULL, 0x18D492DF5FD1BB15ULL, 0x19B1CB1E214BDD83ULL,
-    0x1A64AFC6CE09B64AULL, 0x1ADB7AC3CA2FE299ULL, 0x1C638E3457743848ULL, 0x1D1EE76A0BB35F43ULL,
-    0x1E0EDE8C69644245ULL, 0x2001BC57F8892905ULL, 0x2017BDB31871C3B8ULL, 0x2028C93A89919906ULL,
-    0x202A4C72F7710D87ULL, 0x2081048A1BD006C9ULL, 0x2199534EEF945BC6ULL, 0x21FBC97AEE245261ULL,
-    0x2309674E02F7EC47ULL, 0x241E22FBD4885B72ULL, 0x2527DCE2AF170814ULL, 0x253FF65918E3A078ULL,
-    0x255AA0B2482AF2E3ULL, 0x2577465FDEDE8BD4ULL, 0x26A3AB49878C3227ULL, 0x272C3D1D081A93F7ULL,
-    0x275C6254C15A109BULL, 0x27DE43553A852326ULL, 0x29375DFDCBD23DE5ULL, 0x298AE4FF5A0A73F7ULL,
+    0x14878C5AD61E1FD2ULL, 0x152400DD87BAB42EULL, 0x165FFAE60B4EEBF9ULL, 0x16A2432CF48A0937ULL,
+    0x16A5BFE777B43A03ULL, 0x16BC8727842315C1ULL, 0x16C13792E482AC26ULL, 0x185C81AA9A313254ULL,
+    0x18D108A79CF08BDFULL, 0x18D492DF5FD1BB15ULL, 0x19909D09FCDEE87FULL, 0x19B1CB1E214BDD83ULL,
+    0x1A5C13075686BB33ULL, 0x1A64AFC6CE09B64AULL, 0x1ADB7AC3CA2FE299ULL, 0x1B707F487F846B3DULL,
+    0x1C638E3457743848ULL, 0x1D1EE76A0BB35F43ULL, 0x1E0EDE8C69644245ULL, 0x2001BC57F8892905ULL,
+    0x201273E300FC23B5ULL, 0x2017BDB31871C3B8ULL, 0x2028C93A89919906ULL, 0x202A4C72F7710D87ULL,
+    0x2081048A1BD006C9ULL, 0x2199534EEF945BC6ULL, 0x21FBC97AEE245261ULL, 0x2309674E02F7EC47ULL,
+    0x241E22FBD4885B72ULL, 0x2527DCE2AF170814ULL, 0x253FF65918E3A078ULL, 0x255AA0B2482AF2E3ULL,
+    0x2577465FDEDE8BD4ULL, 0x26A3AB49878C3227ULL, 0x272C3D1D081A93F7ULL, 0x275C6254C15A109BULL,
+    0x27DE43553A852326ULL, 0x29375DFDCBD23DE5ULL, 0x298AE4FF5A0A73F7ULL, 0x29C68DE12B6145A8ULL,
     0x2A9CA520DC0EDA42ULL, 0x2AFFF2D626CE8067ULL, 0x2B0056B63CE84524ULL, 0x2B034940CFEF0AC1ULL,
     0x2B064E92DA9B84D4ULL, 0x2B6063D75953DBC7ULL, 0x2CEE317DB4FE83D3ULL, 0x2CEFF45263F68D2AULL,
     0x2D3503D8789F4DE4ULL, 0x2D6D4537943F141FULL, 0x2D8AF4EDC0F0E135ULL, 0x2E17CCA3B888197FULL,
-    0x2E2D90FC7731AA87ULL, 0x2E38F1A52C490541ULL, 0x2E53C709FBB4DD56ULL, 0x2ED66CA566EE1C8DULL,
-    0x2FDBEBFB0F509834ULL, 0x30E509CF0A060822ULL, 0x3113817A4564269BULL, 0x3116FF338EEBA38FULL,
-    0x31934870C2C735F9ULL, 0x319FD74071FE22D4ULL, 0x32246622F5A3B06FULL, 0x332193CD1BCA716BULL,
-    0x33764B93DCAEC98EULL, 0x33DBF9C5BABE5BEEULL, 0x349D5C75D6B6D213ULL, 0x34A81DC7D6C5449EULL,
-    0x34F9BC089EF8A6F7ULL, 0x3556D36A0AD41D13ULL, 0x3574B9C23FDDF225ULL, 0x35A8CB50B363A658ULL,
-    0x35DE7C528BC6D8CFULL, 0x360EFA96171744FCULL, 0x368A593A21483930ULL, 0x3695D4E64E84FB93ULL,
-    0x3709B7741CAD74A7ULL, 0x39FEC34B4AE57208ULL, 0x3A31B15C672D4CC8ULL, 0x3B5887E2F07127F7ULL,
-    0x3BC8187A76F14023ULL, 0x3BE9ED1A16C13147ULL, 0x3C5D846B2ABBE234ULL, 0x3C88B8DE92DAE81BULL,
-    0x3C9AFBB90B02880BULL, 0x3D303D968A37D2BEULL, 0x3D46FF3FFA0F791CULL, 0x3D765F467DDE7F96ULL,
-    0x3DAD884BF911B825ULL, 0x40536585F4256DCCULL, 0x41AAA2D1EA15CB48ULL, 0x427B93A7FC888983ULL,
-    0x42F218E3141829D2ULL, 0x4332746752C06DB3ULL, 0x43628AA87D725C10ULL, 0x43D9FFFFB0DAF8C0ULL,
-    0x440D35A0BCF7F28EULL, 0x44C9E2E6EBBEECF3ULL, 0x45214468A304D844ULL, 0x456E39187CAF9EA7ULL,
-    0x45755C71005FD1F5ULL, 0x458BE6C768730CA8ULL, 0x459094ABD24390EAULL, 0x45EAA86FF582BA7CULL,
-    0x46E93975A61E10F5ULL, 0x46F2F51FC770432AULL, 0x47A9E7042B351100ULL, 0x480E07B85D0FFA54ULL,
-    0x4866F9B25A4ECA5CULL, 0x4867CC5BCDDCA16FULL, 0x48C15A9B0257A625ULL, 0x4C1A3DE8E89339A2ULL,
-    0x4C90739F2BDC45CBULL, 0x4D4062BEF257937EULL, 0x4D800FCCA281AFF0ULL, 0x4D8022156FE763B9ULL,
-    0x4D804960A44330F3ULL, 0x4EB8F201C2DE3B56ULL, 0x4EE1FE8681C8214EULL, 0x4EFB898B73406B1EULL,
-    0x4FCB40543160AFFFULL, 0x50062BB208DCDA83ULL, 0x502C6ACFD1B379EFULL, 0x50BD650ECEEF2605ULL,
-    0x51986FF093F696E8ULL, 0x51DF8E2B278F088EULL, 0x525BF65831E0DA8BULL, 0x533058250FBB773BULL,
-    0x53E3BABC7B1A8AE6ULL, 0x54ACD0DB476BA20BULL, 0x55277C79FA080B0FULL, 0x55620DEC7003F5B5ULL,
-    0x559D623A6B435377ULL, 0x57309CC2EB8166EBULL, 0x578567DBDB28D91FULL, 0x5788DD93486BE9AAULL,
-    0x57E24FCDE6BEC989ULL, 0x586FE9EC6221D9FDULL, 0x590F9E54943F94B1ULL, 0x592DD2704A8C0F80ULL,
-    0x59D49AE125AC45DBULL, 0x5AC58756C7F23BA8ULL, 0x5ACE55FAF85214D1ULL, 0x5B7CC1848224F0FDULL,
+    0x2E2D90FC7731AA87ULL, 0x2E38F1A52C490541ULL, 0x2E53C709FBB4DD56ULL, 0x2EB3569EB274EBFEULL,
+    0x2ED66CA566EE1C8DULL, 0x2FDBEBFB0F509834ULL, 0x30B46B1C9134F5E9ULL, 0x30E509CF0A060822ULL,
+    0x3113817A4564269BULL, 0x3116FF338EEBA38FULL, 0x31934870C2C735F9ULL, 0x319FD74071FE22D4ULL,
+    0x32246622F5A3B06FULL, 0x332193CD1BCA716BULL, 0x33764B93DCAEC98EULL, 0x33DBF9C5BABE5BEEULL,
+    0x349D5C75D6B6D213ULL, 0x34A81DC7D6C5449EULL, 0x34F9BC089EF8A6F7ULL, 0x3556D36A0AD41D13ULL,
+    0x3574B9C23FDDF225ULL, 0x35A8CB50B363A658ULL, 0x35DE7C528BC6D8CFULL, 0x360EFA96171744FCULL,
+    0x368A593A21483930ULL, 0x3695D4E64E84FB93ULL, 0x3709B7741CAD74A7ULL, 0x39FEC34B4AE57208ULL,
+    0x3A31B15C672D4CC8ULL, 0x3B5887E2F07127F7ULL, 0x3BC8187A76F14023ULL, 0x3BE9ED1A16C13147ULL,
+    0x3C144FB150001D96ULL, 0x3C5D846B2ABBE234ULL, 0x3C88B8DE92DAE81BULL, 0x3C9AFBB90B02880BULL,
+    0x3D303D968A37D2BEULL, 0x3D46FF3FFA0F791CULL, 0x3D765F467DDE7F96ULL, 0x3DAD884BF911B825ULL,
+    0x40536585F4256DCCULL, 0x4064DD39CB049EECULL, 0x41AAA2D1EA15CB48ULL, 0x427B93A7FC888983ULL,
+    0x42F218E3141829D2ULL, 0x42F7C2A2027D043AULL, 0x4332746752C06DB3ULL, 0x43628AA87D725C10ULL,
+    0x43D9FFFFB0DAF8C0ULL, 0x440D35A0BCF7F28EULL, 0x44C9E2E6EBBEECF3ULL, 0x45214468A304D844ULL,
+    0x456E39187CAF9EA7ULL, 0x45755C71005FD1F5ULL, 0x458BE6C768730CA8ULL, 0x459094ABD24390EAULL,
+    0x45EAA86FF582BA7CULL, 0x46E93975A61E10F5ULL, 0x46F2F51FC770432AULL, 0x47A9E7042B351100ULL,
+    0x47AD30F8FCEF5BBEULL, 0x480E07B85D0FFA54ULL, 0x4866F9B25A4ECA5CULL, 0x4867CC5BCDDCA16FULL,
+    0x48C15A9B0257A625ULL, 0x4C1A3DE8E89339A2ULL, 0x4C90739F2BDC45CBULL, 0x4D4062BEF257937EULL,
+    0x4D800FCCA281AFF0ULL, 0x4D8022156FE763B9ULL, 0x4D804960A44330F3ULL, 0x4EB8F201C2DE3B56ULL,
+    0x4EE1FE8681C8214EULL, 0x4EFB898B73406B1EULL, 0x4FCB40543160AFFFULL, 0x50062BB208DCDA83ULL,
+    0x502C6ACFD1B379EFULL, 0x50BD650ECEEF2605ULL, 0x51986FF093F696E8ULL, 0x51DF8E2B278F088EULL,
+    0x525BF65831E0DA8BULL, 0x533058250FBB773BULL, 0x53BB6A5CF76F1AC2ULL, 0x53E3BABC7B1A8AE6ULL,
+    0x54ACD0DB476BA20BULL, 0x55277C79FA080B0FULL, 0x55620DEC7003F5B5ULL, 0x559D623A6B435377ULL,
+    0x57309CC2EB8166EBULL, 0x578567DBDB28D91FULL, 0x5788DD93486BE9AAULL, 0x57E24FCDE6BEC989ULL,
+    0x586FE9EC6221D9FDULL, 0x590F9E54943F94B1ULL, 0x592DD2704A8C0F80ULL, 0x59D49AE125AC45DBULL,
+    0x5AC58756C7F23BA8ULL, 0x5ACE55FAF85214D1ULL, 0x5B7CC1848224F0FDULL, 0x5C8838BE5A480044ULL,
     0x5CF8240534F0FA8EULL, 0x5D6444D1192C2732ULL, 0x5D85258381EE3F1DULL, 0x5D9D26C899CBDD5EULL,
     0x5DE233A384E64C91ULL, 0x5E73E12E9C6C8175ULL, 0x5F119C5B8AA96CB5ULL, 0x5F1F154874D9CD66ULL,
     0x5F8FE82BBEA246F9ULL, 0x5FB55DF27D580769ULL, 0x5FF0E6702E772A54ULL, 0x609044AD7FA29B7FULL,
     0x611271AFB02A56A2ULL, 0x611549DCA650AF1DULL, 0x616C9272914F233DULL, 0x61727510473D08D0ULL,
     0x6186E84D64DB2A90ULL, 0x61FEF1BFED8A1E98ULL, 0x62716CF80E13FDF0ULL, 0x62A66B87E844C0F5ULL,
-    0x6448C892B4F7BFD2ULL, 0x65034434688FB91FULL, 0x65302F4885A6DEF4ULL, 0x658B83280F059230ULL,
-    0x66571B39516733F6ULL, 0x67D16406D6B4D8A6ULL, 0x6811C583EC3C66F2ULL, 0x686B1E88DDB03966ULL,
-    0x68D95BCAC278ED76ULL, 0x68F1B603917BFF87ULL, 0x68F357513888B520ULL, 0x697925413FF1D389ULL,
-    0x6C80CE42FCB3F01CULL, 0x6F1FE14CC0D1BF0FULL, 0x71FCCCC1DE0FCD57ULL, 0x7216A34CA0A27E56ULL,
-    0x73CBD6C514945BD7ULL, 0x73D19F3713A8404FULL, 0x75452C7D08301D5AULL, 0x7671BA2A0F3AE372ULL,
-    0x77320CC3AE14A19BULL, 0x7739A82B52391164ULL, 0x775A6AE32C1E1D37ULL, 0x77744256F5FBCE41ULL,
-    0x788A8DFE5230A51EULL, 0x78A49550F3E874BFULL, 0x78AAF6DB5008C11FULL, 0x78B479A47319C1FAULL,
-    0x7951A5B8F1E33DE8ULL, 0x79552C2107E5230EULL, 0x795BA7E6938CE5D8ULL, 0x79F146371BED37D2ULL,
-    0x7A0C7AAA4D6019E5ULL, 0x7A4822E5FCA19104ULL, 0x7A5AADA89D3DD70AULL, 0x7A6FB33445A65E89ULL,
-    0x7A82F5AB7003B063ULL, 0x7B0D4230B7D7FEEBULL, 0x7BBF1375C1CFA46BULL, 0x7CEBB59C655A0F7CULL,
-    0x7D05891B140FA4D4ULL, 0x7D284B2E67194C66ULL, 0x7DB832E7CAC265F5ULL, 0x7E1E8295D70E5713ULL,
-    0x7E9DDA71E9C404C8ULL, 0x7EBE0052A0BB93D6ULL, 0x7FD12FFE261A35BFULL, 0x7FE91B839CE5B27DULL,
-    0x803016F5C025D3ACULL, 0x808004F9F741A279ULL, 0x80817C49F149A999ULL, 0x808FA8E36562CBF9ULL,
-    0x810D4A84680B16C0ULL, 0x8187A340EF782CFDULL, 0x81B0E21AFAD23292ULL, 0x81C1D50CEF96F00DULL,
-    0x821BC5C20AF05045ULL, 0x825F569A15402A9FULL, 0x847B22ECA861FAA8ULL, 0x855E4F06D57A809FULL,
-    0x85700132ABD630D7ULL, 0x86036E6426DF719DULL, 0x8610062B664C6E7CULL, 0x864C11183DC558CEULL,
-    0x86F81486ABCA2501ULL, 0x875D5BE3CED759E2ULL, 0x87655619488949CFULL, 0x876D2DFAB92E2C3FULL,
-    0x87A78D7133D7CB86ULL, 0x87D4F8AF84BE2FC1ULL, 0x8890115E6581E833ULL, 0x88AAC3BCE558FCDEULL,
-    0x895F912272ACE2C5ULL, 0x896271B51E3D0C33ULL, 0x89C889F7BDFE428CULL, 0x8A1DD4E9445C2B80ULL,
-    0x8A4277995688BD6DULL, 0x8A610E28D3A354BEULL, 0x8A92C0B7D606C1CFULL, 0x8B27437DA9A22FE5ULL,
-    0x8BA498788CD8FD03ULL, 0x8BBC5B259B82884FULL, 0x8CEAD4C520CE7A92ULL, 0x8FEA74A309EF2563ULL,
-    0x900C7F6C77C2F252ULL, 0x9093DD2101D70825ULL, 0x90CDCD067919A988ULL, 0x918E51E7FEEA1C2DULL,
-    0x922BC4C59DC61E39ULL, 0x922D51D6D78D1397ULL, 0x93D23D3C93046059ULL, 0x93E9F3E3641DD32EULL,
-    0x940E96BFCDB0BD29ULL, 0x94309E99AF64A0CEULL, 0x94757BEC116E7DD2ULL, 0x94A1F970A9DC2A65ULL,
-    0x9509916F8920ADB8ULL, 0x95302E85129D3B8BULL, 0x9544AD2908FF2319ULL, 0x958583354CC1A7B8ULL,
-    0x9585AE68A38543F4ULL, 0x973F99203A9CE5FDULL, 0x9741F51445B5AAB3ULL, 0x9750232ECA6CA36CULL,
-    0x97732EC93D962315ULL, 0x99622F1BB258F619ULL, 0x9967D9C43BEF514EULL, 0x9976AA46554D8602ULL,
-    0x9A4485C9FD5B9EB1ULL, 0x9B801C532B0948BEULL, 0x9BEE8CFE5F944C1BULL, 0x9C06F688ED031E08ULL,
-    0x9CBF6A162406FC42ULL, 0x9D4840B29E375F6CULL, 0x9E77057A1D98BE5EULL, 0x9ED19B0EAB930FD1ULL,
-    0x9EE5ED6238E30C7AULL, 0x9F0364FC3D041C9DULL, 0x9F0A294F75B19BA7ULL, 0xA1036C4249557E11ULL,
-    0xA1AB958EA648AE0CULL, 0xA1CD7033749CF6BBULL, 0xA1EF014DE2223A73ULL, 0xA47278AD26D0EDEBULL,
-    0xA4856CACCDAE1E8FULL, 0xA4E941B93F7D8B17ULL, 0xA5053B93326F9859ULL, 0xA57C398B2A442EF0ULL,
-    0xA6C149BD302F3861ULL, 0xA743548A3BE60FBCULL, 0xA7BB89AAB501CD4FULL, 0xA7BC952B5FB51DA7ULL,
-    0xA864D66F5884BA86ULL, 0xAB1937628652C7BDULL, 0xAD7052415431DD71ULL, 0xAD87CC0FDAA5ACD2ULL,
-    0xAE02201A2C922F58ULL, 0xAE2CD912D56BF07BULL, 0xAF0299CA0B2609CAULL, 0xAF10E3324301F960ULL,
-    0xAF3D1947D3F0CD3FULL, 0xB02BD42C12EC4700ULL, 0xB0F923D43591FA9AULL, 0xB1072E8D377C92F4ULL,
-    0xB20A8A3C4B72CA55ULL, 0xB2313A989398D43EULL, 0xB2860DAEA2B810CAULL, 0xB29B401A3D6AA370ULL,
-    0xB29D5F20C2CF7093ULL, 0xB2E36FE04C61316EULL, 0xB2FB8B3D65967B6BULL, 0xB33CA2FC344E29D9ULL,
-    0xB573E5E05274D361ULL, 0xB5B89AE3B3012792ULL, 0xB5B9E39AC5F4672BULL, 0xB81F161E6F4E6A68ULL,
-    0xB8231A4F9F947718ULL, 0xB8DDD7941C56BF7DULL, 0xB8F79E49DF4D0F8AULL, 0xB8FEF31F4713AD76ULL,
-    0xB963C816EECE5D97ULL, 0xBAD1DA2A46542B88ULL, 0xBB6A701D9C56B5CAULL, 0xBB9C2A2B2607C92DULL,
-    0xBC88E9260138B1D5ULL, 0xBCBFCBE86CCCD73EULL, 0xBDA822CC15C279A4ULL, 0xBE4FCEE4C5BE0000ULL,
-    0xBE841B8D2D0479A2ULL, 0xBF1AB3E430A72721ULL, 0xBF4A4078B58CF2D7ULL, 0xC1A6A6C24820B6EEULL,
-    0xC3A34757113718B9ULL, 0xC3F3FD8D744AB035ULL, 0xC442700E5F167885ULL, 0xC48E5A799539F104ULL,
-    0xC4EF3104735CD0E2ULL, 0xC50074F030679C11ULL, 0xC5D97B4CB648D314ULL, 0xC614B9E8D8DC4118ULL,
-    0xC6EB6B3D75F9034AULL, 0xC718598DC7FD50A2ULL, 0xC7C0EE2F0B72C39EULL, 0xC87B9D6DAD1E5A74ULL,
-    0xC8BF394B36B6D38EULL, 0xC8CBB0C80799CAB7ULL, 0xC9EDDA830DADC0DFULL, 0xCA45CDE865229FF0ULL,
-    0xCAF32828ED40D4A5ULL, 0xCCC96D6CCCEFA5B6ULL, 0xCD3EEA5EEBC70546ULL, 0xCDC9AC972BCA5B29ULL,
-    0xCE11AD989520A6C5ULL, 0xCE71E3217A8835F3ULL, 0xCEC2587E1209177BULL, 0xCEEFB8C0FB11E72CULL,
-    0xD018587835644163ULL, 0xD13C11A399416F3BULL, 0xD147992E7CD9540CULL, 0xD16AA3BCBA5EB8BAULL,
-    0xD34C715505E0F67CULL, 0xD4554685203E37E7ULL, 0xD4DBFA16E31D2CD5ULL, 0xD711D3EFDEAD9B08ULL,
-    0xD720926A0F8A44BEULL, 0xD732D31F761E07B3ULL, 0xD7CAA94B5A49D68CULL, 0xD892D3432A75BF05ULL,
-    0xD8B1917CED29D018ULL, 0xD8FAD474EAD1E4FAULL, 0xD981431CECF9FFE6ULL, 0xDA1BCCD57D270266ULL,
-    0xDAAC7827A8A83A66ULL, 0xDB75C2CB0F917ACCULL, 0xDC5B2B9E3E626EAFULL, 0xDC827EC9D89BF260ULL,
-    0xDD2A2F54842A3E88ULL, 0xDD49A925E4C337ACULL, 0xDD7EC69D898D0771ULL, 0xDDCC11AD7019C835ULL,
-    0xDE551E7E70C8BA55ULL, 0xDE63DB08A7511052ULL, 0xDE825A9A4CD92DD0ULL, 0xE059044025FC7557ULL,
+    0x63767170C8DE5508ULL, 0x6448C892B4F7BFD2ULL, 0x645CFF1EF04B9BBAULL, 0x65034434688FB91FULL,
+    0x65302F4885A6DEF4ULL, 0x658B83280F059230ULL, 0x66571B39516733F6ULL, 0x67D16406D6B4D8A6ULL,
+    0x67E20346735712BCULL, 0x6811C583EC3C66F2ULL, 0x686B1E88DDB03966ULL, 0x68D95BCAC278ED76ULL,
+    0x68F1B603917BFF87ULL, 0x68F357513888B520ULL, 0x697925413FF1D389ULL, 0x6C4233AC2457FD74ULL,
+    0x6C80CE42FCB3F01CULL, 0x6C8CD04B7E54136DULL, 0x6F1FE14CC0D1BF0FULL, 0x71FCCCC1DE0FCD57ULL,
+    0x7216A34CA0A27E56ULL, 0x73CBD6C514945BD7ULL, 0x73D19F3713A8404FULL, 0x75452C7D08301D5AULL,
+    0x7671BA2A0F3AE372ULL, 0x77320CC3AE14A19BULL, 0x7739A82B52391164ULL, 0x775A6AE32C1E1D37ULL,
+    0x77744256F5FBCE41ULL, 0x7855D962D5561DF4ULL, 0x7885B3174471C198ULL, 0x788A8DFE5230A51EULL,
+    0x78A49550F3E874BFULL, 0x78AAF6DB5008C11FULL, 0x78B479A47319C1FAULL, 0x7951A5B8F1E33DE8ULL,
+    0x79552C2107E5230EULL, 0x795BA7E6938CE5D8ULL, 0x79F146371BED37D2ULL, 0x7A0C7AAA4D6019E5ULL,
+    0x7A4822E5FCA19104ULL, 0x7A5AADA89D3DD70AULL, 0x7A6FB33445A65E89ULL, 0x7A82F5AB7003B063ULL,
+    0x7B0D4230B7D7FEEBULL, 0x7BBF1375C1CFA46BULL, 0x7CEBB59C655A0F7CULL, 0x7D05891B140FA4D4ULL,
+    0x7D284B2E67194C66ULL, 0x7DB832E7CAC265F5ULL, 0x7E1E8295D70E5713ULL, 0x7E602167DE98FE3CULL,
+    0x7E9DDA71E9C404C8ULL, 0x7EBE0052A0BB93D6ULL, 0x7F1480BF79F7E00AULL, 0x7F41523FAC09E47DULL,
+    0x7FD12FFE261A35BFULL, 0x7FE91B839CE5B27DULL, 0x803016F5C025D3ACULL, 0x808004F9F741A279ULL,
+    0x80817C49F149A999ULL, 0x808FA8E36562CBF9ULL, 0x80A77922D768333AULL, 0x810D4A84680B16C0ULL,
+    0x8187A340EF782CFDULL, 0x81A6839BE5174EB7ULL, 0x81B0E21AFAD23292ULL, 0x81C1D50CEF96F00DULL,
+    0x821BC5C20AF05045ULL, 0x825F569A15402A9FULL, 0x847B22ECA861FAA8ULL, 0x854FE9F40663C7EDULL,
+    0x855E4F06D57A809FULL, 0x85700132ABD630D7ULL, 0x86036E6426DF719DULL, 0x8610062B664C6E7CULL,
+    0x864C11183DC558CEULL, 0x86F81486ABCA2501ULL, 0x875D5BE3CED759E2ULL, 0x87655619488949CFULL,
+    0x876D2DFAB92E2C3FULL, 0x87A78D7133D7CB86ULL, 0x87D4F8AF84BE2FC1ULL, 0x8890115E6581E833ULL,
+    0x88AAC3BCE558FCDEULL, 0x895F912272ACE2C5ULL, 0x896271B51E3D0C33ULL, 0x89C889F7BDFE428CULL,
+    0x8A1DD4E9445C2B80ULL, 0x8A4277995688BD6DULL, 0x8A610E28D3A354BEULL, 0x8A92C0B7D606C1CFULL,
+    0x8B27437DA9A22FE5ULL, 0x8B995E67C597D571ULL, 0x8BA498788CD8FD03ULL, 0x8BBC5B259B82884FULL,
+    0x8CEAD4C520CE7A92ULL, 0x8CFC2BB8D1FAAB26ULL, 0x8E0DF6033C86B0ECULL, 0x8FEA74A309EF2563ULL,
+    0x900C7F6C77C2F252ULL, 0x9045BD5449047CC5ULL, 0x9093DD2101D70825ULL, 0x90CDCD067919A988ULL,
+    0x918E51E7FEEA1C2DULL, 0x922BC4C59DC61E39ULL, 0x922D51D6D78D1397ULL, 0x93D23D3C93046059ULL,
+    0x93E9F3E3641DD32EULL, 0x940E96BFCDB0BD29ULL, 0x94309E99AF64A0CEULL, 0x94757BEC116E7DD2ULL,
+    0x94A1F970A9DC2A65ULL, 0x9509916F8920ADB8ULL, 0x95302E85129D3B8BULL, 0x9544AD2908FF2319ULL,
+    0x958583354CC1A7B8ULL, 0x9585AE68A38543F4ULL, 0x963C4302EC981260ULL, 0x973F99203A9CE5FDULL,
+    0x9741F51445B5AAB3ULL, 0x9750232ECA6CA36CULL, 0x97732EC93D962315ULL, 0x99622F1BB258F619ULL,
+    0x9967D9C43BEF514EULL, 0x9976AA46554D8602ULL, 0x9A4485C9FD5B9EB1ULL, 0x9B801C532B0948BEULL,
+    0x9BEE8CFE5F944C1BULL, 0x9C06F688ED031E08ULL, 0x9CBF6A162406FC42ULL, 0x9D4840B29E375F6CULL,
+    0x9E58A08EE503E535ULL, 0x9E77057A1D98BE5EULL, 0x9ED19B0EAB930FD1ULL, 0x9EE5ED6238E30C7AULL,
+    0x9F0364FC3D041C9DULL, 0x9F0A294F75B19BA7ULL, 0xA1036C4249557E11ULL, 0xA1AB958EA648AE0CULL,
+    0xA1CD7033749CF6BBULL, 0xA1EF014DE2223A73ULL, 0xA42CAF6BD6B5EAB3ULL, 0xA47278AD26D0EDEBULL,
+    0xA4856CACCDAE1E8FULL, 0xA4E941B93F7D8B17ULL, 0xA4F3DECBDCF9A575ULL, 0xA5053B93326F9859ULL,
+    0xA57C398B2A442EF0ULL, 0xA6A7F08B67EA1797ULL, 0xA6C149BD302F3861ULL, 0xA743548A3BE60FBCULL,
+    0xA7BB89AAB501CD4FULL, 0xA7BC952B5FB51DA7ULL, 0xA839B155FBD44C3EULL, 0xA864D66F5884BA86ULL,
+    0xAB1937628652C7BDULL, 0xAD7052415431DD71ULL, 0xAD87CC0FDAA5ACD2ULL, 0xAE02201A2C922F58ULL,
+    0xAE2CD912D56BF07BULL, 0xAF0299CA0B2609CAULL, 0xAF10E3324301F960ULL, 0xAF3D1947D3F0CD3FULL,
+    0xB02BD42C12EC4700ULL, 0xB0F923D43591FA9AULL, 0xB1072E8D377C92F4ULL, 0xB18D3283B2724911ULL,
+    0xB1B9C9871AAF34D9ULL, 0xB20A8A3C4B72CA55ULL, 0xB2313A989398D43EULL, 0xB2860DAEA2B810CAULL,
+    0xB29B401A3D6AA370ULL, 0xB29D5F20C2CF7093ULL, 0xB2E36FE04C61316EULL, 0xB2FB8B3D65967B6BULL,
+    0xB33CA2FC344E29D9ULL, 0xB573E5E05274D361ULL, 0xB57860FA42F9CA02ULL, 0xB59106D23FBE8894ULL,
+    0xB5B89AE3B3012792ULL, 0xB5B9E39AC5F4672BULL, 0xB81F161E6F4E6A68ULL, 0xB8231A4F9F947718ULL,
+    0xB8771C74112E8C75ULL, 0xB8DDD7941C56BF7DULL, 0xB8F79E49DF4D0F8AULL, 0xB8FEF31F4713AD76ULL,
+    0xB963C816EECE5D97ULL, 0xBA11E67327E191B6ULL, 0xBAD1DA2A46542B88ULL, 0xBB6A701D9C56B5CAULL,
+    0xBB9C2A2B2607C92DULL, 0xBC88E9260138B1D5ULL, 0xBCBFCBE86CCCD73EULL, 0xBDA822CC15C279A4ULL,
+    0xBDC2A8D5975F8400ULL, 0xBE4FCEE4C5BE0000ULL, 0xBE841B8D2D0479A2ULL, 0xBF1AB3E430A72721ULL,
+    0xBF4A4078B58CF2D7ULL, 0xC1A6A6C24820B6EEULL, 0xC3A34757113718B9ULL, 0xC3F3FD8D744AB035ULL,
+    0xC442700E5F167885ULL, 0xC48E5A799539F104ULL, 0xC4EF3104735CD0E2ULL, 0xC50074F030679C11ULL,
+    0xC5D97B4CB648D314ULL, 0xC614B9E8D8DC4118ULL, 0xC6EB6B3D75F9034AULL, 0xC718598DC7FD50A2ULL,
+    0xC7C0EE2F0B72C39EULL, 0xC87B9D6DAD1E5A74ULL, 0xC8BF394B36B6D38EULL, 0xC8CBB0C80799CAB7ULL,
+    0xC95400A9443E6D93ULL, 0xC9EDDA830DADC0DFULL, 0xCA45CDE865229FF0ULL, 0xCAF32828ED40D4A5ULL,
+    0xCB63338AD47DCB0DULL, 0xCCC255668787E409ULL, 0xCCC96D6CCCEFA5B6ULL, 0xCD3EEA5EEBC70546ULL,
+    0xCDC9AC972BCA5B29ULL, 0xCE11AD989520A6C5ULL, 0xCE71E3217A8835F3ULL, 0xCEC2587E1209177BULL,
+    0xCEEFB8C0FB11E72CULL, 0xCF5B4AB721AC7B6FULL, 0xD018587835644163ULL, 0xD13C11A399416F3BULL,
+    0xD147992E7CD9540CULL, 0xD16AA3BCBA5EB8BAULL, 0xD34C715505E0F67CULL, 0xD4554685203E37E7ULL,
+    0xD4DBFA16E31D2CD5ULL, 0xD667AB09F3412788ULL, 0xD711D3EFDEAD9B08ULL, 0xD720926A0F8A44BEULL,
+    0xD732D31F761E07B3ULL, 0xD7CAA94B5A49D68CULL, 0xD892D3432A75BF05ULL, 0xD8B1917CED29D018ULL,
+    0xD8FAD474EAD1E4FAULL, 0xD981431CECF9FFE6ULL, 0xDA1BCCD57D270266ULL, 0xDA3C2BD10E60349EULL,
+    0xDA5C56CBA4E6D7A0ULL, 0xDAAC7827A8A83A66ULL, 0xDB75C2CB0F917ACCULL, 0xDC5B2B9E3E626EAFULL,
+    0xDC827EC9D89BF260ULL, 0xDD2A2F54842A3E88ULL, 0xDD49A925E4C337ACULL, 0xDD7EC69D898D0771ULL,
+    0xDDCC11AD7019C835ULL, 0xDE551E7E70C8BA55ULL, 0xDE63DB08A7511052ULL, 0xDE825A9A4CD92DD0ULL,
+    0xDF05B2FB9C1ED06FULL, 0xDF500B69C63534FFULL, 0xE040224EA37B3F30ULL, 0xE059044025FC7557ULL,
     0xE0E16E9C5BA30619ULL, 0xE1034DBBA75A5767ULL, 0xE116FA79B73BEF03ULL, 0xE1886A22373007CEULL,
     0xE1BE907DDE2F1980ULL, 0xE38F8EDD18A824DDULL, 0xE3D7D08FE9E63387ULL, 0xE43112FD7B3EDEF7ULL,
     0xE48DB595F52372BCULL, 0xE551661A7BDDADA6ULL, 0xE5AD914049284740ULL, 0xE6C428ED13686255ULL,
     0xE71109859CA3C567ULL, 0xE86D4FC98A5A40DEULL, 0xE8FC42C431D92D9BULL, 0xE8FFC8A2F77E738CULL,
     0xE928FC50AF86B829ULL, 0xE9C80EACA41357BBULL, 0xEA08F7C49EE5FCC3ULL, 0xEA45EF5AAFE7B4BEULL,
     0xEB331E5C23013AC2ULL, 0xEB9430B0472041C7ULL, 0xED12EBAAA76960CAULL, 0xED99C8B62FAF5E11ULL,
-    0xEDDF5F793EB6FD6CULL, 0xEDEA7F5A57B431A4ULL, 0xEEFCEC5936EB295AULL, 0xEF4D24E8B838F958ULL,
-    0xEFD202A77A3548FBULL, 0xEFEDFE0A16CB1BEFULL, 0xF011FFF516D1591DULL, 0xF090F5CB22AB4147ULL,
-    0xF12E7B67D35F8C15ULL, 0xF33EFC976AF925DFULL, 0xF36B8969C4A3E102ULL, 0xF54DBCA62C90728CULL,
-    0xF57EC444D2896FCAULL, 0xF5871F60AA262F4FULL, 0xF5A3D6A78806A361ULL, 0xF5AC12225DD5F287ULL,
-    0xF6164F2E08AF0B75ULL, 0xF61655BBA7DD02E1ULL, 0xF6914391D03DA9ACULL, 0xF704E9D4ADC40980ULL,
+    0xEDDF5F793EB6FD6CULL, 0xEDEA7F5A57B431A4ULL, 0xEE1270F06B7417FCULL, 0xEEFCEC5936EB295AULL,
+    0xEF4D24E8B838F958ULL, 0xEFD202A77A3548FBULL, 0xEFEDFE0A16CB1BEFULL, 0xF011FFF516D1591DULL,
+    0xF090F5CB22AB4147ULL, 0xF12E7B67D35F8C15ULL, 0xF14AF0B8A8A38029ULL, 0xF28A8EBBF31D4461ULL,
+    0xF33EFC976AF925DFULL, 0xF36B8969C4A3E102ULL, 0xF54DBCA62C90728CULL, 0xF57EC444D2896FCAULL,
+    0xF5871F60AA262F4FULL, 0xF5A3D6A78806A361ULL, 0xF5AC12225DD5F287ULL, 0xF6164F2E08AF0B75ULL,
+    0xF61655BBA7DD02E1ULL, 0xF6914391D03DA9ACULL, 0xF695ED6C8B0BE6B0ULL, 0xF704E9D4ADC40980ULL,
     0xF73B631A4FB22E12ULL, 0xF7510A21CA514095ULL, 0xF76883925BFCC8DEULL, 0xF83120A89425A18EULL,
     0xF86737B73C82376DULL, 0xF8BB91D45E12A20BULL, 0xF8EB6F14E01A51C5ULL, 0xF964F3ED558DE31DULL,
     0xF99347E7B1D77869ULL, 0xF9A2C63EE4876027ULL, 0xF9C3F0EF1A345072ULL, 0xFA89124F65011E17ULL,

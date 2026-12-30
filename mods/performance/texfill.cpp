@@ -27,6 +27,8 @@
 // the first use on the main thread goes through one of the points above, which apply the fill before the texture is used.
 #include "../common/plugin.h"
 #include "../common/d3dhub.h"
+#include "../common/shortwait.h"
+#include "lockwait.h"
 #include <d3d9.h>
 #include <malloc.h>
 #include <atomic>
@@ -109,7 +111,7 @@ ds2::VtableHook g_levelDesc(17, reinterpret_cast<void*>(HookLevelDesc)), g_getSu
 
 __declspec(thread) int t_direct = 0;   // this (other) thread is making a runtime call itself: what the runtime and the plugins below call back into passes straight through
 
-bool OnMain() { return GetCurrentThreadId() == g_mainTid; }
+bool OnMain() { return __readfsdword(0x24) == g_mainTid; }   // (GetCurrentThreadId)
 const ds2::d3dhub::Api* g_holder = nullptr;   // [Display] DeviceThread: the hub's second thread makes the main thread's calls, it is not the loader
 bool OffThread() { return !OnMain() && !t_direct && !(g_holder && *g_holder->deviceThreadId == GetCurrentThreadId()); }
 
@@ -120,12 +122,15 @@ bool OffThread() { return !OnMain() && !t_direct && !(g_holder && *g_holder->dev
 std::atomic<int> g_inside{0}, g_direct{0};
 int g_depth = 0;   // (main thread only) hooked calls nest: a draw flushes a texture, which locks it
 SRWLOCK g_directLock = SRWLOCK_INIT;
-volatile DWORD g_mainTick = 0;   // the main thread's last hooked call (GetTickCount): is it using Direct3D at all?
+volatile DWORD g_mainTick = 0;   // the time of the main thread's last hooked call (Ticks): is it using Direct3D at all?
+// The clock GetTickCount reads, in its own unit: it is noted at every hooked call, thousands per frame.
+DWORD Ticks() { return *reinterpret_cast<const volatile DWORD*>(0x7FFE0320); }
+DWORD MsSince(DWORD ticks) { return static_cast<DWORD>(static_cast<unsigned long long>(Ticks() - ticks) * *reinterpret_cast<const volatile DWORD*>(0x7FFE0004) >> 24); }
 
 std::atomic<int> g_atDoor{0};   // the main thread is waiting at the door or at the gate: certainly not inside the runtime
 void EnterMain() {
     if (g_depth++) return;
-    g_mainTick = GetTickCount();
+    g_mainTick = Ticks();
     for (;;) {
         g_inside.store(1, std::memory_order_relaxed);
         std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -272,6 +277,7 @@ void KnowMainThread() {   // (on the main thread, when a device is made)
         tid = GetCurrentThreadId();
         g_mainStackTop = static_cast<const DWORD*>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase);
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_mainHandle, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+        lockwait::g_watched = tid;
     }
     // What Direct3D works in: the graphics drivers' files (by the beginning of their names; DXVK's work is in d3d9.dll and the Vulkan loader).
     static const wchar_t* const kDrivers[] = {L"nvd3d", L"nvwgf", L"nvldumd", L"nvgpucomp", L"ati", L"amd", L"igd", L"igc", L"d3d", L"dxgi", L"dxcore", L"vulkan", L"winevulkan", L"wined3d"};
@@ -346,6 +352,10 @@ Where LookAtMain(DWORD* waitsAt = nullptr) {   // waitsAt: its stack pointer if 
         at = kNoSign;
         const DWORD* sp = reinterpret_cast<const DWORD*>(c.Esp & ~3UL);
         if (InExe(c.Eip)) at = kOutside;
+        else if (lockwait::g_waitsFor) {   // the game waits for a lock of its own (Wine)
+            at = kOutside;
+            if (waitsAt) *waitsAt = c.Esp;
+        }
         else if (InGraphics(c.Eip) || InHooks(c.Eip)) at = kInside;
         else {
             for (int i = 0; i < 3 && sp + i < g_mainStackTop; ++i)   // a system call (its stub keeps no frame): who called it?
@@ -392,15 +402,15 @@ bool BeginDirect(bool force = false, int waits = 0) {
     bool seenInside = false;
     if (force && waits) {
         for (int i = 0; i < 12 && !seenInside; ++i) {
-            if (i) Sleep(1);
+            if (i) ds2::shortwait::For(nullptr, 1000);
             seenInside = LookAtMain() == kInside;
         }
         force = !seenInside;
     } else if (outside && !force && !noDoor) {
-        // No sign twice in a row, a millisecond apart: at the first look the main thread can be in a plugin's hook on its way to the method.
+        // No sign twice in a row, half a millisecond apart or more: at the first look the main thread can be in a plugin's hook on its way to the method.
         int seen = 0;
         for (int i = 0; i < 12 && seen < 2; ++i) {
-            if (i) Sleep(1);
+            if (i) ds2::shortwait::For(nullptr, 500);
             const Where at = LookAtMain();
             seenInside |= at == kInside;
             if (at == kOutside) seen = 2, ++g_certain;
@@ -440,11 +450,12 @@ void EndDirect() {
 // ---- calls that cannot be queued: run by the main thread for the caller, which waits --------------------------------------------------------
 // CreateTexture (and, rarely, a texture's GetSurfaceLevel and the device's ColorFill) are made by the same loader thread; their result is needed at once.
 // The thread posts the call and waits; the main thread runs it at its next service point (a draw, SetTexture, a texture lock, the frame stage). If the main
-// thread makes no Direct3D call for 100 ms the loader takes the request back and makes the call itself, with the gate closed behind it. A main thread that is
+// thread cannot be seen to be outside of Direct3D but makes no call for 100 ms the loader takes the request back and makes the call itself, with the gate closed behind it. A main thread that is
 // inside a long call (a shader compile, a Present that waits for the display) is waited for.
 // Often the main thread waits for the game's own texture lock (Rapi +0xAE0), which the loader holds around this very call: then nobody would serve the
-// request, and both stood still for the 100 ms, texture after texture (up to 1.4 s in a teleport). So the loader looks every 2 ms: a main thread that is in the
-// same place of a Windows function the game called, twice in a row, is waiting for something, and the loader makes the call itself.
+// request, and both stood still for the 100 ms, texture after texture (up to 1.4 s in a teleport). So the loader looks after 0.1 ms and then again and again: a main thread that is in the
+// same place of a Windows function the game called, twice in a row, is waiting for something, and the loader makes the call itself. It also does when the main
+// thread has been busy with something else for 5 ms (reading a region's list of objects takes 0.1 to 0.3 s).
 struct Request {
     HRESULT (*run)(Request*);
     HRESULT hr;
@@ -490,7 +501,7 @@ HRESULT Marshal(Request& r) {
         EndDirect();
         return r.hr;
     }
-    if ((!ev || GetTickCount() - g_mainTick > 250) && BeginDirect(!ev)) {   // the main thread has not used Direct3D for a quarter of a second: nothing would serve the request
+    if ((!ev || MsSince(g_mainTick) > 250) && BeginDirect(!ev)) {   // the main thread has not used Direct3D for a quarter of a second: nothing would serve the request
         ++g_mainIdle;
         r.hr = r.run(&r);
         EndDirect();
@@ -501,13 +512,15 @@ HRESULT Marshal(Request& r) {
     g_requestCount = static_cast<int>(g_requests.size());
     ReleaseSRWLockExclusive(&g_lock);
     const DWORD asked = GetTickCount();
-    for (;;) {
+    for (int first = 0;; first = 3) {   // (3: refused at the gate, so look less often)
         DWORD at = 0, before = 0;
         bool served = false, stuck = false;
-        for (int i = 0; i < 50 && !served && !stuck; ++i) {
-            served = WaitForSingleObject(ev, 2) == WAIT_OBJECT_0;
+        const DWORD began = GetTickCount();
+        for (int i = first; !served && !stuck && (i < 5 || GetTickCount() - began < 100); ++i) {
+            served = ds2::shortwait::For(ev, i < 3 ? 100 : 1000);
             if (served) break;
-            stuck = LookAtMain(&at) == kOutside && at && at == before;
+            if (g_inside.load(std::memory_order_relaxed)) continue;   // (in a hooked call: the gate would refuse, and each look stops the main thread for some microseconds)
+            stuck = LookAtMain(&at) == kOutside && ((at && at == before) || i >= 5);
             before = at;
         }
         if (served) {
@@ -1196,5 +1209,7 @@ void InstallTextureFill() {
     if (ds2::d3dhub::HasHold(hub)) g_holder = hub;
     hub->SetSingleThread(true);
     g_active = true;
+    // Wine: the main thread's waits for a lock have to be noted, LookAtMain cannot recognise them (lockwait.h).
+    if (lockwait::Find() && !lockwait::CountsLikeWindows()) ds2::HookImport("KERNEL32.dll", "EnterCriticalSection", lockwait::Noted, "SkipDeviceLock: the main thread's waits for a lock");
     ds2::log().Write("SkipDeviceLock: on (the device has no global lock; the texture loader's calls go through the main thread)%s", g_check ? " [check mode]" : "");
 }

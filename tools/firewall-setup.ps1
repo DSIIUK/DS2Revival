@@ -13,6 +13,7 @@ The game rule allows DungeonSiege2.exe to accept connections (DirectPlay 2302, q
 LAN chat 42000+, LAN discovery 41000+). It is program-scoped: nothing else is opened.
 #>
 param([string]$GameDir = $PSScriptRoot, [switch]$Server, [switch]$Remove)
+if ("$($MyInvocation.Line) $([Environment]::GetCommandLineArgs())" -cmatch '\s(-h|-\?|--?[hH]elp)(\s|$)') { [regex]::Match((Get-Content -Raw $PSCommandPath), '(?s)^<#(.*?)#>').Groups[1].Value; exit 0 }
 
 $prefix = 'DS2 Revival'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(

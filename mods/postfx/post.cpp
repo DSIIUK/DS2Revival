@@ -141,6 +141,7 @@ enum class Phase { Idle, World, Done };   // Idle: between frames; World: the wo
 Phase g_phase = Phase::Idle;
 bool g_inPortrait = false;   // the game draws a portrait into the back buffer: its clear does not start the multisampled world
 bool g_rtMs = false;                  // render target 0 is g_ms.rt right now
+int g_worldDraws = 0;                 // draws of this frame that went into it so far
 bool g_dsDefault = false;             // the bound depth surface is the game's default one (g_ms.depth or its twin g_ms.ds)
 bool g_internal = false;              // our own device calls: not redirected
 bool g_faded = false;                 // the game draws a model that it has faded out in front of the hero (HookWorldModel)
@@ -996,81 +997,77 @@ struct KeepDepth {
 // Smooth leaf edges: the world is being drawn into a multisampled target.
 bool CutoutPass(IDirect3DDevice9* dev) { return cutout::g_wanted && g_rtMs && !g_internal && dev == g_worldDev && g_phase == Phase::World && g_msaa && !ssaa::requested && !g_plain; }
 
-// Front end: indexed draws after the hero's clear mark "the scene has been drawn"; the next non-indexed draw (interface, particles) is
-// where the scene is anti-aliased - before any of the interface exists, so text stays sharp.
-HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
+// What has to be done for a draw. Asked first, because it is asked for every draw of the game and the answer is nearly always "nothing": the helpers of FullDraw
+// take longer to set up and to take down than to find out that they are not needed. Every line is the condition of one of them.
+enum class Need { Nothing, Leaves, Full };
+constexpr DWORD kFvfUnknown = 0xFFFFFFFF;
+volatile bool g_allFull = false;   // tests: every draw takes the full way (DS2_DRAWS_FULL=1 writes the address into the log, tools/ds2dev.py "poke" sets it): the picture must be the same
+Need NeedOf(IDirect3DDevice9* dev, DWORD& fvf) {
+    if (g_menuArmed || g_allFull) return Need::Full;   // (the front end)
+    if (g_internal || dev != g_worldDev) return Need::Nothing;
+    if (g_faded || (g_veil.target && (g_veil.on || g_inEffect)) || (g_worldPass && gfx::surface::Active()) || TwinActive(dev)) return Need::Full;
+    if (g_worldPass && (g_ssao != Ssao::Off || ssaa::Enlarged(dev))) {   // (KeepDepth)
+        DWORD f = 0;
+        if (SUCCEEDED(dev->GetFVF(&f))) {
+            if ((f & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) return Need::Full;
+            fvf = f;
+        }
+    }
+    DWORD test = 0;
+    return CutoutPass(dev) && SUCCEEDED(dev->GetRenderState(D3DRS_ALPHATESTENABLE, &test)) && test ? Need::Leaves : Need::Nothing;
+}
+
+template <class F> __declspec(noinline) HRESULT LeavesDraw(IDirect3DDevice9* dev, DWORD fvf, const F& draw) {
+    cutout::Draw leaves(dev, fvf);
+    return draw();
+}
+
+template <class F> __declspec(noinline) HRESULT FullDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, bool indexed, const F& draw) {
     KeepDepth keep(dev);
     BeforeFadedDraw(dev);
     VeilDraw(dev);
-    if (g_menuArmed) g_menuPending = true;
-    auto real = g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev);
+    // Front end: indexed draws after the hero's clear mark "the scene has been drawn"; the next non-indexed draw (interface, particles) is
+    // where the scene is anti-aliased - before any of the interface exists, so text stays sharp.
+    if (g_menuArmed && indexed) {
+        g_menuPending = true;
+    } else if (g_menuArmed && g_menuPending && dev == g_device) {
+        g_menuArmed = g_menuPending = false;
+        gfx::post::MenuAa(dev);
+    }
     HRESULT hr;
     {
         gfx::surface::Material material(g_worldPass && !g_internal && dev == g_worldDev && t == D3DPT_TRIANGLELIST ? dev : nullptr);
         cutout::Draw leaves(CutoutPass(dev) && !material.Bound() ? dev : nullptr);
-        hr = real(dev, t, base, minIdx, numVerts, startIdx, count);
-        if (material.Bound() && SUCCEEDED(hr) && g_ssao == Ssao::Lit && g_depth && !g_ssaoFailed)
-            radiance::Record(dev, material.Emitter(), [&] { return real(dev, t, base, minIdx, numVerts, startIdx, count); });
+        hr = draw();
+        if (material.Bound() && SUCCEEDED(hr) && g_ssao == Ssao::Lit && g_depth && !g_ssaoFailed) radiance::Record(dev, material.Emitter(), draw);
     }
-    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, base, minIdx, numVerts, startIdx, count); });
+    if (TwinActive(dev)) TwinDraw(dev, draw);
     return hr;
+}
+
+template <class F> HRESULT AnyDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, bool indexed, const F& draw) {
+    if (g_rtMs && !g_internal) ++g_worldDraws;   // (every draw, also those that need nothing: WorldDone takes a world without any for an empty one)
+    DWORD fvf = kFvfUnknown;
+    const Need need = NeedOf(dev, fvf);
+    if (need == Need::Full) return FullDraw(dev, t, indexed, draw);
+    return need == Need::Leaves ? LeavesDraw(dev, fvf, draw) : draw();
+}
+
+HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minIdx, UINT numVerts, UINT startIdx, UINT count) {
+    const auto real = g_dipHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT)>(dev);
+    return AnyDraw(dev, t, true, [&] { return real(dev, t, base, minIdx, numVerts, startIdx, count); });
 }
 HRESULT STDMETHODCALLTYPE HookDrawIndexedPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT minIdx, UINT numVerts, UINT count, const void* idx, D3DFORMAT f, const void* v, UINT stride) {
-    KeepDepth keep(dev);
-    BeforeFadedDraw(dev);
-    VeilDraw(dev);
-    if (g_menuArmed) g_menuPending = true;
-    auto real = g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev);
-    HRESULT hr;
-    {
-        gfx::surface::Material material(g_worldPass && !g_internal && dev == g_worldDev && t == D3DPT_TRIANGLELIST ? dev : nullptr);
-        cutout::Draw leaves(CutoutPass(dev) && !material.Bound() ? dev : nullptr);
-        hr = real(dev, t, minIdx, numVerts, count, idx, f, v, stride);
-        if (material.Bound() && SUCCEEDED(hr) && g_ssao == Ssao::Lit && g_depth && !g_ssaoFailed)
-            radiance::Record(dev, material.Emitter(), [&] { return real(dev, t, minIdx, numVerts, count, idx, f, v, stride); });
-    }
-    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, minIdx, numVerts, count, idx, f, v, stride); });
-    return hr;
+    const auto real = g_dipuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT)>(dev);
+    return AnyDraw(dev, t, true, [&] { return real(dev, t, minIdx, numVerts, count, idx, f, v, stride); });
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT count) {
-    KeepDepth keep(dev);
-    BeforeFadedDraw(dev);
-    VeilDraw(dev);
-    if (g_menuArmed && g_menuPending && dev == g_device) {
-        g_menuArmed = g_menuPending = false;
-        gfx::post::MenuAa(dev);
-    }
-    auto real = g_dpHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT)>(dev);
-    HRESULT hr;
-    {
-        gfx::surface::Material material(g_worldPass && !g_internal && dev == g_worldDev && t == D3DPT_TRIANGLELIST ? dev : nullptr);
-        cutout::Draw leaves(CutoutPass(dev) && !material.Bound() ? dev : nullptr);
-        hr = real(dev, t, start, count);
-        if (material.Bound() && SUCCEEDED(hr) && g_ssao == Ssao::Lit && g_depth && !g_ssaoFailed)
-            radiance::Record(dev, material.Emitter(), [&] { return real(dev, t, start, count); });
-    }
-    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, start, count); });
-    return hr;
+    const auto real = g_dpHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT)>(dev);
+    return AnyDraw(dev, t, false, [&] { return real(dev, t, start, count); });
 }
 HRESULT STDMETHODCALLTYPE HookDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT count, const void* v, UINT stride) {
-    KeepDepth keep(dev);
-    BeforeFadedDraw(dev);
-    VeilDraw(dev);
-    if (g_menuArmed && g_menuPending && dev == g_device) {
-        g_menuArmed = g_menuPending = false;
-        gfx::post::MenuAa(dev);
-    }
-    auto real = g_dpuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT)>(dev);
-    HRESULT hr;
-    {
-        gfx::surface::Material material(g_worldPass && !g_internal && dev == g_worldDev && t == D3DPT_TRIANGLELIST ? dev : nullptr);
-        cutout::Draw leaves(CutoutPass(dev) && !material.Bound() ? dev : nullptr);
-        hr = real(dev, t, count, v, stride);
-        if (material.Bound() && SUCCEEDED(hr) && g_ssao == Ssao::Lit && g_depth && !g_ssaoFailed)
-            radiance::Record(dev, material.Emitter(), [&] { return real(dev, t, count, v, stride); });
-    }
-    if (TwinActive(dev)) TwinDraw(dev, [&] { real(dev, t, count, v, stride); });
-    return hr;
+    const auto real = g_dpuHook.Original<HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT)>(dev);
+    return AnyDraw(dev, t, false, [&] { return real(dev, t, count, v, stride); });
 }
 
 // The first depth clear of a world frame, while the real back buffer and depth are bound: the world is drawn multisampled
@@ -1098,6 +1095,7 @@ HRESULT STDMETHODCALLTYPE HookClear(IDirect3DDevice9* dev, DWORD count, const D3
             g_ms.drewEnlarged = g_ms.enlarged != nullptr;
             g_dsDefault = true;
             g_phase = Phase::World;
+            g_worldDraws = 0;
             VeilStart(dev);
             if (!g_msLogged) {
                 g_msLogged = true;
@@ -1281,6 +1279,8 @@ void InstallMsHooks(IDirect3DDevice9* dev) {
         g_dipHook.Install(dev);
         g_dpuHook.Install(dev);
         g_dipuHook.Install(dev);
+        static const bool told = GetEnvironmentVariableA("DS2_DRAWS_FULL", nullptr, 0) != 0 && (ds2::log().Write("post: test: 1 at %p sends every draw the full way", const_cast<bool*>(&g_allFull)), true);
+        (void)told;
     }
 }
 
@@ -1443,7 +1443,14 @@ void WorldDone(IDirect3DDevice9* dev) {
     if (OwnTarget()) g_phase = Phase::Done;   // (our own passes below name the real back buffer: they must not be redirected)
     // SSAO: with MSAA the world is resolved into the real back buffer first (the occlusion is applied to the resolved picture; SMAA follows),
     // and the single-sampled depth is made while the multisampled depth is still bound.
-    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed && (!ms || g_msDepth != DepthSource::None)) {
+    // While a map loads (world state 10) the game can finish a world in which nothing was drawn. Copying the depth of such a frame made the AMD driver (26.12, RESZ) read
+    // through a null pointer on a thread of its own, which then kept its lock: the game stood still for good at the next CreateTexture. There is nothing to shade in it either.
+    const bool empty = ms && g_worldDraws == 0;
+    if (empty) {
+        static int shown = 0;
+        if (shown++ < 3) ds2::log().Write("post: a world frame with nothing drawn in it: no contact shadows");
+    }
+    if (g_ssao != Ssao::Off && g_depth && !g_ssaoFailed && !empty && (!ms || g_msDepth != DepthSource::None)) {
         IDirect3DSurface9* target = nullptr;
         if (ms) {
             target = g_ms.bb;

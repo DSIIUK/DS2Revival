@@ -1,6 +1,7 @@
 #include "storage.h"
 #include "rows.h"
 #include "presets.h"
+#include "modrows.h"
 #include "hdpack.h"
 #include "numpos.h"
 #include "language.h"
@@ -114,7 +115,10 @@ bool Eval(int c) {
     }
     return false;
 }
+bool IsHeroCat(int cat) { return !std::strcmp(gen::kCategories[cat], "Hero editor"); }
+bool CatShown(int cat) { return !IsHeroCat(cat) || CurrentValue("RevivalUI.DeveloperTools") == "1"; }
 const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
+    if (g_rows[row].mod >= 0) return ModGrey(row);
     if (gen::kRows[row].kind == gen::kAction) return ActionGrey(row);
     if (const char* why = HdPackGrey(g_rows[row].ref)) return why;
     if (const char* why = HdPanelsGrey(g_rows[row].ref, CurrentValue("Display.HdFeatures"), CurrentValue("Display.HdMenuPanels"))) return why;
@@ -122,13 +126,27 @@ const char* GreyReason(int row) {   // why a row has no effect with the page's c
         if (gen::kGrey[i].row == row && Eval(gen::kGrey[i].cond)) return gen::kGrey[i].text;
     return nullptr;
 }
+bool InThisGame(int row) {
+    static const bool bw = ds2::ExeKind() == ds2::Exe::BrokenWorld;
+    return !bw || std::find(std::begin(gen::kBaseGameOnly), std::end(gen::kBaseGameOnly), row) == std::end(gen::kBaseGameOnly);
+}
 // The rows of a category. A row with a shown_when condition in the overlay (Bestiary: only while its Enabled switch is on) is on the page only
 // while the condition holds on the values the page holds now, so the list - and with it the paging and the "Settings n-m / total" count -
 // follows the player's choice at once. all = every row of the category (Restore defaults writes the hidden ones too).
+// A button that belongs to a setting (its `when`) stands right under it. The category Mods begins with the mods themselves (they are no settings: not in `all`).
 std::vector<int> CatRows(int cat, bool all) {
     std::vector<int> v;
-    for (int i = 0; i < gen::kRowCount; ++i)
-        if (gen::kRows[i].cat == cat && (all || gen::kRows[i].show == gen::kNoCond || Eval(gen::kRows[i].show))) v.push_back(i);
+    if (IsModCat(cat) && !all) v = ModRows();
+    if (!CatShown(cat)) return v;
+    for (int i = 0; i < gen::kRowCount; ++i) {
+        const gen::Row& g = gen::kRows[i];
+        if (g.cat != cat || !InThisGame(i) || !(all || g.show == gen::kNoCond || Eval(g.show))) continue;
+        auto at = v.end();
+        if (g.kind == gen::kAction && *g.when)
+            for (auto it = v.begin(); it != v.end(); ++it)
+                if (g_rows[*it].ref == g.when) { at = it + 1; break; }
+        v.insert(at, i);
+    }
     return v;
 }
 
@@ -187,7 +205,7 @@ std::string ShownNow(const Row& r) {
 }
 void LoadRowValue(Row& r) {
     const gen::Row& g = *r.g;
-    if (g.kind == gen::kAction) return;
+    if (g.kind == gen::kAction || r.mod >= 0) return;
     r.saved = GetSetting(g.section, g.key);
     r.shown = SavedValue(r);
     r.tried = false;

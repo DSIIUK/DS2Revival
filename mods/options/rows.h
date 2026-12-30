@@ -14,6 +14,7 @@ struct Choice { std::string text, value; };
 struct Row {
     const gen::Row* g = nullptr;
     std::string ref;                // "Section.Key"
+    int mod = -1;                   // a mod of the Mods folder (modrows.cpp), no setting: 0, 1, ...
     std::vector<Choice> choices;    // switch: On / Off; choice: the list; number: the slider's positions (optional: "Default" first)
     int cur = 0;                    // the shown choice / slider position
     bool offGrid = false;           // a number whose file value is between two positions: shown as it is, kept until the slider moves
@@ -32,8 +33,11 @@ constexpr size_t kHelpChars = 60;
 bool SameValue(const char* a, const char* b);
 void InitRows();
 Row* FindRow(const char* ref);
+bool IsHeroCat(int cat);
+bool CatShown(int cat);                  // every category but "Hero editor" is always there; that one only with RevivalUI.DeveloperTools
 const char* GreyReason(int row);
 std::vector<int> CatRows(int cat, bool all = false);
+bool InThisGame(int row);          // false for a base-game row on Broken World's page: it is not shown there, and nothing on that page changes it
 bool IsFpsRef(const Row& r);
 bool IsFpsCustom(const Row& r);
 std::string EffectiveValue(const Row& r);

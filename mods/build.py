@@ -9,6 +9,7 @@ against the MSVC CRT and Windows SDK in WINSYSROOT (the /winsysroot layout: VC/T
 Windows Kits/10/; tools/ci_build.py fetches it with xwin). CLANG_CL / LLD_LINK override the tool paths.
 The decomp itself uses VS.NET 2003 (AGENTS.md rule 7); mods are free to use a current compiler.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import glob, os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,9 +18,10 @@ OUT = os.path.join(ROOT, 'build', 'mods')
 PLUGINS = {'multiplayer': 'DS2Multiplayer', 'fixes/display': 'DS2Widescreen', 'graphics': 'DS2Graphics', 'fixes': 'DS2Fixes',
            'brokenworld': 'DS2BrokenWorld', 'ds2dev': 'ds2dev', 'toolkit': 'DS2Toolkit',
            'bwcompat': 'BWCompat', 'modloader': 'DS2ModLoader', 'controller': 'DS2Controller', 'tactics': 'DS2Tactics', 'vtxprobe': 'DS2VtxProbe', 'leakprobe': 'DS2LeakProbe', 'refprobe': 'DS2RefProbe', 'bwvreg': 'BWVregOnly', 'reconfs': 'DS2ReconFS', 'reconnema': 'DS2ReconNema', 'reconnamingkey': 'DS2ReconNamingKey', 'reconfilesys2': 'DS2ReconFilesys2', 'reconfueltext': 'DS2ReconFuelText', 'reconfuellqd': 'DS2ReconFuelLqd', 'reconsno': 'DS2ReconSno', 'reconnemakeys': 'DS2ReconNemaKeys', 'reconimages': 'DS2ReconImages', 'online': 'DS2Online', 'revivalui': 'DS2RevivalUI', 'reconcamera': 'DS2ReconCamera', 'reconworldmap': 'DS2ReconWorldMap'}   # BWCompat: a FuBi extension DLL for Siege Editor 2 (deployed as BWCompat.ds2dll)
-RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI']   # the plugins of scripts\ in the zip (tools/package.py)
+RELEASE = ['DS2Multiplayer', 'DS2Widescreen', 'DS2Graphics', 'DS2Fixes', 'DS2BrokenWorld', 'DS2ModLoader', 'DS2RevivalUI', 'DS2Online']   # the plugins of scripts\ in the zip (tools/package.py)
+BASE_GAME_ONLY = []               # in the zip, and not in Broken World's list below
 # "Broken World\scripts" holds no plugin in the zip: Broken World's ASI loader loads RELEASE (and the opt-in DS2Controller when it is
-# installed) from the main game's scripts folder through "Broken World\version.ini" (mods/common/bw_version.ini, LoadExtraPlugins).
+# installed; without BASE_GAME_ONLY) from the main game's scripts folder through "Broken World\version.ini" (mods/common/bw_version.ini, LoadExtraPlugins).
 BW_OPTIONAL = ['DS2Controller']   # listed in that file, loaded only when the player has put it into the main scripts folder
 # Compiler flags and libraries shared by both toolchains (cl and clang-cl take the same syntax).
 CFLAGS = '/nologo /std:c++17 /O2 /Oy- /MT /EHsc /W4 /permissive- /DWIN32_LEAN_AND_MEAN /DNOMINMAX'.split()
@@ -42,8 +44,8 @@ FEATURE_DIRS = {
     'multiplayer': ('directplay', 'identity', 'lobby', 'network', 'news', 'relay'),
     'graphics': ('filtering', 'glow', 'portraits/capture', 'postfx', 'shaders', 'shadows'),
     # Display fixes retain their own ASI for independent loading and existing installations.
-    'fixes/display': ('camera', 'hud', 'menus', 'portraits'),
-    'fixes': ('diagnostics', 'gameplay', 'input', 'performance', 'radar', 'saves', 'startup', 'text', 'vault'),
+    'fixes/display': ('camera', 'hud', 'menus', 'movement', 'portraits'),
+    'fixes': ('diagnostics', 'gameplay', 'input', 'party', 'performance', 'radar', 'saves', 'startup', 'text', 'vault'),
     'modloader': ('bestiary', 'datapatch', 'gltf', 'portraits/models'),
 }
 

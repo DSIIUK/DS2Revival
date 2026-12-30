@@ -26,6 +26,10 @@ void AddArtLayer(const std::wstring& path, int priority, bool folder) {
     auto pos = std::find_if(art.begin(), art.end(), [priority](const ArtLayer& a) { return priority < a.priority; });
     art.insert(pos, ArtLayer{path, priority, folder, {}});
 }
+void RemoveArtLayer(const std::wstring& path, int priority) {
+    std::lock_guard<std::mutex> guard(artLock);
+    art.erase(std::remove_if(art.begin(), art.end(), [&](const ArtLayer& a) { return a.priority == priority && !_wcsicmp(path.c_str(), a.path.c_str()); }), art.end());
+}
 
 // Paths are internal model recipes. Never reinterpret a file from an
 // overlay that failed to decode as the lower priority original.

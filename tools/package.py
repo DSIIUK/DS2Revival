@@ -19,6 +19,7 @@ settings a later version brings (mods/common/settings_file.h; tools/test_setting
 The plugins in the zip are those in mods/build.py RELEASE. --install never touches game files; it refuses to overwrite a
 version.dll that is not the ASI loader. (Finer glow is done in memory by DS2Graphics; no data mod is written.)
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import importlib.util, os, shutil, sys, zipfile
 from pathlib import Path
 
@@ -88,9 +89,13 @@ Playing together
 ----------------
 Open Multiplayer and choose Internet or LAN. For Internet play, create a Revival account or sign in with an existing one. A relay helps players behind routers. Use the same edition and gameplay mods as your party. See https://dsii.uk/hosting for hosting help.
 
+The MMO (early test)
+--------------------
+One world that is always there, where you see, meet and talk to everybody else who is in it. Open Multiplayer and choose MMO. The game does not connect to it before you do. Your characters in the GameSpy Vault stay as they are, because you play copies of them there. Players of Dungeon Siege II and of Broken World meet in the same world, each with the characters of their own game. To take the button away: Options > Revival > Multiplayer.
+
 Broken World
 ------------
-The expansion is optional. Put your own expansion files in the Broken World folder so that Broken World\DungeonSiege2.exe sits beside its version.ini and version.dll. Launch from Steam. Hold Shift during startup to play the base game. Both editions share the main scripts folder and settings.
+The expansion is optional. Put your own expansion files in the Broken World folder so that Broken World\DungeonSiege2.exe sits beside its version.ini and version.dll. Launch from Steam. Hold Shift during startup to play the base game. Options > Revival > Broken World sets which game starts and can change to the other one from the main menu. Both editions share the main scripts folder and settings.
 
 Your game
 ---------
@@ -98,7 +103,7 @@ Your game
 - Press Insert for photo mode. The Camera settings control zoom, pitch and how far you can see.
 - Mods\BestiaryFix corrects missing monster entries. Choose Options > Revival > Bestiary to adjust it.
 - Mods\QuestFixes gives companions who join late the skill points of quests they missed. Choose Options > Revival > Game fixes to adjust it.
-- Put other mods in separate folders under Mods. See https://git.dsii.uk/dsii/DS2Revival for file formats and load order.
+- Put other mods in separate folders under Mods. Options > Revival > Mods lists them: switch one on or off, change the order, or start once without them. If a mod keeps the game from reaching the main menu, the next start leaves your mods out and opens that list. Holding Ctrl during startup leaves them out too. See https://git.dsii.uk/dsii/DS2Revival for file formats and load order.
 
 Troubleshooting
 ---------------

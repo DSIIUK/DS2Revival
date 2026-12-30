@@ -19,6 +19,9 @@
 #include "presets.h"
 #include "hdpack.h"
 #include "language.h"
+#include "leave.h"
+#include "herowindow.h"
+#include "modrows.h"
 #include "numpos.h"
 #include "editbox.h"
 #include "search.h"
@@ -157,6 +160,7 @@ struct Slot {
     std::string nbShown;     // the text the page last put into the box; a different text in the box is the player's typing
     bool nbOn = false, nbGrey = false, nbUnderTip = false;   // nbUnderTip: hidden because the tooltip covers it
     int nbL = 0, nbR = 0, nbT = 0, nbB = 0;   // the frame's rectangle
+    void *up = nullptr, *down = nullptr;      // a mod's place in the load order: two small buttons beside its On / Off
 };
 Slot g_slots[kSlots];
 int g_nbCommitSlot = -1;            // the box the keyboard just left for another box: its typing is taken at the next frame
@@ -212,7 +216,8 @@ const char* const kPageHelp = "Pages: this category has more settings than fit o
 constexpr int kHelpFind = -4;   // ... and for the search box
 constexpr int kCentered = 2;    // UIText justification (0 = left, 1 = right)
 const char* const kFindHelp = "Search: type a few words to see the matching settings of every category. Esc or the X goes back to where you were. Ctrl+F puts the keyboard here.";
-constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage || r == kHelpFind; }
+constexpr int kHelpMods = -5;   // ... and for the buttons under the list of mods
+constexpr bool IsStripHelp(int r) { return r == kHelpCat || r == kHelpPage || r == kHelpFind || r == kHelpMods; }
 bool g_catList;   // the list of all categories is open, in place of the rows
 void *g_catItem[gen::kCategoryCount], *g_catItemText[gen::kCategoryCount];
 std::string g_lastTab;   // the tab that was up last ("revival", "video", "audio", "input", "game"; empty = none yet)
@@ -287,7 +292,15 @@ void SetTextColor(void* w, unsigned c) {
     static auto f = Export<void(__thiscall*)(void*, unsigned)>("?SetColor@UIText@@QAEXI@Z");
     if (w && f) f(w, c);
 }
-void HideTip(bool force = false) {
+void HideTip(bool force = false);
+void BoxesUnder() {   // an edit box draws over everything: the boxes of the page are hidden while something else lies there; HideTip(true) brings them back
+    if (!g_pageUp || !g_built) return;
+    if (g_fpsOnPage && !g_fpsUnderTip) { SetVis(g_fpsFrame, false); SetVis(g_fpsEdit, false); g_fpsUnderTip = true; }
+    if (g_findEdit && !g_findUnderTip) { SetVis(g_findFrame, false); SetVis(g_findEdit, false); g_findUnderTip = true; }
+    for (Slot& s : g_slots)
+        if (s.nbOn && !s.nbUnderTip) { SetVis(s.nbFrame, false); SetVis(s.nbEdit, false); s.nbUnderTip = true; }
+}
+void HideTip(bool force) {
     if (!g_tipUp && !force) return;
     g_tipUp = false;
     if (g_hideIface && g_strCtor && Shell()) { GStr n(kTipIface); g_hideIface(Shell(), n.p()); }
@@ -318,7 +331,13 @@ const char* WhenText(const Row& r) {
 }
 
 bool Searching() { return g_query.find_first_not_of(' ') != std::string::npos; }
-const char* StripHelp(int r) { return r == kHelpCat ? kCatHelp : r == kHelpPage ? kPageHelp : kFindHelp; }
+const char* StripHelp(int r) {
+    static std::string mods;
+    if (r != kHelpMods) return r == kHelpCat ? kCatHelp : r == kHelpPage ? kPageHelp : kFindHelp;
+    mods = RestartHelp();
+    return mods.c_str();
+}
+bool OnModPage() { return IsModCat(g_cat) && !Searching(); }   // the category Mods, with its own buttons under the rows
 
 void UpdateHelp() {
     if (!g_built) return;
@@ -334,13 +353,15 @@ void UpdateHelp() {
     } else if (IsStripHelp(hr)) {
         text = T(StripHelp(hr));
     } else if (hr >= 0) {
-        const gen::Row& g = gen::kRows[hr];
+        const gen::Row& g = *g_rows[hr].g;
         if (Searching()) text = std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]) + ". ";   // the matches come from all over the page
-        if (const char* why = GreyReason(hr)) text += std::string(T("No effect now: ")) + why + " ";
-        if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
+        const bool mod = g_rows[hr].mod >= 0;
+        if (const char* why = GreyReason(hr)) text += (mod ? std::string() : std::string(T("No effect now: "))) + why + " ";
+        if (mod) text += ModHelp(hr);
+        else if (g.kind != gen::kAction) text += std::string(T("Default: ")) + T(DefaultShown(hr).c_str()) + ". ";   // after "No effect now", before the explanation: the pages (More) carry the length
         else text += ActionLead(hr);
-        text += g.help;
-        cls = g.kind == gen::kAction ? ActionNote(hr) : std::string(WhenText(g_rows[hr]));
+        if (!mod) text += g.help;
+        cls = mod ? ModNote(hr) : g.kind == gen::kAction ? ActionNote(hr) : std::string(WhenText(g_rows[hr]));
     }
     if (hr != g_helpShownRow) { g_helpShownRow = hr; g_helpPage = 0; }
     std::vector<std::string> lines = Wrap(text, 0);
@@ -579,7 +600,7 @@ void FitNumberBoxes(int most) {
 
 void ShowSlot(Slot& s) {
     if (s.row < 0) {
-        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, false);
+        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st, s.up, s.down}) SetVis(w, false);
         NbShow(s, false);
         if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         return;
@@ -592,6 +613,12 @@ void ShowSlot(Slot& s) {
     SetText(s.label, T(g.label));
     SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
     SetVis(s.btn, !num);
+    const bool order = r.mod >= 0 && s.up && s.down && !Searching() && CanMoveAny();
+    for (int by : {-1, 1}) {
+        void* w = by < 0 ? s.up : s.down;
+        SetVis(w, order);
+        if (order) SetTextColor(ChildOf(g_findIface(Shell(), "options_revival"), w, "_text"), CanMove(s.row, by) ? g_btnColor : Dim(g_btnColor));
+    }
     for (void* w : {s.slider, s.valText, s.sl, s.sr, s.st}) SetVis(w, num);
     const bool box = num && s.nbEdit && (g_nbFull || (g.decimals == 0 && g.mn >= 0));   // without the widened limits a box takes digits only: no point, no minus
     NbShow(s, box);
@@ -619,6 +646,7 @@ void ShowSlot(Slot& s) {
     } else {
         const bool fbox = g_fpsEdit && r.typedMode && IsFpsRef(r);   // the Frame rate row on its Custom button: the number box goes beside it
         if (fbox) PlaceFpsBox(s, r, grey != nullptr);
+        else if (order) { g_setRect(s.btn, s.bx, s.bx + s.bw / 2, s.by, s.by + s.bh, false); s.bShrunk = true; }
         else if (s.bShrunk) { g_setRect(s.btn, s.bx, s.bx + s.bw, s.by, s.by + s.bh, false); s.bShrunk = false; }
         SetText(s.btnText, T(shown.c_str()));
         SetTextColor(s.btnText, grey ? Dim(g_btnColor) : g_btnColor);   // greyed rows stay focusable (the help says why); a press changes nothing
@@ -730,8 +758,16 @@ std::vector<int> HitStarts() {
 std::vector<int> PageStarts(const std::vector<int>& rows) {
     std::vector<int> starts{0};
     const int n = static_cast<int>(rows.size());
+    if (OnModPage()) {   // the mods, then the settings of the loader on pages of their own; without a mod the first page says so
+        const int mods = static_cast<int>(ModRows().size());
+        if (!mods) starts.push_back(0);
+        for (int i = 1; i < n; ++i)
+            if (i == mods || i - starts.back() == kSlots) starts.push_back(i);
+        starts.push_back(n);
+        return starts;
+    }
     int save = 0;
-    while (save < n && !(gen::kRows[rows[save]].kind == gen::kAction && !std::strncmp(gen::kRows[rows[save]].key, "Save", 4))) ++save;
+    while (save < n && !((*g_rows[rows[save]].g).kind == gen::kAction && !std::strncmp((*g_rows[rows[save]].g).key, "Save", 4))) ++save;
     for (int i = 1; i < n; ++i)
         if (i - starts.back() == kSlots || (i == save && n - starts.back() > kSlots)) starts.push_back(i);
     starts.push_back(n);
@@ -746,16 +782,18 @@ void ShowCatList() {
     for (Slot& s : g_slots) { s.row = -1; ShowSlot(s); }
     for (void* w : {g_pageLabel, g_pagePrev, g_pageBtn, g_pageNext, g_act[0], g_act[1], g_act[2]}) SetVis(w, false);
     for (int i = 0; i < gen::kCategoryCount; ++i) {
+        SetVis(g_catItem[i], CatShown(i));
+        if (!CatShown(i)) continue;
         const std::string name = T(gen::kCategories[i]);
         SetText(g_catItemText[i], i == g_cat ? "> " + name + " <" : name);
         SetTextColor(g_catItemText[i], i == g_cat ? g_labelColor : g_btnColor);
-        SetVis(g_catItem[i], true);
     }
     UpdateHelp();
 }
 void RefreshPage() {
     if (!g_built) return;
     HideTip();
+    if (!CatShown(g_cat)) g_cat = g_page = 0;
     FpsCommit();   // text typed in the Frame rate box is taken before the rows are laid out again
     NbCommitFocused();   // ... and so is text typed in a number box
     SetVis(g_fpsFrame, false);
@@ -783,7 +821,15 @@ void RefreshPage() {
     SetText(g_actText[1], T("Open game folder"));
     SetText(g_actText[2], T("Restore defaults"));
     SetVis(g_act[1], true);
-    SetVis(g_act[2], g_cat != 0 && !searching);   // the presets have no defaults: "Recommended" is that button for the whole page
+    const bool heroPage = IsHeroCat(g_cat) && !searching;
+    SetVis(g_act[2], g_cat != 0 && !searching && !heroPage);   // the presets have no defaults: "Recommended" is that button for the whole page
+    const bool modPage = OnModPage();
+    if (modPage) {
+        SetText(g_actText[0], T("Folder"));
+        SetVis(g_act[0], !ModsFolder().empty());
+        for (int i : {1, 2}) SetText(g_actText[i], RestartText(i));
+    }
+    for (int i : {1, 2}) SetTextColor(g_actText[i], modPage && !InMainMenu() ? Dim(g_btnColor) : g_btnColor);
     if (searching) g_hits = SearchRows(g_query);
     const std::vector<int> rows = searching ? g_hits : CatRows(g_cat);
     const std::vector<int> starts = searching ? HitStarts() : PageStarts(rows);
@@ -791,8 +837,9 @@ void RefreshPage() {
     int& page = searching ? g_findPage : g_page;
     if (page >= pages) page = pages - 1;
     if (page < 0) page = 0;
-    SetVis(g_findNone, searching && !n);
-    SetText(g_findNone, T("Nothing found. Try fewer or shorter words."));
+    const bool noMods = modPage && ModRows().empty() && page == 0;
+    SetVis(g_findNone, (searching && !n) || noMods);
+    SetText(g_findNone, noMods ? NoModsText() : T("Nothing found. Try fewer or shorter words."));
     for (int i = 0; i < kSlots; ++i) {
         const int idx = starts[page] + i;
         g_slots[i].row = idx < starts[page + 1] ? rows[idx] : -1;
@@ -802,8 +849,13 @@ void RefreshPage() {
     NbApplyAllow();
     if (!g_fpsOnPage) g_fpsFocus = g_fpsClear = g_fpsBlur = false;   // no box on screen (another row, page or category, or the row left Custom): nothing holds the keyboard
     char buf[64];
-    const int a = n ? starts[page] + 1 : 0, b = starts[page + 1];
-    std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(searching ? "Matches" : g_cat ? "Settings" : "Presets"), a, b, n);
+    int a = n ? starts[page] + 1 : 0, b = starts[page + 1], all = n;
+    const int mods = static_cast<int>(ModRows().size());
+    const bool onMods = modPage && starts[page] < mods;
+    if (onMods) all = mods;
+    else if (modPage) { a -= mods; b -= mods; all -= mods; }
+    if (noMods) std::snprintf(buf, sizeof(buf), "%s", T("No mods"));
+    else std::snprintf(buf, sizeof(buf), "%s %d-%d / %d", T(searching ? "Matches" : onMods ? "Mods" : g_cat ? "Settings" : "Presets"), a, b, all);
     SetText(g_pageLabel, buf);
     std::snprintf(buf, sizeof(buf), "%s %d / %d", T("Page"), page + 1, pages);
     SetText(g_pageBtnText, buf);
@@ -857,12 +909,13 @@ bool NoticeIfHdMissing(const Row& r, const std::string& value) {
 void LoadAll() {
     CheckHdPack();
     g_notice = false;
+    LoadMods();
     for (Row& r : g_rows) LoadRowValue(r);
     g_loaded = true;
     g_confirm = false;
     ClearSearch();
     g_untried = g_catList = false;   // (the category and its page stay as they were left)
-    g_helpRow = -1;
+    g_helpRow = OnModPage() ? kHelpMods : -1;
     RefreshPage();
 }
 
@@ -994,6 +1047,17 @@ void BuildPage(void* shell) {
         s.slider = Clone(shell, kSliderTpl[i / 2], nm);
         std::snprintf(nm, sizeof(nm), "rev_val_%d", i);
         s.valText = Clone(shell, "text_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_up_%d", i);
+        s.up = Clone(shell, "button_texture_filtering", nm);
+        std::snprintf(nm, sizeof(nm), "rev_down_%d", i);
+        s.down = Clone(shell, "button_texture_filtering", nm);
+        if (s.up && s.down) {
+            const int half = cx + cw / 2, gap = P(3), w = (cw - cw / 2 - 2 * gap) / 2;
+            g_setRect(s.up, half + gap, half + gap + w, y, y + ch - 1, false);
+            g_setRect(s.down, cx + cw - w, cx + cw, y, y + ch - 1, false);
+            SetText(ChildOf(iface, s.up, "_text"), "^");
+            SetText(ChildOf(iface, s.down, "_text"), "v");
+        }
         if (!s.label || !s.btn || !s.slider || !s.valText) { g_failed = true; ds2::log().Write("FAIL revivalui: slot %d was not made", i); return; }
         g_setRect(s.label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
         g_setRect(s.btn, cx, cx + cw, y, y + ch - 1, false);
@@ -1215,6 +1279,7 @@ void Apply() {
     FpsCommit();   // OK pressed while the Frame rate box still holds typed text
     NbCommitFocused();   // ... or a number box
     TryOut();            // ... or a choice of this very moment
+    SaveModRows();
     Changes ch;
     for (Row& r : g_rows)
         if (r.changed) ch.push_back({{r.g->section, r.g->key}, r.pending});
@@ -1330,6 +1395,22 @@ void OnAction(int i, void* shell) {
         return;
     }
     if (g_notice) i = 1;   // "Open game folder" is the third button here
+    else if (OnModPage()) {
+        g_helpRow = kHelpMods;
+        if (!i) {
+            DisarmRestart();
+            CreateDirectoryA(ModsFolder().c_str(), nullptr);
+            LeaveExclusive();
+            Open(ModsFolder(), true);
+        } else if (PressRestart(i)) {
+            Apply();
+            if (Restart(i)) return;
+            LoadAll();
+            g_helpRow = kHelpMods;
+        }
+        RefreshPage();
+        return;
+    }
     if (i == 0) {
         const std::string log = LogPath();
         LeaveExclusive();
@@ -1438,7 +1519,18 @@ bool OnNotify(const char* notify, void* window, void* shell) {
         return true;
     }
     if (!g_built) return false;
-    if (const Slot* s = SlotOf(window); !s || gen::kRows[s->row].kind != gen::kAction) DisarmSave();
+    if (const Slot* s = SlotOf(window); !s || g_rows[s->row].g->kind != gen::kAction) { DisarmSave(); DisarmLeave(); }
+    if (window != g_act[1] && window != g_act[2]) DisarmRestart();
+    for (const Slot& s : g_slots)
+        if (s.row >= 0 && (window == s.up || window == s.down)) {
+            const int row = s.row;
+            MoveMod(row, window == s.up ? -1 : 1);
+            g_helpRow = row;
+            const std::vector<int>& mods = ModRows();
+            g_page = static_cast<int>(std::find(mods.begin(), mods.end(), row) - mods.begin()) / kSlots;
+            RefreshPage();
+            return true;
+        }
     if (g_fpsEdit && window == g_fpsEdit) { g_fpsEnterAt = GetTickCount(); g_fpsFocus = false; FpsCommit(); RefreshPage(); return true; }   // Enter in the Frame rate box (the template's own notify): take it, the gold dialog's handler must not run
     for (Slot& s : g_slots)   // Enter in a number box (the template's own notify): take it, the gold dialog's handler must not run
         if (s.nbEdit && window == s.nbEdit) { g_nbEnterAt = GetTickCount(); g_nbFocus = -1; g_nbClear = g_nbBlur = false; NbCommit(s); RefreshPage(); return true; }
@@ -1459,7 +1551,8 @@ bool OnNotify(const char* notify, void* window, void* shell) {
     for (int i = 0; i < gen::kCategoryCount; ++i)
         if (window == g_catItem[i]) item = i;
     if (window == g_catPrev || window == g_catNext || item >= 0) {
-        g_cat = item >= 0 ? item : (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+        do g_cat = item >= 0 ? item : (g_cat + (window == g_catPrev ? gen::kCategoryCount - 1 : 1)) % gen::kCategoryCount;
+        while (item < 0 && !CatShown(g_cat));
         g_catList = false;
         ClearSearch();
         g_page = 0;
@@ -1488,6 +1581,20 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             UpdateHelp();
             return true;
         }
+        if (IsLeave(s->row)) {
+            const int row = s->row;
+            if (PressLeave(row)) {
+                Apply();   // what the page holds is kept, as with OK
+                if (Leave(row)) return true;
+                LoadAll();
+            }
+            RefreshPage();
+            return true;
+        }
+        if (IsHeroButton(s->row)) {
+            OpenHeroWindow();
+            return true;
+        }
         if (r.g->kind == gen::kAction) {
             if (PressAction(s->row))
                 if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
@@ -1495,7 +1602,7 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             if (Searching()) {   // a preset ends the search, on the page where its button now says "Undo" or "Saved"
                 const int row = s->row;
                 ClearSearch();
-                g_cat = gen::kRows[row].cat;
+                g_cat = g_rows[row].g->cat;
                 const std::vector<int> rows = CatRows(g_cat), starts = PageStarts(rows);
                 for (size_t p = 0; p + 1 < starts.size(); ++p)
                     for (int k = starts[p]; k < starts[p + 1]; ++k)
@@ -1595,7 +1702,7 @@ void __fastcall HookedMsg(void* self, void*, const unsigned* m, void* window) {
         if (m[0] == 3) {
             int hit = -1;
             for (int i = 0; i < kSlots; ++i)
-                if (g_slots[i].row >= 0 && g_slots[i].slider && (window == g_slots[i].slider || window == g_slots[i].st) && gen::kRows[g_slots[i].row].kind == gen::kNumber) hit = i;
+                if (g_slots[i].row >= 0 && g_slots[i].slider && (window == g_slots[i].slider || window == g_slots[i].st) && g_rows[g_slots[i].row].g->kind == gen::kNumber) hit = i;
             NotePress(hit);
         }
         if (m[0] == 9) {
@@ -1784,6 +1891,8 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
     for (int i = 0; i < kSlots; ++i) {
         char n[24];
         std::snprintf(n, sizeof(n), "slot%d_btn", i); one(n, g_slots[i].btn);
+        std::snprintf(n, sizeof(n), "slot%d_up", i); one(n, g_slots[i].up);
+        std::snprintf(n, sizeof(n), "slot%d_down", i); one(n, g_slots[i].down);
         std::snprintf(n, sizeof(n), "slot%d_left", i); one(n, g_slots[i].sl);
         std::snprintf(n, sizeof(n), "slot%d_right", i); one(n, g_slots[i].sr);
         std::snprintf(n, sizeof(n), "slot%d_thumb", i); one(n, g_slots[i].st);
@@ -1801,7 +1910,7 @@ void LogRects(void* shell) {   // test only: where the page's controls are (inte
     one("ok", g_find(shell, "button_ok", "options")); one("cancel", g_find(shell, "button_cancel", "options")); one("tab_revival", g_tab);
 }
 void BumpSlider(const Slot& s) {   // test only: a slider moves one position first, as the pad's Right does
-    if (s.row < 0 || gen::kRows[s.row].kind != gen::kNumber || GreyReason(s.row)) return;
+    if (s.row < 0 || g_rows[s.row].g->kind != gen::kNumber || GreyReason(s.row)) return;
     static auto setValue = Export<void(__thiscall*)(void*, int, bool)>("?SetValue@UISlider@@QAEXH_N@Z");
     if (setValue) setValue(s.slider, (g_rows[s.row].cur + 1) % static_cast<int>(g_rows[s.row].choices.size()), false);
 }
@@ -1811,8 +1920,45 @@ void DumpWindows(void* shell) {
             for (void* w : Windows(g_findIface(shell, in)))
                 ds2::log().Write("revivalui: dump %s '%s' %p parent %p (%d,%d) %dx%d order %d", in, WinName(w), w, Rd<void*>(w, 0x84), g_getPosX(w), g_getPosY(w), g_getW(w), g_getH(w), Export<ThisInt_t>("?GetDrawOrder@UIWindow@@QBEHXZ")(w));
 }
+void OpenRevivalTab(void* shell) {
+    g_lastTab = "revival";
+    ReopenLastTab(shell);
+    if (!g_pageUp) OnNotify("show_options_game", g_tab, shell);
+}
 __declspec(noinline) void PressRevivalTab(void* shell) {   // (own function: __try cannot share one with objects that need unwinding)
-    __try { OnNotify("show_options_game", g_tab, shell); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; }
+    __try { OpenRevivalTab(shell); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; }
+}
+void PressOptions(void* shell) {   // what the Options button of the menu that is up does
+    if (InMainMenu()) { ClickMainMenu("button_options"); return; }
+    void* d = FindDispatcher();
+    void* from = OptionsSender(shell);
+    if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(OptionsStr())), from ? from : g_find(shell, "tab_video", "options"));
+}
+// The first main menu of this run: the mod loader learns that the start went well. When it left the player's mods out because the start before had
+// failed, the list of mods opens by itself and says so.
+void FirstMainMenu(void* shell) {
+    static enum { kStart, kOpen, kTab, kDone } step = kStart;
+    static DWORD at;
+    if (step == kDone || !InMainMenu()) return;
+    if (step == kStart) {
+        TellLoaderArrived();
+        step = LastStartFailed() && !g_failed ? kOpen : kDone;
+        at = GetTickCount();
+    } else if (step == kOpen && g_tab && GetTickCount() - at > 1000) {
+        PressOptions(shell);
+        step = kTab;
+    } else if (step == kTab && g_ifaceVisible(shell, OptionsStr())) {
+        PressRevivalTab(shell);
+        if (g_pageUp) {
+            g_cat = 0;
+            while (g_cat < gen::kCategoryCount - 1 && !IsModCat(g_cat)) ++g_cat;
+            g_page = 0;
+            g_helpRow = kHelpMods;
+            RefreshPage();
+            ds2::log().Write("revivalui: the last start failed: the list of mods is open");
+        }
+        step = kDone;
+    }
 }
 void TestCommands(void* shell) {
     char path[MAX_PATH];
@@ -1829,18 +1975,20 @@ void TestCommands(void* shell) {
     std::remove(path);
     ds2::log().Write("revivalui: test command '%.8s'", cmd);
     if (!std::strncmp(cmd, "options", 7)) {
-        void* d = FindDispatcher();
-        const char** s = reinterpret_cast<const char**>(const_cast<void*>(OptionsStr()));
-        void* from = OptionsSender(shell);
-        if (d) (*reinterpret_cast<Notify_t**>(d))[10](d, s, from ? from : g_find(shell, "tab_video", "options"));
+        PressOptions(shell);
     } else if (!std::strncmp(cmd, "row", 3) && cmd[3] >= '0' && cmd[3] <= '5' && g_built) {   // press slot N (0-based) of the page shown
         const Slot& s = g_slots[cmd[3] - '0'];
         BumpSlider(s);
-        OnNotify("", s.slider && s.row >= 0 && gen::kRows[s.row].kind == gen::kNumber ? s.slider : s.btn, shell);
+        OnNotify("", s.slider && s.row >= 0 && g_rows[s.row].g->kind == gen::kNumber ? s.slider : s.btn, shell);
+    } else if ((!std::strncmp(cmd, "up", 2) || !std::strncmp(cmd, "down", 4)) && g_built) {   // "up N" / "down N": the order buttons of slot N
+        const Slot& s = g_slots[std::clamp(std::atoi(cmd + (*cmd == 'u' ? 2 : 4)), 0, kSlots - 1)];
+        OnNotify("", *cmd == 'u' ? s.up : s.down, shell);
     } else if (!std::strncmp(cmd, "cat", 3) && g_built) {   // next category; "cat N" = category N (0-based)
         int n = -1;
         if (sscanf_s(cmd + 3, "%d", &n) == 1 && n >= 0 && n < gen::kCategoryCount) { ClearSearch(); g_cat = n; g_page = 0; RefreshPage(); ds2::log().Write("revivalui: category %s", gen::kCategories[g_cat]); }
         else OnNotify("", g_catNext, shell);
+    } else if (!std::strncmp(cmd, "hero ", 5)) {   // "hero open", "hero press ID ARG" ... (herowindow.cpp, HeroTest)
+        HeroTest(cmd + 5);
     } else if (!std::strncmp(cmd, "list", 4) && g_built) {   // the middle button of the category strip; "list N" = then its item N
         int n = -1;
         OnNotify("", g_catBtn, shell);
@@ -1867,6 +2015,11 @@ void TestCommands(void* shell) {
         if (d && w) (*reinterpret_cast<Notify_t**>(d))[10](d, reinterpret_cast<const char**>(const_cast<void*>(n.p())), w);
     } else if (!std::strncmp(cmd, "act", 3) && cmd[3] >= '0' && cmd[3] <= '2' && g_built) {   // press action button N
         OnNotify("", g_act[cmd[3] - '0'], shell);
+    } else if (!std::strncmp(cmd, "set ", 4) && g_built) {   // test only: "set Section.Key Value" chooses a value as a typed number does
+        char ref[64] = {}, val[40] = {};
+        Row* r = sscanf_s(cmd + 4, "%63s %39s", ref, 64, val, 40) == 2 ? FindRow(ref) : nullptr;
+        if (!r || !StageValue(*r, val)) { ds2::log().Write("revivalui: set %s %s: no such row or value", ref, val); return; }
+        RefreshPage();
     } else if (!std::strncmp(cmd, "live ", 5)) {   // test only: "live Section Key Value" asks the plugins as OK would (no row, no ini)
         char sec[40] = {}, key[40] = {}, val[40] = {};
         if (sscanf_s(cmd + 5, "%39s %39s %39s", sec, 40, key, 40, val, 40) == 3) AskPlugins(sec, key, val);
@@ -1944,12 +2097,15 @@ bool Over(void* w) {
 int HoveredRow() {
     for (const Slot& s : g_slots) {
         if (s.row < 0) continue;
-        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st, s.nbFrame, s.nbEdit})
+        for (void* w : {s.label, s.btn, s.slider, s.valText, s.sl, s.sr, s.st, s.up, s.down, s.nbFrame, s.nbEdit})
             if (Over(w) && (w != s.nbFrame && w != s.nbEdit || s.nbOn)) return s.row;
     }
     return -1;
 }
-int HoveredStrip() {   // the search box, the category selector or the page strip (label, arrows, button): its help line, else -1
+int HoveredStrip() {   // the search box, the category selector, the page strip (label, arrows, button) or the buttons under the mods: its help line, else -1
+    if (OnModPage())
+        for (void* w : g_act)
+            if (Over(w)) return kHelpMods;
     for (void* w : {g_findFrame, g_findEdit, g_findClear})
         if (Over(w)) return kHelpFind;
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catBtnText, g_catNext})
@@ -1972,15 +2128,18 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     const gen::Row& g = *r.g;
     L.push_back(T(g.label));
     if (Searching()) L.push_back(std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]));
-    if (g.kind != gen::kAction) {
+    if (r.mod >= 0) {
+        L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
+        for (const std::string& l : Wrap(ModNote(row), 2, false, kTipChars)) L.push_back(l);
+    } else if (g.kind != gen::kAction) {
         L.push_back(std::string("[") + g.section + "] " + g.key);
         L.push_back(std::string(T("Default: ")) + T(DefaultShown(row).c_str()));
         L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
         L.push_back(WhenText(r));
     }
     if (const char* why = GreyReason(row))
-        for (const std::string& l : Wrap(std::string(T("No effect now: ")) + why, 3, false, kTipChars)) L.push_back(l);
-    for (const std::string& l : Wrap((g.kind == gen::kAction ? ActionLead(row) : std::string()) + g.help, 5, false, kTipChars)) L.push_back(l);
+        for (const std::string& l : Wrap((r.mod >= 0 ? std::string() : std::string(T("No effect now: "))) + why, 3, false, kTipChars)) L.push_back(l);
+    for (const std::string& l : Wrap(r.mod >= 0 ? ModHelp(row) : (g.kind == gen::kAction ? ActionLead(row) : std::string()) + g.help, 5, false, kTipChars)) L.push_back(l);
     }
     if (L.size() > static_cast<size_t>(kTipLines)) L.resize(kTipLines);
     size_t longest = 0;
@@ -2162,6 +2321,16 @@ void Tick() {
     KeepNumberKeyboardOnPage(shell);
     KeepFindKeyboardOnPage(shell);
     if (g_testHook) TestCommands(shell);
+    HeroTick();
+    static bool under;
+    if (HeroWindowUp()) {   // it lies over the page and has the mouse and the keyboard
+        HideTip();
+        if (!under) BoxesUnder();
+        under = true;
+        return;
+    }
+    if (under) { under = false; HideTip(true); }
+    FirstMainMenu(shell);
     if (g_failed) {   // something broke: take our tab away (if it is still the one in the dialog) so the Options menu is the game's own
         static bool taken;
         if (g_tab && !taken) {
@@ -2228,7 +2397,7 @@ void Tick() {
         if (f != last) {
             last = f;
             for (const Slot& s : g_slots)
-                if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
+                if (f && s.row >= 0 && (f == s.btn || f == s.slider || f == s.sl || f == s.sr || f == s.st || f == s.up || f == s.down) && g_helpRow != s.row) { g_helpRow = s.row; UpdateHelp(); }
             const int strip = !f ? -1 : (f == g_findEdit || f == g_findClear) ? kHelpFind : (f == g_catPrev || f == g_catBtn || f == g_catNext) ? kHelpCat : (f == g_pagePrev || f == g_pageBtn || f == g_pageNext) ? kHelpPage : -1;
             if (strip != -1 && g_helpRow != strip) { g_helpRow = strip; UpdateHelp(); }
         }
@@ -2323,7 +2492,7 @@ void Tick() {
             since = GetTickCount();
             tipDone = false;
             HideTip();
-            if ((hr >= 0 || IsStripHelp(hr)) && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", hr == kHelpCat ? "the category selector" : hr == kHelpPage ? "the page strip" : hr == kHelpFind ? "the search box" : g_rows[hr].ref.c_str()); }
+            if ((hr >= 0 || IsStripHelp(hr)) && hr != g_helpRow) { g_helpRow = hr; UpdateHelp(); ds2::log().Write("revivalui: hover %s", hr == kHelpCat ? "the category selector" : hr == kHelpPage ? "the page strip" : hr == kHelpFind ? "the search box" : hr < 0 ? "the buttons under the mods" : g_rows[hr].ref.c_str()); }
         }
         static auto down = Export<GetBool_t>("?GetLButtonDown@UIShell@@QBE_NXZ");
         const bool d = down && down(shell);
@@ -2371,6 +2540,7 @@ int ApplyOwn(const char* section, const char* key, const char* value) {
     const bool on = std::atoi(value) != 0;
     if (!_stricmp(section, "Multiplayer") && !_stricmp(key, "CommunityServerButton")) { g_commLabel = on; return 1; }
     if (!_stricmp(section, "Fixes") && !_stricmp(key, "ConversationPause")) { g_convPause = on; return 1; }
+    if (!_stricmp(section, "RevivalUI") && !_stricmp(key, "DeveloperTools")) return 1;   // the page looks at the choice itself (rows.cpp, CatShown)
     return 0;
 }
 

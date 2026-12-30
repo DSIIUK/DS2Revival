@@ -3,6 +3,7 @@
 usage: python3 tools/ci_mirror_github.py [OWNER/REPO]
 Reads MIRROR_GITHUB_TOKEN from the environment (skips cleanly if unset).
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import base64
 import os
 import subprocess

@@ -876,19 +876,26 @@ struct NativeDraw {
     bool on = false;
     bool shader = false;
     bool projChanged = false;
-    D3DMATRIX proj{};
+    D3DMATRIX proj;           // the game's, while projChanged
     DWORD minF = 0, magF = 0;
     bool filtered = false;
     bool ui = false;           // an interface draw of HudRender=native (not the radar)
     bool vpChanged = false;
-    D3DVIEWPORT9 savedVp{};
+    D3DVIEWPORT9 savedVp;     // the game's, while vpChanged
     bool ps = false;
     bool artBound = false;
     DWORD mip = 0;
     IDirect3DBaseTexture9* swapFrom = nullptr;   // original atlas, string or portrait for this draw
+    // Made for every draw call of the game, thousands per frame, and nearly all of them are the world's: those leave here at once.
     explicit NativeDraw(IDirect3DDevice9* d, UINT start = UINT_MAX, bool dim = false) : dev(d) {
+        if (g_inUI || g_nativeRadar) Begin(start, dim);
+    }
+    ~NativeDraw() {
+        if (on || vpChanged) End();
+    }
+    __declspec(noinline) void Begin(UINT start, bool dim) {
         const int quadId = g_inUI ? widescreen::hudloc::TakeQuad() : -1;   // a translated game's string: which texture of its list this draw call samples (hudloc.cpp)
-        if ((!g_nativeRadar && !g_inUI) || (!g_active && !g_wideOn)) return;
+        if (!g_active && !g_wideOn) return;
         ui = !g_nativeRadar;
         bool sub = false;   // a window's own viewport, scaled for this draw whatever its vertex format (ScaledSubViewport)
         if (ui) {
@@ -1171,7 +1178,7 @@ struct NativeDraw {
         ps = true;
         return true;
     }
-    ~NativeDraw() {
+    __declspec(noinline) void End() {
         if (vpChanged) dev->SetViewport(&savedVp);
         if (!on) return;
         if (swapFrom) {

@@ -31,6 +31,7 @@ A directory whose .gas files change loses its compiled dir.lqd22 so that the eng
 Object ids (scids) are the region's scid_range << 20 | n; positions are relative to a terrain node
 (x,y,z,node guid); index/streamer_node_content_index.gas lists node -> scid for the streamer.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import math, os, random, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tank import Tank, pack_tree

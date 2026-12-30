@@ -153,7 +153,7 @@ void __cdecl Lighting(int n, float dx, float dy, float dz, const float* normals,
         return;
     }
     const size_t span = 24 * static_cast<size_t>(n - 1) + 16;   // the colours are at +0xC of each 24-byte vertex
-    static std::vector<BYTE> before, ours;
+    static thread_local std::vector<BYTE> before, ours;   // (FastCharacters=2 lights on two threads)
     before.assign(out, out + span);
     RunOurs(n, dx, dy, dz, normals, out, colour, scale);
     ours.assign(out, out + span);

@@ -52,9 +52,11 @@ bool GuardEditBoxScroll() {
 }
 
 int EditTextWidth(void* editBox, const char* text) {
-    if (!g_measure || !editBox) return 0;
-    void* font = *reinterpret_cast<void**>(static_cast<BYTE*>(editBox) + kFontOff);
-    if (!font) return 0;
+    return editBox ? FontTextWidth(*reinterpret_cast<void**>(static_cast<BYTE*>(editBox) + kFontOff), text) : 0;
+}
+
+int FontTextWidth(void* font, const char* text) {
+    if (!g_measure || !font) return 0;
     int w = 0, h = 0;
     g_measure(font, text, &w, &h);
     return w;

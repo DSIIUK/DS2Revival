@@ -51,6 +51,7 @@ In borderless mode, open **Options → Revival → Menus**. Enable **Wide menus*
 | `mods/brokenworld/` | DS2BrokenWorld.asi | runs Broken World from a subfolder, imports Steam heroes, CPUID frame-rate fix |
 | `mods/modloader/` | DS2ModLoader.asi | drop-in mods: `Mods\<name>\` tanks (.ds2res/.ds2map) and loose files, with a load order; glTF models (.glb/.gltf) used directly (converted in process into `Mods\.cache`; stb_image for PNG/JPEG) |
 | `mods/revivalui/` | DS2RevivalUI.asi | the "Revival" tab in the game's Options menu: every switch, choice and number of DS2Revival.ini, with its explanation; optional Revival button in the main menu (preview) |
+| `mods/online/` | DS2Online.asi | the MMO (early test): the button in the Multiplayer menu, the other players in the world, chat, and the copies of your characters. It connects to the server only when you choose the button; `[Multiplayer] Mmo=0` takes the button away |
 | `mods/common/` | | shared helpers: signature search, import hooks, logging, ini |
 | `mods/bestiary/` | DS2ModLoader.asi | Bestiary corrections and the recipe shipped in `Mods/BestiaryFix/` |
 | [`mods/hd/`](mods/hd/README.md) | Optional artwork | replacement models and textures for the file overlay |
@@ -62,11 +63,12 @@ The folders below are relative to `mods/`. Both compilers use `FEATURE_DIRS` in 
 | Plugin | Feature folders |
 |---|---|
 | DS2Multiplayer | `directplay/`, `identity/`, `lobby/` (including version checks), `network/`, `news/`, `relay/` |
-| DS2Fixes | `diagnostics/`, `gameplay/`, `input/`, `performance/`, `radar/`, `saves/`, `startup/`, `text/`, `vault/` |
-| Display fixes (DS2Widescreen) | `camera/` (including photo mode), `hud/` (including fonts and shaders), `menus/`, `portraits/` (HUD and fallback) |
+| DS2Fixes | `diagnostics/`, `gameplay/`, `input/`, `party/` (larger parties), `performance/`, `radar/`, `saves/`, `startup/`, `text/`, `vault/` |
+| Display fixes (DS2Widescreen) | `camera/` (including photo mode), `hud/` (including fonts and shaders), `menus/`, `movement/` (walking with keys, camera behind the hero), `portraits/` (HUD and fallback) |
 | DS2Graphics | `filtering/`, `glow/`, `portraits/capture/`, `postfx/` (SMAA, MSAA, SSAO and sharpening), `shaders/`, `shadows/` |
 | DS2BrokenWorld | `bwlaunch/` (launcher, paths and sound), `bwperformance/`, `bwinput/`, `savecompat/` (edition checks and hero import), `kerth/` |
 | DS2RevivalUI | `options/` (page, settings, live changes and translations), `revivalmenu/` (main menu) |
+| DS2Online | none, all in `mods/online/` |
 | DS2ModLoader | `bestiary/`, `datapatch/`, `gltf/`, `portraits/models/` (model rendering from mounted game files) |
 
 Display fixes live under `mods/fixes/display/`. The existing `DS2Widescreen.asi` file and `[Plugins] DS2Widescreen` switch let you control them separately from game fixes. Use `[Display]`, `[Camera]` and `[Photo]` to adjust individual settings.
@@ -88,7 +90,7 @@ Requirements: Windows, Visual Studio 2022 or Build Tools with "Desktop developme
 On Linux (x86_64), `python3 tools/ci_build.py` does all three with clang-cl and lld-link (clang/lld 19 or
 newer; Ubuntu 24.04: `apt install clang-20 lld-20`): it downloads the x86 MSVC CRT and Windows SDK with
 [xwin](https://github.com/Jake-Shadle/xwin) (pinned versions; this accepts Microsoft's license for them) and
-the pinned Ultimate ASI Loader release (SHA-256 checked), builds the seven plugins with the same flags
+the pinned Ultimate ASI Loader release (SHA-256 checked), builds the eight plugins with the same flags
 (`mods/build.py --release --clang`), checks them (x86 DLL, no CRT DLL imports) and writes
 `dist/DS2Revival.zip`, `dist/DS2Revival-HD.zip` and each archive's SHA-256 file.
 

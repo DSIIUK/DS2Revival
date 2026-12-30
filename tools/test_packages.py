@@ -47,7 +47,8 @@ class Packages(unittest.TestCase):
             self.assertEqual(owners[feature], 'brokenworld')
         for feature in ('options', 'revivalmenu'):
             self.assertEqual(owners[feature], 'revivalui')
-        self.assertEqual({build.PLUGINS[p] for p in build.FEATURE_DIRS}, set(package.PLUGINS))
+        self.assertEqual({build.PLUGINS[p] for p in build.FEATURE_DIRS} | {'DS2Online'}, set(package.PLUGINS))      # the MMO is one folder
+        self.assertNotIn('DS2Online', build.BASE_GAME_ONLY)            # Broken World has the MMO, too
 
     def test_built_archives(self):
         verify_checksums(DIST)

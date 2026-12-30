@@ -8,6 +8,7 @@ allowed to write releases, i.e. with the write:repository scope; never printed),
 (optional, e.g. the workflow's own token: used when RELEASE_TOKEN is refused with 401/403), GITHUB_SERVER_URL
 and GITHUB_REPOSITORY (set by the runner), GITHUB_SHA (optional, named in the release notes).
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import hashlib, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 TOKENS = [(n, os.environ.get(n)) for n in ('RELEASE_TOKEN', 'RELEASE_TOKEN_FALLBACK') if os.environ.get(n)]

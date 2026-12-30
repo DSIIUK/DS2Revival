@@ -4,8 +4,8 @@
 // The expansion is its own exe (v2.30.0.4277). Layout: <Dungeon Siege 2>/Broken World/DungeonSiege2.exe
 // with its Resources/x*.ds2res and Maps/x*.ds2map; the base game's resources come from the parent folder,
 // which we hand to it as the (virtual) DS2 install directory - no registry script needed.
-// The Steam exe starts it automatically when that folder exists ([BrokenWorld] Launch=auto; hold Shift
-// while starting, or set Launch=off, for the original game).
+// The Steam exe starts it automatically when that folder exists ([BrokenWorld] Launch=auto; Launch=off starts the
+// original game). Shift held while starting means the other one of the two.
 #include "../common/patch.h"
 #include "../common/plugin.h"
 #include "../bwlaunch/launch.h"
@@ -53,6 +53,10 @@ void SetupBrokenWorld(const ds2::Ini& ini, const ds2::Plugin& plugin) {
 }
 
 }  // namespace
+
+// For the settings page's button "Change to the other game" (mods/options/leave.cpp).
+#pragma comment(linker, "/EXPORT:DS2PrepareBrokenWorld=_DS2PrepareBrokenWorld@0")
+extern "C" void __stdcall DS2PrepareBrokenWorld() { bw::PrepareBrokenWorld(); }
 
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {

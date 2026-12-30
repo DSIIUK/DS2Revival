@@ -23,6 +23,17 @@
 #include <cstring>
 #include <vector>
 
+bool AutocastFirst(void* who, void* mind, void* coll);   // autocast.cpp
+
+// Walking with the keyboard and the camera behind the hero are another plugin's (DS2Widescreen, [Movement]): while the player walks nothing is attacked, and the enemy the player has selected
+// comes before the others.
+int Movement(const char* what) {   // (autocast.cpp asks, too)
+    using Ask = int(*)();
+    static HMODULE const plugin = GetModuleHandleA("DS2Widescreen.asi");
+    Ask const ask = plugin ? reinterpret_cast<Ask>(GetProcAddress(plugin, what)) : nullptr;
+    return ask ? ask() : 0;
+}
+
 namespace {
 
 using Go = void*;
@@ -198,10 +209,11 @@ bool AutoAttack(Go hero) {
 }
 
 void Engage(Go hero, Go who, void* mind, void* coll, DWORD now) {
+    if (Movement("DS2MovementSteering")) { g_idleSince = 0; g_fight = {}; return; }
     const bool host = g.serverLocal();
     const bool idle = host ? !g.busy(mind) && g.mayInterrupt(mind) : Standing(who);
     if (!idle) { g_idleSince = 0; g_fight.acted = true; return; }
-    if (!g_idleSince) g_idleSince = now | 1;
+    if (!g_idleSince) g_idleSince = now ? now : 1;   // (0 = not idle; "now | 1" could lie in the future, and the pause below was skipped)
     // (Not the character's combat orders: the game's own party code sets the selected character to "hold" and the others to "limited", so that
     // one waits for the player. Where the story forbids fighting, it takes the right to attack away.)
     if (now - g_lastClick < kClick || !g.allowed(mind)) return;
@@ -223,14 +235,18 @@ void Engage(Go hero, Go who, void* mind, void* coll, DWORD now) {
     g.clear(coll);
     g.enemies(mind, (std::max)(reach, g.sight(mind)) + 1.f, coll);
     void* const query = g.query();
+    const int selected = Movement("DS2MovementTarget");
+    Go const chosen = selected ? g.goOf(reinterpret_cast<Goid>(selected)) : nullptr;
     std::vector<std::pair<float, Go>> foes;
     for (Go e : Contents(coll)) {
         if (!e || !g.aspect(e) || !g.visible(g.aspect(e)) || !g.conscious(g.lifeState(e)) || !g.mayAttack(mind, e, true)) continue;
         const float d = g.distance(query, who, e);
+        if (e == chosen && d <= reach + 4) { foes.push_back({-2.f, e}); continue; }
         if (e == last && d <= reach + 4) { foes.push_back({-1.f, e}); continue; }     // finish what was started, also when it steps back
         if (d <= reach && !Skip(g.goid(e), now)) foes.push_back({d, e});
     }
     std::sort(foes.begin(), foes.end());
+    if (!foes.empty() && AutocastFirst(who, mind, coll)) { g_idleSince = 0; g_fight.acted = true; return; }   // a spell of the automatic places goes first
     for (const auto& [d, e] : foes) {
         if (!g.los(mind, e)) continue;
         const Goid target = g.goid(e);
@@ -267,7 +283,7 @@ void Follow(Go hero, Go who, void* mind, void* group, DWORD now) {
         auto at = std::find_if(g_mates.begin(), g_mates.end(), [&](const Mate& x) { return x.who == id; });
         if (at == g_mates.end()) at = g_mates.insert(g_mates.end(), Mate{id, nullptr, 0, 0, 0, 0});
         if (host ? g.busy(its) || !g.mayInterrupt(its) : !Standing(m)) { at->idleSince = 0; continue; }
-        if (!at->idleSince) at->idleSince = now | 1;
+        if (!at->idleSince) at->idleSince = now ? now : 1;
         if (at->target != g_fight.target) { at->target = g_fight.target; at->ordered = at->until = 0; at->useless = 0; }
         if (at->until && static_cast<LONG>(now - at->until) < 0) continue;
         // (A joiner's game shows the pause between two blows as standing still, see Engage.)
@@ -278,7 +294,7 @@ void Follow(Go hero, Go who, void* mind, void* group, DWORD now) {
         if (at->ordered && now - at->ordered < 400) { if (++at->useless >= 3) { at->useless = 0; at->until = now + 3000; continue; } }
         else at->useless = 0;
         if (!g.attack(its, g_fight.target, kFront, kReflex)) { at->until = now + 1000; continue; }
-        at->ordered = now | 1;
+        at->ordered = now ? now : 1;
         at->idleSince = 0;
         ++g_orders;
     }

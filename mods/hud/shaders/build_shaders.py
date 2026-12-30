@@ -4,6 +4,7 @@ usage: python -I mods/hud/shaders/build_shaders.py [path\\to\\fxc.exe]
 The generated header is committed, so normal builds (MSVC or the clang CI) do not need fxc; rerun this only
 after changing the .hlsl.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import glob, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -50,6 +50,7 @@
 
 namespace widescreen {
 bool WideMenusOn();   // display.cpp: [Display] WideMenus (spike)
+bool FrontEndShown(); // display.cpp: the game shows the menus outside the world
 }
 
 namespace widescreen::cursor { int ApplyLive(const char* value); int ApplyLiveDs1(bool on); }   // cursor.cpp: [Display] CursorScale, DS1Cursor
@@ -72,6 +73,14 @@ void OnUpdate(void* cam, DWORD fovOff, DWORD limitsOff);
 bool Detached(void* cam);
 }  // namespace widescreen::photo
 
+namespace widescreen::tp {   // thirdperson.cpp: the camera behind the hero, [Movement]
+bool Active();   // the view is not the player's normal one (on, or swinging in or out)
+bool Limits(void* cam, float* minPitch, float* maxPitch, float* minDist);   // only for the game's main camera
+void Step(void* cam, DWORD camSiegePos, DWORD tgtSiegePos);
+void After(void* cam, DWORD camWorld, DWORD tgtWorld);
+void Probe(void* cam, const float in[4], const float out[4]);   // the limits as the hook found them and left them (trace)
+}  // namespace widescreen::tp
+
 namespace {
 
 constexpr float kPi = 3.14159265f;
@@ -87,7 +96,7 @@ bool g_keepView = true;                        // KeepView: the distance and pit
 float g_startDistance = 0, g_startPitch = 0;   // StartDistance / StartPitch: the view of an arrival when none is kept (0 = the game's)
 
 // SiegeCamera field offsets (from the exported getters)
-DWORD o_fov, o_maxAz, o_minAz, o_maxDist, o_camPos, o_targetPos, o_basis;
+DWORD o_fov, o_maxAz, o_minAz, o_maxDist, o_minDist, o_camPos, o_targetPos, o_basis, o_camSiegePos, o_tgtSiegePos;
 using ViewportSize_t = unsigned(__fastcall*)(void* cam, void* edx);
 ViewportSize_t g_viewportW, g_viewportH;
 using ViewportNorm_t = float(__fastcall*)(void* cam, void* edx);
@@ -117,8 +126,8 @@ struct CamLog {
 struct CamState {
     void* cam = nullptr;
     CamLog log[5];   // what LogChange last wrote for this camera, per field
-    Shadow fov, maxAz, minAz, maxDist;
-    bool zoomOn = false, minOn = false, maxOn = false, fovOn = false, logged = false;
+    Shadow fov, maxAz, minAz, maxDist, minDist;
+    bool zoomOn = false, minOn = false, maxOn = false, fovOn = false, minDistOn = false, logged = false;
 };
 CamState g_cams[8];
 int g_camNext = 0;
@@ -141,6 +150,7 @@ using FarClip_t = DWORD(__fastcall*)(void* rapi, void* edx, const float* farDist
 FogNearFar_t g_fogNearFar;
 FarClip_t g_farClip;
 void* g_rapi = nullptr;
+float g_drawnFov = 0;                    // the horizontal field of view the main view was drawn with, radians (0 = none yet)
 constexpr DWORD kRapiFov = 0xE4C;        // the renderer's stored projection FOV (WideMenus: the hero view reads it)
 constexpr DWORD kRapiFarClip = 0x109C;   // the renderer's far clip (written by SetFarClip; part of its signature)
 float g_extra = 0;      // metres the camera is beyond the game's max distance (far clip)
@@ -246,6 +256,12 @@ float Elevation(const float* c, const float* t, float* dist) {
     float d = std::sqrt(dx * dx + dy * dy + dz * dz);
     *dist = d;
     return d > 0.01f ? std::asin(dy / d) / kDeg : 0.0f;
+}
+
+// The camera behind the hero has the view: what it shows is not the player's choice for the normal view. When it goes away the view it leaves
+// behind (the player's own, put back by it) is the new reference.
+void Pause() {
+    if (phase == Watch) holdoff = 30, haveRef = tracking = false;
 }
 
 // Called once per update of the main camera (before the game's own update).
@@ -364,6 +380,7 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     unsigned w = g_viewportW(cam, nullptr), h = g_viewportH(cam, nullptr);
     bool full = w && h && g_viewportNW(cam, nullptr) > 0.99f && g_viewportNH(cam, nullptr) > 0.99f;   // the main view
     widescreen::photo::OnUpdate(cam, o_fov, o_maxAz < o_minAz ? o_maxAz : o_minAz);
+    if (o_camSiegePos && o_tgtSiegePos) widescreen::tp::Step(cam, o_camSiegePos, o_tgtSiegePos);   // the pose, before the engine builds the view
     CamState& st = StateOf(cam);
     if (!st.logged) {   // which cameras the game runs through this update (the world's and the interface's 3D views)
         st.logged = true;
@@ -372,7 +389,20 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     float zoom = g_maxZoom > 1.0f ? g_maxZoom : 1.0f, minPitch = g_minPitch, maxPitch = g_maxPitch;
     bool photo = widescreen::photo::Limits(cam, &zoom, &minPitch, &maxPitch);   // photo mode widens the main camera's limits (never narrows)
     if (full) widescreen::viewdist::OnFrame();
-    if (g_viewReady && full && !photo && cam == g_engineCamera(g_engineSingleton(), nullptr)) view::Step(cam);
+    float minDist = 0;
+    const float limIn[4] = {F(cam, o_minAz), F(cam, o_maxAz), o_minDist ? F(cam, o_minDist) : 0.0f, F(cam, o_maxDist)};
+    widescreen::tp::Limits(cam, &minPitch, &maxPitch, &minDist);   // behind the hero: flatter and steeper pitch, closer minimum distance (while it is on)
+    if (o_minDist && (minDist > 0 || st.minDistOn)) {
+        float& f = F(cam, o_minDist);
+        float base = st.minDist.Base(f);
+        f = st.minDist.written = minDist > 0 && minDist < base ? minDist : base;
+        st.minDistOn = minDist > 0;
+    }
+    // The memory of the player's own view must not learn the distance and pitch of the camera behind the hero.
+    if (g_viewReady && full && !photo && cam == g_engineCamera(g_engineSingleton(), nullptr)) {
+        if (widescreen::tp::Active()) view::Pause();
+        else view::Step(cam);
+    }
     if (zoom > 1.0f || st.zoomOn) {
         float& f = F(cam, o_maxDist);
         float base = st.maxDist.Base(f);
@@ -425,7 +455,13 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
             }
         }
     }
+    {
+        const float limOut[4] = {F(cam, o_minAz), F(cam, o_maxAz), o_minDist ? F(cam, o_minDist) : 0.0f, F(cam, o_maxDist)};
+        widescreen::tp::Probe(cam, limIn, limOut);
+    }
     DWORD r = g_update(cam, edx);
+    if (full && o_fov) g_drawnFov = F(cam, o_fov);   // before WideMenus puts the game's value back, below
+    widescreen::tp::After(cam, o_camPos, o_targetPos);   // trace only
     // Refresh (Steam 0x6d2980, BW 0x6e4f30) resolves the two node positions
     // before building its frustum from a separate tracking-camera matrix.
     // In free flight use the resolved world direction, including node rotation.
@@ -450,7 +486,9 @@ DWORD __fastcall HookUpdate(void* cam, void* edx) {
     // WideMenus: the front end's own 3D code reads the camera's FOV field again after the update (the hero view fits the character
     // to it: with the widened value he was 0.56 times too small at 1433x600), while the projection and culling the update just built
     // keep the widened view. So the field gets the game's value back at once; the next update widens it again.
-    if (full && widescreen::WideMenusOn() && g_fovMode) {
+    // Only there: "Continue" enters the world without the menu's leave function, so WideMenusOn() stays true, and the world's mouse picking (Steam 0x6de610)
+    // reads this field too: with the 4:3 value a click reached what is drawn nearer to the middle of a wide picture.
+    if (full && widescreen::WideMenusOn() && widescreen::FrontEndShown() && g_fovMode) {
         float& f = F(cam, o_fov);
         if (st.fov.valid && f == st.fov.written) {
             f = st.fov.base;
@@ -526,6 +564,9 @@ void InstallCamera(const ds2::Ini& ini) {
     o_maxAz = GetterOffset("?GetMaxAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_minAz = GetterOffset("?GetMinAzimuth@SiegeCamera@siege@@QAEMXZ", 0xD9);
     o_maxDist = GetterOffset("?GetMaxDistance@SiegeCamera@siege@@QAEMXZ", 0xD9);
+    o_minDist = GetterOffset("?GetMinDistance@SiegeCamera@siege@@QAEMXZ", 0xD9);
+    o_camSiegePos = GetterOffset("?GetCameraSiegePos@SiegeCamera@siege@@QBEABUSiegePos@@XZ", 0x8D);
+    o_tgtSiegePos = GetterOffset("?GetTargetSiegePos@SiegeCamera@siege@@QBEABUSiegePos@@XZ", 0x8D);
     o_camPos = GetterOffset("?GetCameraPosition@SiegeCamera@siege@@QBEABUvector_3@@XZ", 0x8D);
     o_basis = GetterOffset("?GetMatrixOrientation@SiegeCamera@siege@@QAEABUmatrix_3x3@@XZ", 0x8D);
     o_targetPos = GetterOffset("?GetTargetPosition@SiegeCamera@siege@@QBEABUvector_3@@XZ", 0x8D);
@@ -611,6 +652,7 @@ namespace wideinv { bool Complete(); }   // wideinv.cpp
 int ApplyLiveDisplay(const char* key, const char* value);   // display.cpp (Resolution, Mode)
 namespace photo { int ApplyLive(const char* key, const char* value); }   // photo.cpp
 namespace hud { int ApplyLive(const char* key, const char* value); }     // hud.cpp
+namespace movement { int ApplyLive(const char* key, const char* value); }   // mods/movement
 }  // namespace widescreen
 
 namespace {
@@ -675,12 +717,16 @@ int ApplyLiveCamera(const char* key, const char* value) {
 
 }  // namespace
 
+// For a plugin that turns a place in the world into a point of the picture (mods/controller): GetFieldOfView of the game's camera is the 4:3 value while WideMenus is on.
+extern "C" __declspec(dllexport) float DS2CameraFov() { return g_drawnFov; }
+
 #pragma comment(linker, "/EXPORT:DS2ApplyLiveSetting=_DS2ApplyLiveSetting@12")
 extern "C" int __stdcall DS2ApplyLiveSetting(const char* section, const char* key, const char* value) {
     if (!section || !key || !value) return 0;
     ds2::live::Running() = true;   // what is patched from here on: the other threads may be in the bytes
     if (_stricmp(section, "Camera") == 0) return ApplyLiveCamera(key, value);
     if (_stricmp(section, "Photo") == 0) return widescreen::photo::ApplyLive(key, value);
+    if (_stricmp(section, "Movement") == 0) return widescreen::movement::ApplyLive(key, value);
     if (_stricmp(section, "Display") == 0) {
         if (_stricmp(key, "WideInventories") == 0) {   // a switchable patch of its own (wideinv.cpp)
             const int r = ds2::LiveFeature::Apply(section, key, value);

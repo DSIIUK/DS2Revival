@@ -19,6 +19,7 @@
 // Steam v2.3 addresses only; every call site is checked byte for byte first.
 #include "../multiplayer/multiplayer.h"
 #include "../common/livefeature.h"
+#include "mapcheck.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,7 @@ namespace {
 constexpr DWORD kConnectTo = 0x8cdadb;                     // int __thiscall (NetPipe*, SessionRecord** , const void*), ret 8
 constexpr DWORD kCallSites[2] = {0x4eae14, 0x4eb474};      // Join Game button (sub_4ead72), host started (sub_4eb402)
 constexpr DWORD kBuildInfo = 0x8cb359;                     // Info* __fastcall (Info*): the local Info, 0x43 bytes
+constexpr DWORD kHostInfoSite = 0x8d3297;                  // HostSession's (0x8d3073, only called by START) call of it
 constexpr DWORD kUiStagingPtr = 0xbcbbb8;                  // the staging area UI object; +0x28 = its message-box manager
 constexpr DWORD kStrCtor = 0x404829, kStrDtor = 0x4016c5, kWStrDtor = 0x4016fd;   // gpbstring<char> / wide
 constexpr DWORD kLocalize = 0x62cb34;                      // (dst, "$MSG$text")
@@ -141,7 +143,37 @@ int __fastcall HookConnectTo(void* pipe, void* edx, void* session, void* extra) 
     if (record && *reinterpret_cast<DWORD*>(static_cast<BYTE*>(pipe) + 0x94) == 0 && record[kRecVersionOk] == 0 &&
         Explain(record + kRecInfo))
         return 1;
+    // The same game, but perhaps not the same map: the original never compares those (mapcheck.cpp).
+    if (record && *reinterpret_cast<DWORD*>(static_cast<BYTE*>(pipe) + 0x94) == 0 && record[kRecVersionOk]) {
+        std::string text;
+        if (mapcheck::Refuse(record + kRecInfo, &text)) {
+            if (!text.empty()) ShowOk(text);
+            return 1;
+        }
+    }
     return reinterpret_cast<ConnectTo_t>(kConnectTo)(pipe, edx, session, extra);
+}
+
+// The host opens its session (HostSession, 0x8d3073, at START) with its version information: the map's fingerprint goes along. The same value goes into the
+// session record made right after it, because each change of the world's state sends the information again, from that record (0x8cbfbb).
+constexpr DWORD kSessionCtor = 0x8d010b, kHostSessionSite = 0x8d32b2;
+DWORD g_stamp = 0;
+
+void PutStamp(void* info) {
+    if (g_stamp) std::memcpy(static_cast<BYTE*>(info) + mapcheck::kMagic, &g_stamp, sizeof(g_stamp));
+}
+
+void* __fastcall HookHostInfo(void* info) {
+    void* r = reinterpret_cast<BuildInfo_t>(kBuildInfo)(info);
+    g_stamp = mapcheck::Stamp();
+    PutStamp(info);
+    return r;
+}
+
+void* __fastcall HookHostSession(void* session) {
+    void* r = reinterpret_cast<BuildInfo_t>(kSessionCtor)(session);   // the same shape: one argument in ecx, returned
+    PutStamp(static_cast<BYTE*>(session) + kRecInfo);
+    return r;
 }
 
 // The game list's own refusal (sub_4d9334: the host's published "cid" differs from ours) shows the message box
@@ -272,6 +304,8 @@ void PatchJoinCheck() {
     if (!g_steam) return;
     for (DWORD site : kCallSites)
         ds2::RedirectCall(site, kConnectTo, reinterpret_cast<DWORD>(&HookConnectTo), "join: explain a refused connect (version/exe mismatch)");
+    ds2::RedirectCall(kHostInfoSite, kBuildInfo, reinterpret_cast<DWORD>(&HookHostInfo), "join: the host sends its map's fingerprint");
+    ds2::RedirectCall(kHostSessionSite, kSessionCtor, reinterpret_cast<DWORD>(&HookHostSession), "join: the host sends its map's fingerprint");
     const BYTE okEvent[4] = {0x74, 0x3c, 0xaa, 0x00};
     DWORD leave = reinterpret_cast<DWORD>(kLeaveEventConst);
     ds2::PatchBytes(kModRefusedEventOperand, okEvent, &leave, 4, "join: OK of the host's 'mod missing' refusal leaves the staging area");

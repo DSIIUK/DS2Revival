@@ -21,6 +21,7 @@ in party.ds2 inside the .ds2party tank as
 Verified by having the game set both flags itself (harness calls of SetWorld/SetBool, then Save and Exit) and
 comparing the saved file; this tool writes the same entries.
 """
+if __name__ == '__main__' and {'-h', '--help'} & {*__import__('sys').argv[1:]}: print(__doc__); raise SystemExit
 import os, shutil, struct, sys, zlib
 
 DIFFICULTIES = ('elite', 'mercenary', 'veteran')
