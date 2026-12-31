@@ -34,6 +34,9 @@ bool SameValue(const char* a, const char* b);
 void InitRows();
 Row* FindRow(const char* ref);
 bool IsHeroCat(int cat);
+bool IsBetaCat(int cat);              // "Beta features": the marked rows of every category
+bool IsFeedback(int row);             // its button that opens dsii.uk/beta
+void LogBeta();                       // the beta features that are on, for reports
 bool CatShown(int cat);                  // every category but "Hero editor" is always there; that one only with RevivalUI.DeveloperTools
 const char* GreyReason(int row);
 std::vector<int> CatRows(int cat, bool all = false);

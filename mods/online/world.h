@@ -13,7 +13,7 @@ enum Type : uint8_t {
     kCharEnter = 10, kCharInfo = 11, kPlace = 12, kPartyPut = 13, kPartyAck = 14, kPartyGet = 15, kPartyData = 16,
     kChat = 20, kChatLine = 21, kNotice = 22,
     kRegion = 30, kRegionInfo = 31, kWho = 33, kPlayers = 34,
-    kEvent = 40, kEventHit = 41, kClock = 50,
+    kEvent = 40, kEventHit = 41, kPerson = 45, kPersonAnswer = 46, kClock = 50,
 };
 using Bytes = std::vector<uint8_t>;
 struct Hash { uint8_t b[32] = {}; bool operator==(const Hash& o) const; bool operator!=(const Hash& o) const { return !(*this == o); } bool Zero() const; std::string Hex() const; };

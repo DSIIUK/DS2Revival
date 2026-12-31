@@ -11,6 +11,7 @@
 // (mapsum.h), in 32 bits. The joiner computes the same from its own archives. Nothing else on the wire changes, and players without this notice nothing.
 // Steam v2.3 addresses only.
 #include "mapcheck.h"
+#include "filelist.h"
 #include "mapsum.h"
 #include "../common/patch.h"
 #include <algorithm>
@@ -57,7 +58,9 @@ void AddTank(const void* mgr, DWORD order, std::vector<Open>* out) {
     out->push_back({order, wide});
 }
 
-// The archives in the game's own order. The master lists what is mounted, mods included (their place is DS2ModLoader's choice); a map archive (.ds2map)
+}  // namespace
+
+// The master lists what is mounted, mods included (their place is DS2ModLoader's choice); a map archive (.ds2map)
 // may be missing there, so the TankMgr's own list is added, at the place the game would give each.
 std::vector<std::wstring> Archives() {
     std::vector<Open> open;
@@ -80,6 +83,8 @@ std::vector<std::wstring> Archives() {
     for (const Open& o : open) out.push_back(o.path);
     return out;
 }
+
+namespace {
 
 // Differences the player has been told about, and when: the next try goes through, but not the second call for the same start of the host.
 std::map<ULONGLONG, DWORD> g_told;
@@ -139,15 +144,17 @@ bool Refuse(const BYTE* info, std::string* text) {
     g_told[key] = t0;
     if (!mine) {
         *text = "You cannot join this game: you do not have the map the host plays.\n\n"
-                "Install the same mod or map as the host, in the same version, then try again.\n\nOK takes you back to the game list.";
+                "Install the same mod or map as the host, in the same version, then try again.";
+        *text += filelist::Differences(4) + "\n\nOK takes you back to the game list.";
         return true;
     }
     const DWORD differs = mine ^ host;
     *text = "The host has another version of this map than you.\n\n";
     *text += differs >> 10 ? "Monsters, bosses or objects can be missing on your screen, or stand somewhere else." : "The ground is not the same.";
     if (differs & 0x3ff) *text += " Where the ground differs, you can get stuck or see nothing.";
-    *text += "\n\nBoth of you need the same version of the mod or map, without leftover files of an older one.\n\n"
-             "OK takes you back to the game list. To play anyway, join again.";
+    const std::string files = filelist::Differences(4);
+    *text += files.empty() ? "\n\nBoth of you need the same version of the mod or map, without leftover files of an older one." : files;
+    *text += "\n\nOK takes you back to the game list. To play anyway, join again.";
     return true;
 }
 

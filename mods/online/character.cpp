@@ -3,6 +3,7 @@
 #include "character.h"
 #include "engine.h"
 #include "storage.h"
+#include "story.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -224,6 +225,7 @@ void SetStart() {
 }
 int __fastcall AssignHook(void* self) {
     if (g_private || g_set) { g_map = self; eng::Guarded(SetStart, "start position"); }
+    if (g_private) story::Enter();
     return g_assign(self);
 }
 
@@ -354,6 +356,7 @@ void Empty(const std::string& dir, int deeper) {
     } while (FindNextFileA(h, &f));
     FindClose(h);
 }
+std::string Folder() { return SaveFolder() + "OnlineWorld\\"; }
 void EmptyLobby() {
     if (SaveFolder().empty()) return;
     CreateDirectoryA((SaveFolder() + "OnlineWorld").c_str(), nullptr);

@@ -87,6 +87,7 @@ void InstallPetSlotFix();                                                  // pe
 void InstallRuneOfBloodFix();                                              // runeofblood.cpp
 void InstallImmobilizeFix();                                               // vines.cpp
 void InstallArchmageShieldFix();                                           // archmageshield.cpp
+void InstallChestMarks();                                                  // chestmarks.cpp
 
 namespace {
 
@@ -160,6 +161,7 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     InstallKeepRunningInBackground(ini);   // opt-in (default off)
     InstallSessionLog(ini, plugin.exe);
     InstallCrashNote();
+    InstallChestMarks();
     InstallVaultPages(ini, plugin.exe);
     g_saveStrings.Start(ini.Bool("Fixes", "FixSaveStringGrowth", true));
     InstallSaveStringTap();

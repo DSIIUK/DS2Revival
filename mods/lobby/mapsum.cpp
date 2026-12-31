@@ -49,7 +49,7 @@ class Archive {
 public:
     bool Open(const std::wstring& path) {
         file_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-        BYTE head[0x60];
+        BYTE head[0x68];
         LARGE_INTEGER size{};
         if (file_ == INVALID_HANDLE_VALUE || !GetFileSizeEx(file_, &size) || !Read(0, head, sizeof(head)) || std::memcmp(head, "DSg2Tank", 8)) return false;
         DWORD dirs, files, bytes;
@@ -60,6 +60,10 @@ public:
         if (files <= dirs || bytes <= files - dirs || bytes > (64u << 20) || ULONGLONG(dirs) + bytes > ULONGLONG(size.QuadPart)) return false;
         index_.resize(bytes);
         fileSet_ = files - dirs;
+        sum_ = Crc(head + 0x50, 8, Crc(head + 0x0c, 16));
+        WORD built[4];                                           // SYSTEMTIME: year, month, day of the week, day
+        std::memcpy(built, head + 0x58, sizeof(built));
+        date_ = built[0] * 10000u + built[1] * 100u + built[3];
         return Read(dirs, index_.data(), bytes);
     }
     ~Archive() {
@@ -67,6 +71,8 @@ public:
     }
 
     DWORD Root() const { return U32(4); }
+    DWORD Sum() const { return sum_; }
+    DWORD Date() const { return date_; }
     bool IsFile(DWORD at) const { return at >= fileSet_; }
     std::string Name(DWORD at) const {
         const DWORD o = at + (IsFile(at) ? 28 : 16);
@@ -144,7 +150,7 @@ private:
         return SetFilePointerEx(file_, p, nullptr, FILE_BEGIN) && ReadFile(file_, to, static_cast<DWORD>(n), &got, nullptr) && got == n;
     }
     HANDLE file_ = INVALID_HANDLE_VALUE;
-    DWORD data_ = 0, fileSet_ = 0;
+    DWORD data_ = 0, fileSet_ = 0, sum_ = 0, date_ = 0;
     std::vector<BYTE> index_;
 };
 
@@ -186,6 +192,16 @@ void PieceNames(const std::string& text, std::set<std::string>* out) {
 }
 
 }  // namespace
+
+bool Describe(const std::wstring& path, About* about) {
+    Archive a;
+    if (!a.Open(path)) return false;
+    about->sum = a.Sum();
+    about->date = a.Date();
+    const DWORD world = a.Child(a.Root(), "world");
+    about->kind = a.Child(world, "maps") ? 'm' : world ? 'd' : 'x';
+    return true;
+}
 
 std::vector<std::string> Names(const std::vector<std::wstring>& archives) {
     std::set<std::string> names;

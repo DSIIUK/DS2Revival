@@ -19,6 +19,7 @@
 // Steam v2.3 addresses only; every call site is checked byte for byte first.
 #include "../multiplayer/multiplayer.h"
 #include "../common/livefeature.h"
+#include "filelist.h"
 #include "mapcheck.h"
 #include <cstdio>
 #include <cstdlib>
@@ -150,6 +151,7 @@ int __fastcall HookConnectTo(void* pipe, void* edx, void* session, void* extra) 
             if (!text.empty()) ShowOk(text);
             return 1;
         }
+        filelist::Differences(7);   // for the log: files can differ without keeping anybody out (translations, looks and sounds, settings of a map's objects)
     }
     return reinterpret_cast<ConnectTo_t>(kConnectTo)(pipe, edx, session, extra);
 }
@@ -298,10 +300,23 @@ BYTE* __fastcall HookMessageLookup(void* ctx, void* edx, void* key) {
 constexpr DWORD kModRefusedEventOperand = 0x4e390d;   // the operand of the push of "failed_to_join_ok" (0xaa3c74) in the 0xb branch
 constexpr char kLeaveEventConst[] = "mp_dialog_leave_staging_area_yes";
 
+// The text of that message, looked up in three places (the host's refusal, and the joiner's own check behind the two ConnectTo calls): the archives that
+// differ follow, when the host has sent its list.
+constexpr DWORD kModTextSites[3] = {0x4e3905, 0x4eae4d, 0x4eb4ad};
+
+void* __cdecl HookModText(void* dst, const char* key) {
+    const std::string files = filelist::Differences(7);
+    if (files.empty()) return reinterpret_cast<Localize_t>(kLocalize)(dst, key);
+    return reinterpret_cast<Localize_t>(kLocalize)(dst, (key + files).c_str());
+}
+
 bool g_steam = false;
 
 void PatchJoinCheck() {
     if (!g_steam) return;
+    filelist::Install();
+    for (DWORD site : kModTextSites)
+        ds2::RedirectCall(site, kLocalize, reinterpret_cast<DWORD>(&HookModText), "join: the 'mod missing' message names the files");
     for (DWORD site : kCallSites)
         ds2::RedirectCall(site, kConnectTo, reinterpret_cast<DWORD>(&HookConnectTo), "join: explain a refused connect (version/exe mismatch)");
     ds2::RedirectCall(kHostInfoSite, kBuildInfo, reinterpret_cast<DWORD>(&HookHostInfo), "join: the host sends its map's fingerprint");

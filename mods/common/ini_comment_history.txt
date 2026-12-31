@@ -3637,3 +3637,19 @@
 ; Players of Dungeon Siege II and of Broken World meet in the same world, each with the characters of their own game.
 ; The game goes on while its window is not the active one.
 ; An early test, so expect faults.
+
+; A camera close behind your hero, controlled as in World of Warcraft: W and S walk ahead and back, A and D turn the hero.
+; Drag with the left button to look around, drag with the right button to turn the hero with the view, hold both buttons to run.
+; A left click selects an enemy or a person; a right click talks, picks up or opens.
+; A right click on an enemy starts the attack: its outline blinks, you walk, and your hero strikes whenever the enemy is close enough.
+; The attack ends when the enemy falls, or with a left click on the ground.
+; The mouse wheel still zooms.
+; 1 = on, 0 = off.
+
+; When the host's game differs from yours (another DungeonSiege2.exe file, another version) the game used to stay silently in the staging area when the host started;
+; 1 = say so and go back to the game list.
+; The same goes for a map of another version than yours, or one that you do not have: the game never compares maps, and monsters, bosses or ground would be missing.
+; If you have the map, joining again lets you in anyway.
+; When the host has DS2 Revival 1.6.5 or newer too, the message names the files that differ (not in LAN games).
+; The host's list has the names, dates and checksums of its .ds2res and .ds2map files; anybody in the staging area can read it.
+; 0 = the game's own behaviour.

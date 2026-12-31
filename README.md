@@ -1,6 +1,6 @@
 # DS2 Revival
 
-[Download the latest ZIP](https://git.dsii.uk/dsii/DS2Revival/releases/latest) · [Installation guide](https://dsii.uk/install) · [Troubleshooting](https://dsii.uk/faq) · [All releases](https://git.dsii.uk/dsii/DS2Revival/releases)
+[Download the latest ZIP](https://git.dsii.uk/dsii/DS2Revival/releases/latest) · [Installation guide](https://dsii.uk/install) · [Troubleshooting](https://dsii.uk/faq) · [Report a problem](https://github.com/DSIIUK/DS2Revival/issues) · [All releases](https://git.dsii.uk/dsii/DS2Revival/releases)
 
 DS2 Revival restores online and LAN play for Dungeon Siege II on Steam, adds widescreen support and lets you launch your own copy of Broken World. The plugins run inside the game. Your original executable stays intact.
 
@@ -39,6 +39,18 @@ The main download has no replacement artwork. When the interface is scaled up, i
 ## Native menus
 
 In borderless mode, open **Options → Revival → Menus**. Enable **Wide menus** and **Native menu resolution**. The beach fills the display and your last hero moves to the right on wider screens. Broken World uses a painted backdrop. Choose **Stretched edge** or **Mirrored picture** to extend it. Switch native resolution off to restore the previous menu layout.
+
+## Report a problem or suggest something
+
+[Open an issue on GitHub](https://github.com/DSIIUK/DS2Revival/issues). You need a free GitHub account. Without one, write to contact@dsii.uk. The source code and releases live on git.dsii.uk, but there is no sign-up there, so issues are kept on the GitHub mirror.
+
+For a problem, tell us:
+
+- which game you play (Dungeon Siege II or Broken World) and your DS2 Revival version
+- whether you are on Windows or Linux, and which display mode you use
+- what you did, what happened and what you expected
+
+Attach `scripts\logs\DS2Revival.log` from the game folder. Issues are public, so check the log for personal information first.
 
 ## Plugins
 

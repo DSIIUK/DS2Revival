@@ -16,6 +16,15 @@ struct Sums {
 
 // `archives`: the open archives (.ds2res, .ds2map), the one the game searches first at the front.
 std::vector<std::string> Names(const std::vector<std::wstring>& archives);   // the folder names of all maps in them, lower case
+
+// One archive, for the list of files a host sends (filelist.h).
+struct About {
+    DWORD sum = 0;            // over its size and checksums; the checksum of the index covers every file's name, size and checksum
+    DWORD date = 0;           // when it was built: 20180327
+    char kind = 'x';          // 'm' it holds a map, 'd' other files below world/, 'x' neither
+};
+bool Describe(const std::wstring& path, About* about);
+
 Sums Compute(const std::vector<std::wstring>& archives, const std::string& map);   // the map's folder name, any case
 
 }  // namespace mapsum

@@ -408,7 +408,7 @@ void Draw() {
     g_s.Picture("b_gui_el_title_01", {W / 2 - 128, -10, 64, 64});
     for (int i = 0; i < 4; ++i) g_s.Picture("b_gui_el_title_02", {W / 2 - 64 + 32 * i, -10, 32, 64});
     g_s.Picture("b_gui_el_title_05", {W / 2 + 64, -10, 64, 64});
-    g_s.Text(gui::k16, W / 2, 8, T("Hero editor"), gui::kGold, gui::kCentre);
+    g_s.Text(gui::k16, W / 2, 8, (std::string(T("Hero editor")) + " (Beta)").c_str(), gui::kGold, gui::kCentre);
     g_s.Picture(g_s.Held(hClose) ? "b_gui_el_mp-b-close-down" : g_s.Over(hClose) ? "b_gui_el_mp-b-close-over" : "b_gui_el_mp-b-close-up", {W - 38, 8, 32, 32});
     g_s.Hot(hClose, 0, {W - 38, 8, 32, 32});
     if (!g_menu) {

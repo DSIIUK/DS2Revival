@@ -14,6 +14,7 @@ bool Install();                                   // the hooks; false: not possi
 // settings for single player ("active party").
 void Private(bool on);
 void Owner(uint32_t profile);                     // whose files these are; before anything else
+std::string Folder();                             // Save\OnlineWorld\, what belongs to no profile
 void EmptyLobby();                                // before a sign-in: what the lobby has downloaded of the MMO's characters, which it does again
 
 // Where the hero appears when the world is loaded next. Engine coordinates; an unknown node or no place at all means the first town.

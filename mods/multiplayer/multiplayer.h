@@ -11,6 +11,7 @@ void InstallVirtualCdKey(const ds2::Ini& ini, ds2::Exe exe);   // [Network] Virt
 int ApplyLiveVirtualCdKey(bool on);
 void InstallStaging(const ds2::Ini& ini);
 void InstallStagingScreens();              // staging_screens.cpp: load the staging screens before the game fills them (R44)
+void InstallStagingRedraw();               // staging_redraw.cpp: a new difficulty while playing does not redraw the staging area (R87)
 void InstallNetwork(const ds2::Ini& ini);
 void InstallLobbyServer(const ds2::Ini& ini, ds2::Exe exe);
 void InstallSteamMenuFixes(const ds2::Ini& ini, ds2::Exe exe);   // does nothing but note the values on Broken World
@@ -47,6 +48,9 @@ bool ReadRevivalVersionNums(int* major, int* minor, int* patch, int* beta);   //
 // A joiner whose game differs from the host's (exe file, version) gets a message and is returned to the game list instead of
 // hanging in the staging area (version_check.cpp, roadmap R8): [Multiplayer] JoinVersionMessage.
 void InstallJoinVersionCheck(const ds2::Ini& ini, ds2::Exe exe);
+
+// "New Account" of the GameSpy sign-in: a box that asks for a password that is used nowhere else (signup.cpp).
+void InstallSignUpNotice();
 
 // DirectPlay relay (relay.cpp): tunnels joiners to hosts they cannot reach directly.
 void InstallRelay(const ds2::Ini& ini);

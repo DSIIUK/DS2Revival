@@ -116,6 +116,18 @@ bool Eval(int c) {
     return false;
 }
 bool IsHeroCat(int cat) { return !std::strcmp(gen::kCategories[cat], "Hero editor"); }
+bool IsBetaCat(int cat) { return cat == gen::kBetaPage; }
+bool IsFeedback(int row) { return !std::strcmp(g_rows[row].g->section, "Do") && !std::strcmp(g_rows[row].g->key, "Feedback"); }   // (g_rows: the mods come after the table's rows)
+void LogBeta() {
+    std::string on;
+    for (const gen::Row& g : gen::kRows) {
+        if (!g.beta) continue;
+        std::string v = ds2::settings::Trim(GetSetting(g.section, g.key));
+        if (v.empty()) v = g.def;
+        if (v != "0" && (v != g.def || (g.kind == gen::kSwitch && !std::strcmp(g.def, "1")))) on += std::string(on.empty() ? "" : ", ") + g.key + "=" + v;   // 6 members or 2 buffs are the game's own rule
+    }
+    ds2::log().Write("beta features on: %s", on.empty() ? "none" : on.c_str());
+}
 bool CatShown(int cat) { return !IsHeroCat(cat) || CurrentValue("RevivalUI.DeveloperTools") == "1"; }
 const char* GreyReason(int row) {   // why a row has no effect with the page's current values (null = it has)
     if (g_rows[row].mod >= 0) return ModGrey(row);
@@ -133,14 +145,18 @@ bool InThisGame(int row) {
 // The rows of a category. A row with a shown_when condition in the overlay (Bestiary: only while its Enabled switch is on) is on the page only
 // while the condition holds on the values the page holds now, so the list - and with it the paging and the "Settings n-m / total" count -
 // follows the player's choice at once. all = every row of the category (Restore defaults writes the hidden ones too).
+// The category "Beta features" holds the marked rows of all the others.
 // A button that belongs to a setting (its `when`) stands right under it. The category Mods begins with the mods themselves (they are no settings: not in `all`).
 std::vector<int> CatRows(int cat, bool all) {
     std::vector<int> v;
     if (IsModCat(cat) && !all) v = ModRows();
     if (!CatShown(cat)) return v;
+    if (IsBetaCat(cat) && !all)
+        for (int i = 0; i < gen::kRowCount; ++i)
+            if (gen::kRows[i].cat == cat) v.push_back(i);   // the feedback button first
     for (int i = 0; i < gen::kRowCount; ++i) {
         const gen::Row& g = gen::kRows[i];
-        if (g.cat != cat || !InThisGame(i) || !(all || g.show == gen::kNoCond || Eval(g.show))) continue;
+        if ((g.cat != cat && !(IsBetaCat(cat) && g.beta)) || (g.cat == cat && IsBetaCat(cat)) || !InThisGame(i) || !(all || g.show == gen::kNoCond || Eval(g.show))) continue;
         auto at = v.end();
         if (g.kind == gen::kAction && *g.when)
             for (auto it = v.begin(); it != v.end(); ++it)

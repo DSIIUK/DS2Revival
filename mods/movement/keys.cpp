@@ -65,11 +65,11 @@ bool OnMessage(UINT msg, WPARAM wp, LPARAM lp) {   // true = the game does not g
             }
             if (k.ours && repeat) return true;
             k.ours = false;   // (a fresh press: the release before it went to another window)
-            if (!g_want || repeat || (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) || !WorldHasKeys()) return false;
+            if (!g_want || repeat || Modifier(VK_CONTROL) || Modifier(VK_MENU) || !WorldHasKeys()) return false;
             k.held = k.ours = true;
             k.pressed = static_cast<int>(wp);
             k.upSince = 0;
-            tp::MovementKey();
+            SwingDrop();
             return true;
         }
         case WM_CHAR: {   // made from the WM_KEYDOWN before it, with the same scan code
@@ -159,8 +159,14 @@ void WantKeys(bool on) {
 bool Held(int i) { return g_key[i].held || g_test[i]; }
 bool AnyHeld() { return Held(0) || Held(1) || Held(2) || Held(3); }
 void TestKey(int i, bool down) {
-    if (down && !g_test[i]) tp::MovementKey();
+    if (down && !g_test[i]) SwingDrop();
     g_test[i] = down;
+}
+
+// Asked the way the game asks (through its own import), so that a hidden test game does not see what is held on the real keyboard.
+bool Modifier(int vk) {
+    static DWORD const slot = ds2::ImportSlot("USER32.dll", "GetKeyState");
+    return ((slot ? (*reinterpret_cast<SHORT(WINAPI**)(int)>(slot))(vk) : GetKeyState(vk)) & 0x8000) != 0;
 }
 
 // A release can get lost (another window took the focus in the middle of the press, a remote session): with our window in front Windows' own key state is asked.

@@ -3052,11 +3052,16 @@ void InstallVaultPages(const ds2::Ini& ini, ds2::Exe exe) {
     const DWORD save = std::memcmp(reinterpret_cast<void*>(saveAll), kSaveAllHead, sizeof(kSaveAllHead)) == 0 ? CallTarget(saveAll + 4) : 0;
     const BYTE* sp = reinterpret_cast<const BYTE*>(save);
     if (sp && sp[0] == 0xFF && sp[1] == 0x25) {
-        // Broken World: jmp [slot]. Replace the jump with one to the hook; the original is called through the slot.
-        BYTE expect[6];
-        std::memcpy(expect, sp, 6);
+        // Broken World: jmp [slot]. The protection also reads the first four of these six bytes as a number (at 0x470548: the way of a typed line that begins with '+', so with a jump
+        // written over them "+version" ended the game, seen 2026-12-30). So only the upper half of the slot's address changes: the jump goes through a slot of ours with the same
+        // lower half, and the original is called through the game's.
         g_saveSlot = *reinterpret_cast<const DWORD*>(sp + 2);
-        if (!ds2::JmpReplace(save, expect, sizeof(expect), reinterpret_cast<void*>(HookSaveCore),
+        const DWORD low = g_saveSlot & 0xFFFF;
+        BYTE* const own = low <= 0xFFFC ? static_cast<BYTE*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) : nullptr;   // always at a multiple of 0x10000
+        if (!own) return;
+        *reinterpret_cast<void**>(own + low) = reinterpret_cast<void*>(HookSaveCore);
+        const WORD theirs = static_cast<WORD>(g_saveSlot >> 16), ours = static_cast<WORD>(reinterpret_cast<DWORD>(own) >> 16);
+        if (!ds2::PatchBytes(save + 4, reinterpret_cast<const BYTE*>(&theirs), reinterpret_cast<const BYTE*>(&ours), sizeof(ours),
                              "StashPages (save entry, through its slot: page 1 is shown when saving)")) return;
         g_saveCore = SaveCoreThroughSlot;
     } else if (sp) {

@@ -54,11 +54,13 @@ BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID) {
     mp::InstallVirtualCdKey(ini, plugin.exe);
     mp::InstallStaging(ini);
     mp::InstallStagingScreens();
+    mp::InstallStagingRedraw();
     mp::InstallNetwork(ini);
     mp::InstallRelay(ini);
     mp::InstallNews(ini, plugin.exe);
     mp::InstallJoinVersionCheck(ini, plugin.exe);
     mp::InstallLobbyServer(ini, plugin.exe);
+    mp::InstallSignUpNotice();
     mp::InstallSteamMenuFixes(ini, plugin.exe);
     return TRUE;
 }

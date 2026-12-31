@@ -24,12 +24,14 @@ namespace {
 using namespace ds2::party;
 
 constexpr float kAhead = 8.0f;              // metres to the point that is ordered
-constexpr float kTurnAgain = 8.0f * kDeg;   // a direction that changed by this much needs a new order
+constexpr float kTurnAgain = 8.0f * kDeg;   // a direction that changed by this much is another one
+constexpr float kSteerAgain = 3.0f * kDeg;  // ... and by this much needs a new order
 constexpr float kAstray = 45.0f * kDeg;     // a path further off the wish than this is not taken
 constexpr float kNear = 4.5f, kFar = 7.0f, kLost = 14.0f;   // metres from the hero: a companion that may stop here / has to catch up / is called away from a fight
 struct Try { float turn, scale; };          // what is ordered, in this order, when the one before does not work
-constexpr Try kTries[] = {{0, 1.0f}, {0, 0.5f}, {0, 0.25f}, {0, 0.13f}, {35 * kDeg, 0.3f}, {-35 * kDeg, 0.3f}, {60 * kDeg, 0.2f}, {-60 * kDeg, 0.2f}};
-constexpr int kSide = 4;                   // from here on: along the obstacle
+constexpr Try kTries[] = {{0, 1.0f}, {0, 0.5f}, {0, 0.25f}, {0, 0.13f}, {4 * kDeg, 0.4f}, {-4 * kDeg, 0.4f}, {8 * kDeg, 0.4f}, {-8 * kDeg, 0.4f}, {15 * kDeg, 0.4f}, {-15 * kDeg, 0.4f}, {30 * kDeg, 0.35f}, {-30 * kDeg, 0.35f}, {45 * kDeg, 0.3f}, {-45 * kDeg, 0.3f}, {65 * kDeg, 0.2f}, {-65 * kDeg, 0.2f}};
+constexpr int kSide = 4;                   // from here on beside the wish: first a little, for a corner that only brushes the line ...
+constexpr int kAlong = 8;                  // ... and from here on along the obstacle
 constexpr int kTryCount = sizeof(kTries) / sizeof(kTries[0]);
 
 struct Dir {   // a direction that survives a change of the node
@@ -73,6 +75,9 @@ struct Walk {
     int index = 0, from = 0;      // the try in use, the first one allowed
     DWORD fromUntil = 0;
     float side = 1;               // which side a slide goes to first
+    float slid = 0;               // the side the character slides to along something (+1, -1), 0 = it walks straight on
+    Pos slidAt{};                 // where that began
+    bool corner = false;          // both sides led nowhere: it stands until the direction changes or the way ahead is free
     bool planSeen = false;
     bool blocked = false;         // nothing goes that way: stand until the wish changes or a moment has passed
     DWORD blockedUntil = 0;
@@ -165,6 +170,7 @@ void KeepFace(Go hero, const Pos& pos, DWORD now) {   // the body follows the fa
     const DWORD gap = host ? 15 : 200;
     if (now - g_faceSent < gap) return;
     if (std::fabs(Wrap(want - g_faceSentYaw)) < 2.0f * kDeg && now - g_faceSent < (host ? 400u : 1000u)) return;   // it is turning there already
+    SwingCut(hero);
     if (TurnBody(hero, pos, want)) ++g_n.faces;
     g_faceSent = now;
     g_faceSentYaw = want;
@@ -252,7 +258,7 @@ void Halt(Go hero, const Pos& pos, bool stopHero) {
     if (!g_walk.on) return;
     g_walk.on = false;
     g_partyDue = false;
-    if (stopHero && !Occupied(hero)) OrderStop(hero);
+    if (stopHero && !Occupied(hero)) SwingCut(hero), OrderStop(hero);
     StopParty(hero, pos);
     ++g_n.stops;
 }
@@ -290,27 +296,76 @@ void NextTry(int from, DWORD now) {
     g_walk.on = false;   // (order again; the character is not stopped in between)
 }
 
+// How long the look below takes.
+double g_lookMost = 0, g_lookAll = 0;   // milliseconds (tests: `mv route`)
+unsigned g_looks = 0;
+struct Clock {
+    LARGE_INTEGER t0;
+    Clock() { QueryPerformanceCounter(&t0); }
+    ~Clock() {
+        LARGE_INTEGER t, f;
+        QueryPerformanceCounter(&t), QueryPerformanceFrequency(&f);
+        const double ms = static_cast<double>(t.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+        ++g_looks, g_lookAll += ms, g_lookMost = (std::max)(g_lookMost, ms);
+    }
+};
 // Before an order this PC looks: straight ahead as far as the ground goes, else along the obstacle. Without it the planner went round a wall, which led backwards for a moment, and a player
 // who joined learns only from the character standing still that the host found no way: most of a second for each try.
 // A closed door is no obstacle to this look, only to the host's planner, which then refuses the whole way: two metres straight on come next.
 // False = no answer here (then the tries go to the host one after the other).
 bool g_hostLooks = true;   // (tests: `mv hostlook 0`)
-bool Look(Go hero, const Pos& pos, float wish, float side, int from, int* index, float* metres, Pos* to) {
-    constexpr int kLook[] = {0, 2, kSide, kSide + 1, kSide + 2, kSide + 3};
+// While it slides along something it goes on doing so until the way ahead is free for a good piece: else it would turn into the wall again after every step.
+bool Look(Go hero, const Pos& pos, float wish, float side, bool sliding, int from, int* index, float* metres, Pos* to) {
+    const Clock clock;
+    const int flags = GroundFlags(hero);
     bool answered = false;
-    for (int const i : kLook) {
-        if (i < from) continue;
-        Pos end;
-        const float yaw = wish + kTries[i].turn * side;
-        if (!Line(hero, Ahead(pos, yaw, i < kSide ? kAhead * kTries[i].scale : 3.0f), &end)) continue;
-        answered = true;
-        const float reach = Distance(pos, end);
-        if (reach < 0.8f) continue;
-        *index = i, *metres = reach, *to = end;
-        return true;
-    }
     *index = -1;
+    const auto take = [&](int i, float reach, const Pos& end) {   // true = good enough, no other direction is tried
+        if (reach < 0.8f || (*index >= 0 && reach < 1.5f)) return false;
+        const bool enough = reach >= (i < kSide ? (sliding ? 2.5f : 0.8f) : 1.5f);   // short: something longer is taken instead, if there is any
+        if (*index < 0 || enough) *index = i, *metres = reach, *to = end;
+        return enough;
+    };
+    for (int beside = flags ? 0 : 1; beside < 2; ++beside) {
+        for (int i = from; i < kTryCount; ++i) {
+            if (i == 1 || i == 3) continue;
+            const float yaw = wish + kTries[i].turn * side;
+            const float asked = i < kSide ? kAhead * kTries[i].scale : 3.0f;
+            const Pos aim = Ahead(pos, yaw, asked);
+            Pos end{}, on;
+            float reach = asked, good = 0, x = 0, z = 0;
+            float towards = yaw;
+            if (beside) {
+                // Nothing goes on for 0.8 m exactly in one of these directions. The game's own line test goes from ground cell to ground cell and ends a little beside the line: along there, then.
+                if (!Line(hero, aim, &end)) continue;
+                answered = true;
+                reach = Distance(pos, end);
+                if (reach < 0.8f || !Between(pos, end, &x, &z)) continue;
+                towards = std::atan2(x, z);
+            }
+            const Pos last = beside ? end : aim;
+            const float free = FreeAlong(hero, pos, towards, reach, flags, [&](float m, const Pos& p) { end = p, good = m; });
+            if (free > reach - 0.01f) {
+                if (beside) end = last;
+                else if (Stands(hero, last, flags, &on)) end = on;
+                else reach = good;
+            } else {
+                reach = good;
+            }
+            if (good > 0) answered = true;
+            if (take(i, reach, end)) return true;
+        }
+        if (*index >= 0) return true;
+    }
     return answered;
+}
+
+// How far it came in the direction wished for since it began to slide to this side.
+float Gained(const Walk& w, const Pos& pos, float wish) {
+    float x = 0, z = 0;
+    Pos from = w.slidAt;
+    if (!ToNode(&from, pos.node()) || !Between(from, pos, &x, &z)) return 1e3f;
+    return x * std::sin(wish) + z * std::cos(wish);
 }
 
 void Steer(Go hero, const Pos& pos, float wish, DWORD now) {
@@ -321,8 +376,14 @@ void Steer(Go hero, const Pos& pos, float wish, DWORD now) {
     const bool same = w.wish.In(pos.node(), &before) && std::fabs(Wrap(wish - before)) < kTurnAgain;
     if (w.blocked) {
         if (same && static_cast<LONG>(now - w.blockedUntil) < 0) return;
-        w.blocked = false;
+        if (same && w.corner) {
+            Pos end;
+            if (!Line(hero, Ahead(pos, wish, 2.0f), &end) || Distance(pos, end) < 1.2f) { w.blockedUntil = now + 200; return; }
+        }
+        w.blocked = w.corner = false;
+        w.slid = 0;
     }
+    if (!same) w.slid = 0;
     if (w.on) {
         // Did the game take the order? The host knows the job; a player who joined sees only whether the character gets anywhere.
         float way = 0, went = 0;
@@ -360,17 +421,23 @@ void Steer(Go hero, const Pos& pos, float wish, DWORD now) {
             NextTry(w.index + 1, now);
         }
     }
-    if (w.on && same && Distance(pos, w.target) > (std::max)(w.metres * 0.35f, 0.6f)) return;   // the running order is still good
+    const bool steady = same && std::fabs(Wrap(wish - before)) < kSteerAgain;
+    if (w.on && steady && Distance(pos, w.target) > (std::max)(w.metres * 0.35f, 0.6f)) return;   // the running order is still good
     if (w.on && now - w.ordered < (host ? 45u : 90u)) return;                 // turning: not more often than this
     bool look = !host || g_hostLooks;
     for (int i = w.from; i < kTryCount; ++i) {
         float metres = kAhead * kTries[i].scale;
         Pos to;
         int seen = -1;
-        look = look && Look(hero, pos, wish, w.side, i, &seen, &metres, &to);
+        look = look && Look(hero, pos, wish, w.side, w.slid != 0, i, &seen, &metres, &to);
         if (look && seen < 0) break;   // no way on this side of anything
         if (look) i = seen;
         else if (to = Ahead(pos, wish + kTries[i].turn * w.side, metres), host && !HostGround(to, &to)) continue;   // (on a joiner without an answer: the host decides)
+        const float slides = i < kAlong ? 0.0f : kTries[i].turn * w.side > 0 ? 1.0f : -1.0f;
+        if (slides && w.slid == -slides && Gained(w, pos, wish) < 0.7f) { w.corner = true; break; }   // back to where it came from: a corner
+        if (slides && w.slid != slides) w.slidAt = pos;
+        w.slid = slides;
+        SwingCut(hero);
         if (!OrderMove(hero, to)) { ++g_n.refused; continue; }
         if (!w.on || !w.wish.In(pos.node(), &before) || std::fabs(Wrap(wish - before)) > 45.0f * kDeg) w.began = now;
         w.on = true;
@@ -381,8 +448,9 @@ void Steer(Go hero, const Pos& pos, float wish, DWORD now) {
         w.planSeen = false;
         w.still = 0;
         w.index = i;
+        if (slides && slides != w.side) w.side = slides, w.index = i - 1;   // (the tries come in pairs, first the one to `side`)
         ++g_n.orders;
-        if (i >= kSide) ++g_n.slides;
+        if (i >= kAlong) ++g_n.slides;
         g_partyDue = true;
         return;
     }
@@ -403,12 +471,29 @@ void Forget() {
 }
 
 // ---- the tests' record of a walk (ds2dev `mv trace ...`) -----------------------------------------------------------------------------
-struct Sample { DWORD ms; float fwd, left; bool moving; int source, sent, index; float metres, planF, planL; int keys; };
+struct Sample { DWORD ms; float fwd, left; bool moving; int source, sent, index; float metres, planF, planL; int keys; float body, cam, wish; double at; };
 std::vector<Sample> g_trace;
 bool g_tracing = false;
 Pos g_tracePos{};
 unsigned g_traceOrders = 0;
 DWORD g_wrongSince = 0;
+
+// How much of the way walked lies on ground the game calls walkable (tests: `mv ground on`, `mv ground`).
+struct Trod { bool on; unsigned frames, off; float metres, offMetres, run, longest; Pos last, from; } g_trod{};
+void Tread(Go hero, const Pos& pos) {
+    if (!g_trod.on) return;
+    const float step = Distance(g_trod.last, pos);
+    g_trod.last = pos;
+    if (step < 0.001f || step > 2.0f) return;
+    ++g_trod.frames;
+    g_trod.metres += step;
+    if (Walkable(hero, pos)) { g_trod.run = 0; return; }
+    ++g_trod.off;
+    g_trod.offMetres += step;
+    if (g_trod.run == 0) g_trod.from = pos;
+    g_trod.run += step;
+    if (g_trod.run > g_trod.longest) g_trod.longest = g_trod.run;
+}
 
 void Record(Go hero, const Pos& pos, DWORD now) {
     if (!g_tracing || g_trace.size() >= 20000) return;
@@ -438,6 +523,12 @@ void Record(Go hero, const Pos& pos, DWORD now) {
         s.planF = metres * std::cos(Wrap(yaw - cam));
         s.planL = metres * std::sin(Wrap(yaw - cam)) * Right();
     }
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t), QueryPerformanceFrequency(&f);
+    s.at = static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+    s.cam = cam, s.body = 0, s.wish = 0;
+    FaceOf(hero, &s.body);
+    g_walk.wish.In(pos.node(), &s.wish);
     s.keys = (Held(0) ? 1 : 0) | (Held(1) ? 2 : 0) | (Held(2) ? 4 : 0) | (Held(3) ? 8 : 0);
     g_trace.push_back(s);
 }
@@ -541,8 +632,10 @@ void Frame() {
     g_source = source;
     if (g_tracing || (g_walk.on && now % 8 == 0)) g_job = Job(hero);
     Record(hero, pos, now);
+    Tread(hero, pos);
 
     if (source != 1 && source != 3) {
+        tp::NotFighting();
         const bool walked = g_walk.on;
         if (g_yield) g_walk.on = g_yield = false;   // the key is up while the other order runs: that one stays
         Halt(hero, pos, true);
@@ -556,6 +649,15 @@ void Frame() {
     g_faceDue = false;
     g_steeredAt = now;
     const bool busy = Occupied(hero);
+    static bool fought = false;
+    if (behind && tp::Fights(hero, pos, wish)) {   // the enemy of the automatic attack is within reach and the player walks towards it
+        if (g_walk.on && !busy) Halt(hero, pos, true);
+        g_walk.on = g_yield = false;
+        g_wasBusy = busy;
+        fought = true;
+        return;
+    }
+    if (fought) fought = false, g_wasBusy = busy;   // (away from it: this walk ends the fight, also in the middle of a swing)
     if (g_yield) {
         if (busy) return;
         g_yield = false;
@@ -574,7 +676,7 @@ void Frame() {
 void WalkInstall(const ds2::Ini& ini) {
     g_walkKeys = ini.Bool("Movement", "WalkKeys", false);
     g_turnSpeed = static_cast<float>((std::min)(360, (std::max)(60, ini.Int("Movement", "TurnSpeed", 180)))) * kDeg;
-    static const char* const kNeeded[] = {"?RSMove@GoMind@@QAE_NABUSiegePos@@W4eQPlace@@W4eActionOrigin@@@Z", "?RSStop@GoMind@@QAEXW4eActionOrigin@@@Z",
+    static const char* const kNeeded[] = {"?RSMove@GoMind@@QAE_NABUSiegePos@@W4eQPlace@@W4eActionOrigin@@M@Z", "?RSStop@GoMind@@QAEXW4eActionOrigin@@@Z",
                                           "?ConvertSiegePosToNode@@YAXAAUSiegePos@@ABVdatabase_guid@siege@@@Z", "?HitTestTerrain@@YA_NABUSiegePos@@0AAU1@AAUvector_3@@@Z",
                                           "?GetPosition@GoPlacement@@QBEABUSiegePos@@XZ", "?FUBI_GetClassSingleton@UICamera@@CAPAV1@XZ",
                                           "?GetFrontActionJat@GoMind@@QBE?AW4eJobAbstractType@@XZ", "?GetOrientation@GoPlacement@@QBEABUQuat@@XZ"};
@@ -585,6 +687,14 @@ void WalkInstall(const ds2::Ini& ini) {
             ds2::log().Write("SKIP movement: the game has no %s: no walking with the keyboard", n);
         }
     if (g_walkKeys) ds2::log().Write("movement: walking with the keyboard is on");
+}
+
+void WalkHooks() {   // only once something of this is switched on: with the shipped settings the game's own code stays untouched
+    static bool done = false;
+    if (done || !g_ready) return;
+    done = true;
+    RouteInstall();
+    SwingInstall();
 }
 
 int WalkLive(const char* key, const char* value) {
@@ -600,6 +710,8 @@ int WalkLive(const char* key, const char* value) {
     return 0;
 }
 
+bool WalkKeysOn() { return g_walkKeys; }
+bool Walking() { return g_who && (g_source == 1 || g_source == 3); }
 bool Steering() { return g_who && g_steeredAt && (g_source == 1 || g_source == 3 || GetTickCount() - g_steeredAt < 600); }
 
 void SetPad(float x, float y) {
@@ -623,6 +735,11 @@ std::string Command(const char* line) {
         tp::Trace(g_log);
         return g_log ? "log on" : "log off";
     }
+    if (!std::strcmp(line, "ground on")) return g_trod = Trod{true}, "ok";
+    if (!std::strcmp(line, "ground")) {
+        sprintf_s(b, "ground metres=%.1f off=%.2f longest=%.2f frames=%u offframes=%u from=%.2f,%.2f,%.2f", g_trod.metres, g_trod.offMetres, g_trod.longest, g_trod.frames, g_trod.off, g_trod.from.v[0], g_trod.from.v[1], g_trod.from.v[2]);
+        return b;
+    }
     if (!std::strcmp(line, "trace on")) {
         g_trace.clear();
         g_traceOrders = g_n.orders;
@@ -637,6 +754,16 @@ std::string Command(const char* line) {
             const Sample& s = g_trace[i];
             sprintf_s(b, "%lu %.2f %.2f %c %d %d %d %.1f %.2f %.2f %d;", static_cast<unsigned long>(s.ms - g_trace[0].ms), s.fwd, s.left, s.moving ? 'M' : 'o', s.source, s.sent, s.index, s.metres,
                       s.planF, s.planL, s.keys);
+            r += b;
+        }
+        return r;
+    }
+    if (!std::strncmp(line, "trace body", 10)) {   // 45 samples from N on: ms (fine) body-camera camera ordered-camera, in degrees, forward left in metres, sent, metres
+        const size_t from = static_cast<size_t>(std::atoi(line + 10));
+        std::string r = std::to_string(g_trace.size()) + "|";
+        for (size_t i = from; i < g_trace.size() && i < from + 45; ++i) {
+            const Sample& s = g_trace[i];
+            sprintf_s(b, "%.1f %.2f %.2f %.2f %.4f %.4f %d %.1f;", s.at - g_trace[0].at, Wrap(s.body - s.cam) / kDeg, s.cam / kDeg, Wrap(s.wish - s.cam) / kDeg, s.fwd, s.left, s.sent, s.metres);
             r += b;
         }
         return r;
@@ -671,6 +798,16 @@ std::string Command(const char* line) {
         g_faceSince = GetTickCount();
         return "ok";
     }
+    if (!std::strcmp(line, "swing")) return SwingState();
+    if (!std::strcmp(line, "auto")) return tp::AutoState();   // the automatic attack behind the hero: what it waits for
+    if (!std::strcmp(line, "route log on") || !std::strcmp(line, "route log off")) return RouteLog(line[11] == 'n');
+    if (!std::strncmp(line, "route step ", 11)) return RouteStep(static_cast<float>(std::atof(line + 11))), "ok";
+    if (!std::strcmp(line, "route")) {
+        unsigned asked = 0, straight = 0;
+        RouteCounts(&asked, &straight);
+        sprintf_s(b, "route asked=%u straight=%u looks=%u mean=%.3f ms most=%.3f ms", asked, straight, g_looks, g_looks ? g_lookAll / g_looks : 0.0, g_lookMost);
+        return b;
+    }
     if (!std::strncmp(line, "hostlook ", 9)) {
         g_hostLooks = line[9] == '1';
         return "ok";
@@ -686,6 +823,29 @@ std::string Command(const char* line) {
             if (!Line(hero, Ahead(pos, yaw, kAhead), &end) || !Between(pos, end, &x, &z)) { r += " | none"; continue; }
             sprintf_s(b, " | %.1f m %.0f off", std::sqrt(x * x + z * z), Wrap(std::atan2(x, z) - yaw) / kDeg);
             r += b;
+        }
+        return r;
+    }
+    if (!std::strcmp(line, "fine")) {   // the same eight directions, looked at as FreeAlong does, one letter every 0.15 m (Stands, heroes.h): . free, f, e, w = why not, h = too high a step
+        float cam = 0;
+        if (!have || !CameraYaw(pos.node(), &cam)) return "fine: none";
+        const int flags = GroundFlags(hero);
+        std::string r = "fine";
+        for (int i = 0; i < 8; ++i) {
+            const float yaw = cam - Right() * i * 45.0f * kDeg;
+            float height = pos.v[1];
+            sprintf_s(b, " | %.1f m ", FreeAlong(hero, pos, yaw, kAhead, flags, [](float, const Pos&) {}));
+            r += b;
+            for (float m = 0.15f; m < kAhead; m += 0.15f) {
+                Pos at = Ahead(pos, yaw, m), on;
+                at.v[1] = height;
+                char c = '.';
+                if (Stands(hero, at, flags, &on, &c) && ToNode(&on, pos.node())) {
+                    if (std::fabs(on.v[1] - height) >= 0.45f) c = 'h';
+                    height = on.v[1];
+                }
+                r += c;
+            }
         }
         return r;
     }

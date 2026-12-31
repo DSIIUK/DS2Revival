@@ -83,11 +83,13 @@ std::vector<int> SearchRows(const std::string& query) {
     for (int cat = 0; cat < gen::kCategoryCount; ++cat) {
         for (const int row : CatRows(cat)) {
             const gen::Row& g = *g_rows[row].g;
+            if (IsBetaCat(cat) && g.beta) continue;   // it is found in its own category
             std::string field[3];   // label; key and category; help
             Add(field[0], g.label);
             Add(field[1], g.key);
             Add(field[1], SplitKey(g.key));
             Add(field[1], gen::kCategories[cat]);
+            if (g.beta) Add(field[1], "beta feature");
             Add(field[2], g.help);
             if (std::strcmp(T(g.label), g.label)) Add(field[0], T(g.label));
             if (std::strcmp(T(gen::kCategories[cat]), gen::kCategories[cat])) Add(field[1], T(gen::kCategories[cat]));

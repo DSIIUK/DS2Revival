@@ -126,7 +126,10 @@ void* HookShort(const Place& p, void* hook, const char* what) {
 void* Hook(DWORD steam, const BYTE* expect, size_t len, void* hook, const char* what) {
     if (!Bw()) return ds2::DetourOrChain(steam, expect, len, hook, what);
     const Place* p = Find(steam);
-    if (!p || !p->len) return nullptr;
+    if (!p || !p->len) {
+        ds2::log().Write("%s: Broken World's table has no function start for %08lX", what, steam);
+        return nullptr;
+    }
     return p->gap ? HookShort(*p, hook, what) : ds2::DetourOrChain(p->bw, p->head, p->len, hook, what);
 }
 

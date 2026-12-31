@@ -316,6 +316,12 @@ void HideTip(bool force) {
     for (Slot& s : g_slots)   // the number boxes likewise
         if (s.nbUnderTip) { s.nbUnderTip = false; if (s.nbOn) { SetVis(s.nbFrame, true); SetVis(s.nbEdit, true); } }
 }
+// New features that are still being tested (tools/beta_features.json): their names end in "(Beta)", on the rows in a colour of their own.
+constexpr unsigned kBetaColor = 0xFFFFB040;
+const char* const kBetaPageUrl = "https://dsii.uk/beta";
+std::string CatName(int cat) { return std::string(T(gen::kCategories[cat])) + (gen::kBetaCategory[cat] ? " (Beta)" : ""); }
+std::string LabelOf(const gen::Row& g) { return std::string(T(g.label)) + (g.beta ? " (Beta)" : ""); }
+
 unsigned Dim(unsigned c) { return (c & 0xFF000000u) | (((c >> 16 & 0xFF) * 45 / 100) << 16) | (((c >> 8 & 0xFF) * 45 / 100) << 8) | ((c & 0xFF) * 45 / 100); }
 
 // When a change is seen, for the last help line and the tooltip.
@@ -354,7 +360,8 @@ void UpdateHelp() {
         text = T(StripHelp(hr));
     } else if (hr >= 0) {
         const gen::Row& g = *g_rows[hr].g;
-        if (Searching()) text = std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]) + ". ";   // the matches come from all over the page
+        if (g.beta) text = std::string(T("Beta: new, may go wrong. Tell us: dsii.uk/beta.")) + " ";
+        if (Searching() || (g.beta && IsBetaCat(g_cat))) text += std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]) + ". ";   // the matches come from all over the page
         const bool mod = g_rows[hr].mod >= 0;
         if (const char* why = GreyReason(hr)) text += (mod ? std::string() : std::string(T("No effect now: "))) + why + " ";
         if (mod) text += ModHelp(hr);
@@ -610,8 +617,9 @@ void ShowSlot(Slot& s) {
     const bool num = g.kind == gen::kNumber;
     const char* grey = GreyReason(s.row);
     SetVis(s.label, true);
-    SetText(s.label, T(g.label));
-    SetTextColor(s.label, grey ? Dim(g_labelColor) : g_labelColor);
+    const unsigned labelColor = g.beta ? kBetaColor : g_labelColor;
+    SetText(s.label, LabelOf(g));
+    SetTextColor(s.label, grey ? Dim(labelColor) : labelColor);
     SetVis(s.btn, !num);
     const bool order = r.mod >= 0 && s.up && s.down && !Searching() && CanMoveAny();
     for (int by : {-1, 1}) {
@@ -784,7 +792,8 @@ void ShowCatList() {
     for (int i = 0; i < gen::kCategoryCount; ++i) {
         SetVis(g_catItem[i], CatShown(i));
         if (!CatShown(i)) continue;
-        const std::string name = T(gen::kCategories[i]);
+        std::string name = CatName(i);
+        if (name.size() > 17 && gen::kBetaCategory[i]) name = std::string(T(gen::kCategories[i])) + " Beta";   // without the brackets it fits the button
         SetText(g_catItemText[i], i == g_cat ? "> " + name + " <" : name);
         SetTextColor(g_catItemText[i], i == g_cat ? g_labelColor : g_btnColor);
     }
@@ -809,7 +818,7 @@ void RefreshPage() {
     for (void* w : g_noticeText) SetVis(w, false);
     for (void* w : {g_catLabel, g_catPrev, g_catBtn, g_catNext}) SetVis(w, true);
     const bool searching = Searching();
-    SetText(g_catBtnText, std::string(T(searching ? "All categories" : gen::kCategories[g_cat])) + (g_catList ? "  ^" : "  v"));
+    SetText(g_catBtnText, (searching ? std::string(T("All categories")) : CatName(g_cat)) + (g_catList ? "  ^" : "  v"));
     if (g_catList) {
         g_nbFocus = -1;
         g_nbClear = g_nbBlur = g_fpsFocus = g_fpsClear = g_fpsBlur = false;
@@ -1059,7 +1068,7 @@ void BuildPage(void* shell) {
             SetText(ChildOf(iface, s.down, "_text"), "v");
         }
         if (!s.label || !s.btn || !s.slider || !s.valText) { g_failed = true; ds2::log().Write("FAIL revivalui: slot %d was not made", i); return; }
-        g_setRect(s.label, lx, lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);
+        g_setRect(s.label, lx - P(34), lx + lw, y + (ch - lh) / 2, y + (ch - lh) / 2 + lh, false);   // to the panel's edge: "(Beta)" makes some names longer than the stock column
         g_setRect(s.btn, cx, cx + cw, y, y + ch - 1, false);
         s.btnText = ChildOf(iface, s.btn, "_text");
         s.bx = cx; s.by = y; s.bw = cw; s.bh = ch - 1;   // the full button (the Frame rate row's button shrinks on its Custom button)
@@ -1595,6 +1604,12 @@ bool OnNotify(const char* notify, void* window, void* shell) {
             OpenHeroWindow();
             return true;
         }
+        if (IsFeedback(s->row)) {
+            if (g_noActivate) { ds2::log().Write("revivalui: [test] not opened: %s", kBetaPageUrl); return true; }
+            LeaveExclusive();
+            Open(kBetaPageUrl, false);
+            return true;
+        }
         if (r.g->kind == gen::kAction) {
             if (PressAction(s->row))
                 if (const Row* hd = FindRow("Display.HdFeatures")) NoticeIfHdMissing(*hd, "on");
@@ -2126,8 +2141,9 @@ void ShowTip(int row, int fakeX, int fakeY) {   // fake*: test only, a pretend m
     } else {
     const Row& r = *rp;
     const gen::Row& g = *r.g;
-    L.push_back(T(g.label));
-    if (Searching()) L.push_back(std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]));
+    L.push_back(LabelOf(g));
+    if (g.beta) L.push_back(T("Beta: new, may go wrong. Tell us: dsii.uk/beta."));
+    if (Searching() || (g.beta && IsBetaCat(g_cat))) L.push_back(std::string(T("Category")) + ": " + T(gen::kCategories[g.cat]));
     if (r.mod >= 0) {
         L.push_back(std::string(T("Now: ")) + T(ShownNow(r).c_str()) + (r.changed ? T(" (unsaved)") : ""));
         for (const std::string& l : Wrap(ModNote(row), 2, false, kTipChars)) L.push_back(l);
@@ -2549,6 +2565,7 @@ bool Init(const char* iniPath) {
     { ds2::Ini ini(g_ini); g_commLabel = ini.Bool("Multiplayer", "CommunityServerButton", false); g_convPause = ini.Bool("Fixes", "ConversationPause", false); }
     g_noActivate = GetEnvironmentVariableA("DS2_REVIVALUI_NOACTIVATE", nullptr, 0) > 0;
     g_testHook = GetEnvironmentVariableA("DS2_REVIVALUI_TEST", nullptr, 0) > 0;
+    LogBeta();
     g_shellSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
     g_appSingleton = Export<Singleton_t>("?FUBI_GetClassSingleton@AppModule@@CAPAV1@XZ");
     g_userPause = Export<SetBool_t>("?UserPause@AppModule@@QAEX_N@Z");

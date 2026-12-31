@@ -2,10 +2,14 @@
 #pragma once
 #include <windows.h>
 #include <string>
+#include <vector>
 
 namespace mapcheck {
 
 constexpr int kMagic = 0x3f;   // NetPipeSession::Info::m_Magic: the host's session counter in the original, our stamp when the host has this plugin
+
+// The open archives in the game's own order, the one it searches first at the front.
+std::vector<std::wstring> Archives();
 
 // The stamp for the map the host has chosen; 0 = none (no map chosen, or it is in no archive).
 DWORD Stamp();

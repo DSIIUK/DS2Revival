@@ -6,9 +6,11 @@
 //
 //   * the timer (10 ms WM_TIMER on the game window, about 60 Hz) reads the local hero, sends STATE messages (default 10 Hz) and APPEAR
 //     messages (on change and every 5 s), receives the others', spawns and dresses ghosts (at most one expensive step per kOpGapMs);
+//   * the hub sends the others' places in batches, the ones near by at the full rate and the others less often; once a second this side says
+//     who is near and whose look is missing (Want);
 //   * a per-frame callback (the Present hook of mods/common/d3dhub.h, same thread) interpolates every ghost at the frame rate: position
-//     between the buffered updates (render time = now - LagMs), the heading from the movement direction, the walk chore while it moves and
-//     the idle chore when it stops;
+//     between the buffered updates (render time = now - Ghost::lag, at least LagMs and more for a ghost that is updated less often), the
+//     heading from the movement direction, the walk chore while it moves and the idle chore when it stops;
 //   * Record=1 appends every STATE this client sends to ghost_track.bin; Replay=file + Clones=N makes N replay ghosts that play the track
 //     from evenly spaced starting points (scale test); ghost.cmd (polled once a second): clones N, replay FILE, lag MS, stat, clear.
 // Only calls the exe's own exported (FuBi) functions, resolved by decorated name, plus the Steam v2.3 internal SiegeEngine::GetNode (0x6ab770)
@@ -42,8 +44,8 @@ template <class T> T Export(const char* name) { return reinterpret_cast<T>(GetPr
 #pragma pack(push, 1)
 struct Hdr {
     uint16_t magic;   // 0x4847 "GH"
-    uint8_t type;     // 1 hello, 2 state, 3 appear, 4 bye
-    uint8_t ver;      // protocol version 2
+    uint8_t type;     // kHello and so on
+    uint8_t ver;      // kVer, or kOldVer with an older hub; the hub's own messages carry the version that brought their form
     uint32_t id;      // sender
 };
 struct StateMsg {
@@ -54,6 +56,25 @@ struct StateMsg {
     uint32_t node[2]; // SiegePos node guid (8 bytes at +0x10 of the engine's SiegePos)
     float x, y, z;    // node-local position
     uint16_t heading; // atan2(fx, fz) mapped to 0..65535
+};
+struct Place {        // one player in a batch of the hub (version 3): what StateMsg has, with an age instead of a counter
+    uint32_t id;
+    uint8_t age;      // in steps of kAgeMs since it reached the hub; kRested: that player stood still at the place before until just before this one
+    uint8_t look;     // the number of that player's look (AppearMsg::rev as the hub writes it); 0: the hub has none
+    uint8_t chore, flags;
+    uint32_t node[2];
+    float x, y, z;
+    uint16_t heading;
+};
+struct PlacesMsg {
+    Hdr h;
+    uint16_t count;   // of these datagrams
+    Place at[1];      // as many as the datagram is long
+};
+struct WantMsg {      // what this client wants of the hub: who is near, nearest first, then whose look is missing
+    Hdr h;
+    uint8_t close, looks;
+    uint32_t id[48];
 };
 constexpr int kEditionAt = 23;   // the last byte of the name field, behind the zero: 1 = that player has Broken World (written by the hub)
 constexpr int kSlots = 6;   // equipment slots 0..5 (shield, weapon, boots, body, head/hands: the visible ones)
@@ -102,6 +123,11 @@ struct InfoMsg {
 static_assert(sizeof(StateMsg) == 34, "state size");
 static_assert(sizeof(EnterMsg) == 158 && sizeof(InfoMsg) == 68, "enter sizes");
 static_assert(sizeof(RoomMsg) == 106 && sizeof(RoomAck) == 12, "room sizes");
+static_assert(sizeof(Place) == 30 && offsetof(PlacesMsg, at) == 10 && offsetof(WantMsg, id) == 10, "batch sizes");
+constexpr uint8_t kRested = 128;
+constexpr double kAgeMs = 4, kFarMs = 400;                 // hub.py: AGE_MS; how often it sends somebody who is not near
+constexpr int kCloseMost = 32, kLooksMost = 16;            // hub.py: NEAR_MOST, LOOKS_MOST
+constexpr float kCloseRange = 40;                          // metres; what lies farther away is hardly on the screen
 constexpr uint16_t kMagic = 0x4847;
 #pragma pack(push, 1)
 struct AuthMsg {          // docs/mmo/world-protocol.md, "UDP: HELLO_AUTH"
@@ -111,7 +137,7 @@ struct AuthMsg {          // docs/mmo/world-protocol.md, "UDP: HELLO_AUTH"
 };
 #pragma pack(pop)
 static_assert(sizeof(AuthMsg) == 32, "auth size");
-constexpr uint8_t kHello = 1, kState = 2, kAppear = 3, kBye = 4, kRoom = 5, kRoomAck = 6, kAuth = 7, kEnter = 8, kEnterInfo = 9, kVer = 2;
+constexpr uint8_t kHello = 1, kState = 2, kAppear = 3, kBye = 4, kRoom = 5, kRoomAck = 6, kAuth = 7, kEnter = 8, kEnterInfo = 9, kPlaces = 10, kWant = 11, kVer = 3, kOldVer = 2;
 online::EnterInfo g_enterInfo;
 bool g_haveEnterInfo = false;
 
@@ -165,7 +191,7 @@ struct Cfg {
     uint32_t id = 0;
     int port = 47900;
     int sendMs = 100;
-    int lagMs = 150;          // render time = now - lag; at least one send interval plus jitter
+    int lagMs = 150;          // render time = now - lag: this, or what the gaps between a ghost's updates need (Ghost::need)
     int spawnDelayMs = 1500;  // wait for the APPEAR message of a new sender this long, then use the default look
     bool owner = true;        // the ghost belongs to the local human player (else the computer player)
     bool record = false;
@@ -198,6 +224,12 @@ struct Ghost {
     bool haveAp = false;
     int appliedRev = -1, dressPhase = 0;
     double lastRx = 0, firstRx = 0, lastChoreReq = -1e9, lastFaceReq = -1e9;
+    bool close = false;       // one of those we asked the hub for at the full rate
+    bool needFar = false;     // need is that of one who is not
+    double needNew = 0, needSince = 0;
+    uint8_t look = 0, haveLook = 0;                                                // number of its look, by the last batch and of the one that is here
+    double lookSince = 0;     // since when they differ
+    double need = 0, lag = 0, lastAnim = 0;                                        // how old its newest update gets before the next one comes; how far behind it is drawn
     bool replay = false;
     size_t replayIdx = 0;
     double replayT = 0;
@@ -231,6 +263,9 @@ double g_lastRoomRead = -1e9, g_lastRoomSend = -1e9, g_lastAuth = -1e9;
 uint32_t g_authCount = 0;
 uint16_t g_roomRev = 0, g_layer = 0, g_roomPlayers = 0;
 bool g_roomKnown = false;
+uint8_t g_ver = 0;              // the version the hub answered in; 0: not yet
+int g_asked = 0;                // rooms asked for without an answer
+double g_lastAck = -1e9, g_lastWant = -1e9;
 bool g_failed = false, g_setupDone = false;
 FILE* g_trackOut = nullptr;
 DWORD g_timerThread = 0, g_frameThread = 0;
@@ -245,6 +280,9 @@ double g_tickUs = 0, g_frameUs = 0, g_opMaxMs = 0, g_rate0 = 0;
 // what the viewer would see: per-frame step of the first live ghost while it is commanded to move
 long g_fMoving = 0, g_fMoved = 0, g_fIdle = 0, g_fIdleMoved = 0;
 double g_fSum = 0, g_fSq = 0, g_fMax = 0;
+// of all live ghosts, [0] those near by, [1] the others: frames of one that moves, how many of them had no newer update to move to, and the sum of the lag
+long g_gMoving[2] = {}, g_gDry[2] = {};
+double g_gLag[2] = {};
 int g_stage = 0;
 
 bool Valid(const void* p, size_t n = 0x70) { return p && !IsBadReadPtr(p, n); }
@@ -356,7 +394,7 @@ const char* SkinOf(void* aspect, int part) {
 
 bool ReadAppearance(void* hero, AppearMsg& a) {
     std::memset(&a, 0, sizeof(a));
-    a.h.magic = kMagic; a.h.type = kAppear; a.h.ver = kVer; a.h.id = g_cfg.id;
+    a.h.magic = kMagic; a.h.type = kAppear; a.h.id = g_cfg.id;
     CopyStr(a.name, kEditionAt, g_cfg.name);
     a.name[kEditionAt] = eng::Bw();
     const char* t = g_templateName ? g_templateName(hero) : nullptr;
@@ -582,9 +620,14 @@ bool Sample(Ghost& g, double rt, Snap& out, float& vx, float& vz) {
 void Animate(Ghost& g, double now) {
     if (!g.goid || !Valid(g.go) || GoFromId(g.goid) != g.go) { g.goid = nullptr; g.go = nullptr; g.posValid = false; return; }
     if (g.appliedRev < 0) return;   // still being dressed
+    // How far behind: the longest gap of its updates, reached by drawing it a little slower or faster, never by a jump.
+    const double lag = std::max<double>(g_cfg.lagMs, std::min(g.need + 15, 1000.0)), dt = std::min(now - g.lastAnim, 100.0);
+    g.lag = g.lastAnim ? g.lag + std::max(-.08 * dt, std::min(lag - g.lag, .4 * dt)) : lag;
+    g.lastAnim = now;
     Snap s;
     float vx, vz;
-    if (!Sample(g, now - g_cfg.lagMs, s, vx, vz)) return;
+    if (!Sample(g, now - g.lag, s, vx, vz)) return;
+    if (g.moving && !g.replay) { const int k = g.close || g_ver < 3 ? 0 : 1; ++g_gMoving[k]; g_gLag[k] += g.lag; if (now - g.lag > g.q.back().t) ++g_gDry[k]; }
     float at[3] = {s.x, s.y, s.z};
     if (bridge::Ride(g.id, s.crossing, std::strstr(g_roomArea, "town") != nullptr, s.node, at, s.heading)) { vx = vz = 0; g.moving = false; }
     s.x = at[0]; s.y = at[1]; s.z = at[2];
@@ -647,15 +690,39 @@ Snap SnapOf(const StateMsg& m, double now) {
 bool FiniteOk(const StateMsg& m) { return std::isfinite(m.x) && std::isfinite(m.y) && std::isfinite(m.z) && std::fabs(m.x) < 1e5f && std::fabs(m.y) < 1e5f && std::fabs(m.z) < 1e5f && m.node[0]; }
 
 constexpr size_t kMostGhosts = 128;      // the hub sends at most 100 of one room
-void IngestState(const StateMsg& m, double now) {
-    if (m.h.id == g_cfg.id || !g_heroPosOk || !FiniteOk(m)) { if (m.h.id != g_cfg.id) ++g_badPkt; return; }
-    if (g_ghosts.size() >= kMostGhosts && !g_ghosts.count(m.h.id)) return;
+// t: when the state reached the hub, in this process's time. rested: the sender stood still at the place before until just before this one.
+Ghost* IngestState(const StateMsg& m, double now, double t, bool rested) {
+    if (m.h.id == g_cfg.id || !g_heroPosOk || !FiniteOk(m)) { if (m.h.id != g_cfg.id) ++g_badPkt; return nullptr; }
+    if (g_ghosts.size() >= kMostGhosts && !g_ghosts.count(m.h.id)) return nullptr;
     Ghost& g = g_ghosts[m.h.id];
     g.id = m.h.id;
     g.lastRx = now;
     if (!g.firstRx) g.firstRx = now;
-    g.q.push_back(SnapOf(m, now));
+    if (!g.q.empty()) {
+        Snap last = g.q.back();
+        if (t < last.t + 15) return &g;                                            // the same one again, or one that was overtaken on the way
+        const double step = g.close ? 100 : kFarMs;
+        if (rested && t - last.t > step + 20) { last.t = t - step; last.flags &= ~2; g.q.push_back(last); }        // else it would glide off slowly while it still stood
+        else if (last.x != m.x || last.z != m.z || last.node[0] != m.node[0]) {            // the longest wait of the last 3 to 6 seconds
+            if (now - g.needSince > 3000) g.need = g.needNew, g.needNew = 0, g.needSince = now;
+            g.needNew = std::max(g.needNew, now - last.t);
+            g.need = std::max(g.need, g.needNew);
+        }
+    }
+    g.q.push_back(SnapOf(m, t));
     while (g.q.size() > 24) g.q.pop_front();
+    return &g;
+}
+
+void IngestPlace(const Place& p, double now) {
+    StateMsg m{};
+    m.h.id = p.id; m.chore = p.chore; m.flags = p.flags; m.x = p.x; m.y = p.y; m.z = p.z; m.heading = p.heading;
+    m.node[0] = p.node[0]; m.node[1] = p.node[1];
+    Ghost* g = IngestState(m, now, now - (p.age & ~kRested) * kAgeMs, (p.age & kRested) != 0);
+    if (!g) return;
+    g->look = p.look;
+    if (!p.look || p.look == g->haveLook) g->lookSince = 0;
+    else if (!g->lookSince) g->lookSince = now;
 }
 
 void IngestAppear(const AppearMsg& a, double now) {
@@ -670,6 +737,7 @@ void IngestAppear(const AppearMsg& a, double now) {
     AppearMsg c = a;   // the text fields are length-limited and terminated here, whatever came over the wire
     c.name[sizeof(c.name) - 1] = 0; c.tmpl[sizeof(c.tmpl) - 1] = 0; c.head[sizeof(c.head) - 1] = 0; c.skin[sizeof(c.skin) - 1] = 0;
     for (auto& e : c.equip) e[sizeof(e) - 1] = 0;
+    g.haveLook = static_cast<uint8_t>(a.rev);
     if (!g.haveAp || !SameLook(g.ap, c)) { g.ap = c; if (g.goid) g.dressPhase = 0, g.appliedRev = -1; }
     g.haveAp = true;
 }
@@ -677,7 +745,7 @@ void IngestAppear(const AppearMsg& a, double now) {
 void Net(double now) {
     if (g_sock == INVALID_SOCKET) return;
     for (int i = 0; i < 128; ++i) {
-        uint8_t buf[1024];
+        uint8_t buf[2048];
         sockaddr_in who = {};
         int whoLen = sizeof(who);
         int n = recvfrom(g_sock, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&who), &whoLen);
@@ -685,13 +753,19 @@ void Net(double now) {
         if (who.sin_addr.s_addr != g_relay.sin_addr.s_addr || who.sin_port != g_relay.sin_port) continue;            // nobody but the hub
         const Hdr* h = reinterpret_cast<const Hdr*>(buf);
         ++g_rx;
-        if (h->magic != kMagic || h->ver != kVer) { ++g_badPkt; continue; }
-        if (h->type == kState && n == static_cast<int>(sizeof(StateMsg))) IngestState(*reinterpret_cast<const StateMsg*>(buf), now);
+        if (h->magic != kMagic || h->ver < kOldVer || h->ver > kVer) { ++g_badPkt; continue; }
+        if (h->type == kPlaces && n >= static_cast<int>(sizeof(PlacesMsg)) && (n - offsetof(PlacesMsg, at)) % sizeof(Place) == 0) {
+            const PlacesMsg* m = reinterpret_cast<const PlacesMsg*>(buf);
+            for (size_t k = 0; k < (n - offsetof(PlacesMsg, at)) / sizeof(Place); ++k) IngestPlace(m->at[k], now);
+        }
+        else if (h->type == kState && n == static_cast<int>(sizeof(StateMsg))) IngestState(*reinterpret_cast<const StateMsg*>(buf), now, now, false);
         else if ((h->type == kHello || h->type == kAppear) && n == static_cast<int>(sizeof(AppearMsg))) IngestAppear(*reinterpret_cast<const AppearMsg*>(buf), now);
         else if (h->type == kRoomAck && n == static_cast<int>(sizeof(RoomAck))) {
             const RoomAck* a = reinterpret_cast<const RoomAck*>(buf);
             if (a->layer != g_layer || a->players != g_roomPlayers) ds2::log().Write("ghost: hub room '%s' '%s': layer %u, %u in it", g_roomMap, g_roomArea, a->layer, a->players);
+            if (h->ver > g_ver) { g_ver = h->ver; ds2::log().Write("ghost: the hub speaks version %d", g_ver); }
             g_layer = a->layer; g_roomPlayers = a->players;
+            g_lastAck = now; g_asked = 0;
         }
         else if (h->type == kEnterInfo && n == static_cast<int>(sizeof(InfoMsg)) && h->id == g_cfg.id) {
             const InfoMsg* m = reinterpret_cast<const InfoMsg*>(buf);
@@ -778,31 +852,81 @@ bool RoomTick(double now) {
         } else g_roomKnown = false;
     }
     if (!g_roomKnown) return false;
+    if (g_ver && now - g_lastAck > 15000) { g_ver = 0; g_roomPlayers = 0; ds2::log().Write("ghost: the hub does not answer"); }
+    // Every version of the hub refuses datagrams of a newer one, so the older form is tried as well when nothing comes back; the version of the answer counts.
+    const bool both = !g_ver && g_asked >= 3;
     if (!g_always && now - g_lastAuth >= (g_roomPlayers ? 5000 : 1000)) {      // first, and again so that a changed address is known within seconds
         AuthMsg a{};
-        a.h.magic = kMagic; a.h.type = kAuth; a.h.ver = kVer; a.h.id = g_cfg.id;
-        uint32_t profile = 0;
-        if (!world::HubProof(profile, a.session, a.counter = ++g_authCount, a.proof) || profile != g_cfg.id) return false;
+        a.h.magic = kMagic; a.h.type = kAuth; a.h.id = g_cfg.id;
+        for (uint8_t v = kVer; v >= kOldVer; --v) {
+            if (v != (g_ver ? g_ver : kVer) && !both) continue;
+            uint32_t profile = 0;
+            if (!world::HubProof(profile, a.session, a.counter = ++g_authCount, a.proof) || profile != g_cfg.id) return false;
+            a.h.ver = v;
+            SendRaw(&a, sizeof(a));
+        }
         g_lastAuth = now;
         if (!g_roomPlayers) g_lastRoomSend = -1e9;
-        SendRaw(&a, sizeof(a));
     }
     if (now - g_lastRoomSend >= 5000) {   // on a change at once, then every 5 s (the service treats the same room again as a keepalive)
         g_lastRoomSend = now;
         RoomMsg r{};
-        r.h.magic = kMagic; r.h.type = kRoom; r.h.ver = kVer; r.h.id = g_cfg.id;
+        r.h.magic = kMagic; r.h.type = kRoom; r.h.id = g_cfg.id;
         r.rev = g_roomRev;
         std::strcpy(r.map, g_roomMap); std::strcpy(r.area, g_roomArea);
-        SendRaw(&r, sizeof(r));
+        for (uint8_t v = kVer; v >= kOldVer; --v) {
+            if (v != (g_ver ? g_ver : kVer) && !both) continue;
+            r.h.ver = v;
+            SendRaw(&r, sizeof(r));
+        }
+        ++g_asked;
     }
-    return true;
+    return g_ver != 0;          // looks and places only once the hub has answered: else it would take them for broken ones
+}
+
+// Once a second: which ghosts are near, nearest first, and whose look is not here. The hub cannot tell how far apart two people are, because a place
+// belongs to a piece of ground (node) and only a game knows how those lie. Who is on ground that is not loaded here is not near.
+void Want(double now) {
+    if (g_ver < 3 || now - g_lastWant < 1000 || !g_heroPosOk || g_ghosts.empty()) return;
+    g_lastWant = now;
+    WantMsg w{};
+    w.h.magic = kMagic; w.h.type = kWant; w.h.ver = g_ver; w.h.id = g_cfg.id;
+    const uint32_t node[2] = {U(g_heroPos, 0x10), U(g_heroPos, 0x14)};
+    float me[3], at[3];
+    const bool placed = WorldOf(node, F(g_heroPos, 0), F(g_heroPos, 4), F(g_heroPos, 8), me);
+    std::vector<std::pair<float, Ghost*>> by;
+    for (auto& kv : g_ghosts) {
+        Ghost& g = kv.second;
+        if (g.replay || g.q.empty()) continue;
+        const Snap& s = g.q.back();
+        const bool was = g.close;
+        g.close = false;
+        if (!placed || !WorldOf(s.node, s.x, s.y, s.z, at)) continue;
+        const float d = std::sqrt((at[0] - me[0]) * (at[0] - me[0]) + (at[1] - me[1]) * (at[1] - me[1]) + (at[2] - me[2]) * (at[2] - me[2]));
+        by.push_back({was ? d * .85f : d, &g});                                    // who is in stays in a little longer
+    }
+    std::sort(by.begin(), by.end());
+    for (const auto& b : by) {
+        if (w.close >= kCloseMost || b.first >= kCloseRange) break;
+        b.second->close = true;
+        if (b.second->needFar) b.second->need = b.second->needNew = 0, b.second->needFar = false;       // sent at the full rate from now on: measured anew
+        w.id[w.close++] = b.second->id;
+    }
+    for (auto& kv : g_ghosts) {
+        Ghost& g = kv.second;
+        if (!g.close && !g.replay) g.need = std::max(g.need, kFarMs + 100), g.needFar = true;        // its next update takes longer: begin to fall back now
+        if (w.looks < kLooksMost && g.lookSince && now - g.lookSince > 700) w.id[w.close + w.looks++] = g.id;       // it is not just on its way
+    }
+    SendRaw(&w, static_cast<int>(offsetof(WantMsg, id) + 4 * (w.close + w.looks)));
 }
 
 void Send(double now) {
     if (g_sock == INVALID_SOCKET) return;
     void* hero = LocalHero();
     if (!hero) return;
-    if (g_cfg.hubHost[0] && !RoomTick(now)) return;
+    if (!g_cfg.hubHost[0]) g_ver = kOldVer;                    // the test relay (tools/ghost_relay.py)
+    else if (!RoomTick(now)) return;
+    Want(now);
     if (now - g_lastApRead > 2000) {   // look of the hero: a change is sent at once, the same look again every 5 s
         g_lastApRead = now;
         AppearMsg a;
@@ -813,13 +937,13 @@ void Send(double now) {
             g_haveOwn = true;
         }
     }
-    if (g_haveOwn && now - g_lastApSend > 5000) { g_lastApSend = now; g_own.h.type = g_ownRev == 1 ? kHello : kAppear; SendRaw(&g_own, sizeof(g_own)); }
+    if (g_haveOwn && now - g_lastApSend > 5000) { g_lastApSend = now; g_own.h.type = g_ownRev == 1 ? kHello : kAppear; g_own.h.ver = g_ver; SendRaw(&g_own, sizeof(g_own)); }
     if (now - g_lastSend < g_cfg.sendMs) return;
     g_lastSend = now;
     HeroState h = ReadState(hero);
     if (!h.ok) return;
     StateMsg m{};
-    m.h.magic = kMagic; m.h.type = kState; m.h.ver = kVer; m.h.id = g_cfg.id;
+    m.h.magic = kMagic; m.h.type = kState; m.h.ver = g_ver; m.h.id = g_cfg.id;
     m.seq = ++g_seq;
     m.chore = static_cast<uint8_t>(h.chore);
     static unsigned long started = 0;
@@ -840,7 +964,8 @@ void Send(double now) {
 }
 
 void SendBye() {
-    Hdr b{kMagic, kBye, kVer, g_cfg.id};
+    if (!g_ver) return;
+    Hdr b{kMagic, kBye, g_ver, g_cfg.id};
     for (int i = 0; i < 3; ++i) SendRaw(&b, sizeof(b));
 }
 
@@ -892,7 +1017,9 @@ void Stat(double now) {
     double mean = g_fMoved ? g_fSum / g_fMoved : 0, var = g_fMoved ? g_fSq / g_fMoved - mean * mean : 0;
     ds2::log().Write("ghost: smooth (first live ghost, per rendered frame) moving_frames=%ld of_which_moved=%ld mean_step=%.4f m sd=%.4f max=%.4f idle_frames=%ld idle_but_moved=%ld frame_thread=%lu timer_thread=%lu",
                      g_fMoving, g_fMoved, mean, std::sqrt(var > 0 ? var : 0), g_fMax, g_fIdle, g_fIdleMoved, g_frameThread, g_timerThread);
-    g_fMoving = g_fMoved = g_fIdle = g_fIdleMoved = 0; g_fSum = g_fSq = g_fMax = 0;
+    for (int k = 0; k < 2; ++k)
+        if (g_gMoving[k]) ds2::log().Write("ghost: all that move%s: %ld frames, %ld without a newer update, %.0f ms behind on average", k ? " farther away" : "", g_gMoving[k], g_gDry[k], g_gLag[k] / g_gMoving[k]);
+    g_fMoving = g_fMoved = g_fIdle = g_fIdleMoved = 0; g_fSum = g_fSq = g_fMax = 0; g_gMoving[0] = g_gMoving[1] = g_gDry[0] = g_gDry[1] = 0; g_gLag[0] = g_gLag[1] = 0;
     g_tickUs = g_frameUs = 0; g_ticks = g_frames = 0; g_rate0 = now; g_opMaxMs = 0;
 }
 
@@ -1233,12 +1360,12 @@ bool ResolveAll() {
 
 namespace online {
 
-bool GhostHubReady() { return g_cfg.hubHost[0] && g_sock != INVALID_SOCKET && g_hubAddrOk && g_roomKnown && g_lastRoomSend > -1e8; }
+bool GhostHubReady() { return g_cfg.hubHost[0] && g_sock != INVALID_SOCKET && g_hubAddrOk && g_roomKnown && g_lastRoomSend > -1e8 && g_ver; }
 
 bool GhostSendEnter(const char* key, uint32_t tag, const uint8_t* fp, uint16_t rev) {
     if (!GhostHubReady() || !key || !fp || !key[0] || std::strlen(key) > 95) return false;
     EnterMsg m{};
-    m.h.magic = kMagic; m.h.type = kEnter; m.h.ver = kVer; m.h.id = g_cfg.id;
+    m.h.magic = kMagic; m.h.type = kEnter; m.h.ver = g_ver; m.h.id = g_cfg.id;
     m.rev = rev;
     std::strncpy(m.key, key, 95);
     m.tag = tag;
@@ -1348,7 +1475,9 @@ void Start(uint32_t id, const std::string& name, const std::string& host, int po
     g_roomMap[0] = g_roomArea[0] = 0;
     bridge::Forget();
     g_roomKnown = g_haveOwn = g_heroPosOk = g_sockTried = false;
-    g_lastRoomRead = g_lastRoomSend = g_lastAuth = -1e9;
+    g_lastRoomRead = g_lastRoomSend = g_lastAuth = g_lastAck = g_lastWant = -1e9;
+    g_ver = 0;
+    g_asked = 0;
     g_lastApRead = -1e9;
     g_lastApSend = g_lastSend = -1e9;
     g_layer = g_roomPlayers = 0;
@@ -1367,7 +1496,7 @@ void Stop() {
     ds2::log().Write("ghost: off");
 }
 
-const void* Monster(const char* model, uint32_t node, float x, float y, float z) {
+static const void* Make(const char* model, uint32_t node, float x, float y, float z, const float* heading) {
     void* db = g_goDb ? g_goDb() : nullptr;
     if (!db || !LocalHero() || !g_heroPosOk) return nullptr;
     uint8_t pos[0x28];
@@ -1379,10 +1508,23 @@ const void* Monster(const char* model, uint32_t node, float x, float y, float z)
     g_cloneInit(req);
     g_cloneInitTemplate(req, model);
     g_cloneStartPos(req, pos);
+    if (heading) {
+        float q[4] = {0, std::sin(*heading / 2), 0, std::cos(*heading / 2)};
+        g_cloneStartOrient(req, q);
+    }
     g_cloneForcePos(req, true);
     const void* goid = g_sCloneGo(db, req);
     HeapFree(GetProcessHeap(), 0, req);
     return Valid(GoFromId(goid)) ? goid : nullptr;
+}
+const void* Monster(const char* model, uint32_t node, float x, float y, float z) { return Make(model, node, x, y, z, nullptr); }
+const void* Person(const char* model, uint32_t node, float x, float y, float z, float heading) {
+    const void* goid = Make(model, node, x, y, z, &heading);
+    void* go = goid ? GoFromId(goid) : nullptr;
+    if (!go) return nullptr;
+    if (void* mind = g_getMind(go)) { g_setMayAttack(mind, false); g_setMayBeAttacked(mind, false); }
+    if (void* aspect = g_getAspect(go)) g_setInvincible(aspect, true);
+    return goid;
 }
 void Remove(const void* goid) { if (goid && GoFromId(goid) && LocalHero()) g_markDelete(g_goDb(), goid); }
 void* Hero() { return LocalHero(); }

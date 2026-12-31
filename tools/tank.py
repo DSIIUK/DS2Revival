@@ -209,6 +209,8 @@ def pack_tree(template, files, priority=0, guid=None):
 
 
 def main():
+    if len(sys.argv) < 3 or {'-h', '--help'} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     cmd, path = sys.argv[1], sys.argv[2]
     t = Tank(path)
     if cmd == 'pack':

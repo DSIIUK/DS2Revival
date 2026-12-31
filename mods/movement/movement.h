@@ -19,7 +19,11 @@ bool Looking();                                      // the right button is held
 bool BothButtons();                                  // both buttons are held: run forward
 bool OnKey(int vk, bool down, bool repeat);          // true = the key is ours
 bool Look(float x, float y);                         // a stick turns the camera (x right, y up, again every 300 ms at least); false = the camera is not behind the hero
-void MovementKey();                                  // the player walks: an attack that repeats by itself ends
+bool PowerReady();                                   // a power of the power bar waits for its target
+bool Fights(void* hero, const ds2::party::Pos& pos, float yaw);   // walking towards the enemy of the automatic attack, within reach: the hero stands and fights
+void NotFighting();
+std::string AutoState();   // (tests)
+void EndOfPicture();
 int UseButton();       // the mouse button that uses an armed power: 1 = the right one, as in the game, 0 = the left one, with the World of Warcraft mouse
 unsigned TargetId();   // the pad's target while a pad steers, else the selected one
 void PadFocus(unsigned goid);
@@ -34,6 +38,7 @@ int ApplyLive(const char* key, const char* value);
 
 // panels.cpp: may the keyboard walk now? Not while a menu, a window, a conversation or a text box wants the keys.
 bool WorldHasKeys();
+bool Modifier(int vk);   // Ctrl, Alt or Shift is held
 std::string WhyNot();                                // the same for the log and the tests
 
 // keys.cpp
@@ -53,6 +58,8 @@ struct Thing {
 };
 bool IsEnemy(ds2::party::Go hero, ds2::party::Go other);
 std::vector<Thing> Around(ds2::party::Go hero, float radius);   // nearest first
+bool Sees(ds2::party::Go hero, ds2::party::Go other);   // nothing in the way between the two, nobody either: a blow gets there
+bool InView(ds2::party::Go hero, ds2::party::Go other);   // no wall between the two
 ds2::party::Goid NextEnemy(ds2::party::Go hero, ds2::party::Goid chosen, bool back);   // the Tab key: the enemies in view, nearest first, each once
 std::string Near(ds2::party::Go hero, float radius);            // (tests)
 
@@ -64,6 +71,20 @@ float Lag(const ds2::party::Pos& hero);
 
 // walk.cpp
 void WalkInstall(const ds2::Ini& ini);
+void WalkHooks();   // the route and the swings; before the first step
+bool WalkKeysOn();     // [Movement] WalkKeys
+bool Walking();        // a key or a stick asks the hero to walk now
+void SwingInstall();   // a swing runs its full length (swing.cpp)
+void SwingFrame();
+void SwingCut(ds2::party::Go hero);   // call it before an order that moves or stops the hero
+bool Swinging();       // a swing of the hero is under way, or an attack order waits for its end
+bool SwingOver();      // the hero's last swing has had its full time
+void SwingDrop();      // the player walks on: no attack order waits any more
+std::string SwingState();   // (tests)
+bool RouteInstall();   // the straight way first (route.cpp)
+void RouteCounts(unsigned* asked, unsigned* straight);
+void RouteStep(float metres);
+std::string RouteLog(bool on);   // harness: the last routes asked for, with their points
 int WalkLive(const char* key, const char* value);
 void Frame();
 bool Facing(const BYTE* node, float* yaw);           // the hero's own facing as an angle in that node (only while tp::Behind())

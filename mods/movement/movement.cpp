@@ -7,6 +7,8 @@ namespace {
 
 void OnFrame(IDirect3DDevice9*) {
     Frame();
+    SwingFrame();
+    tp::EndOfPicture();
     Follow();
 }
 
@@ -34,13 +36,16 @@ void Install(const ds2::Ini& ini) {
     WalkInstall(ini);
     FollowInstall(ini);
     tp::Install(ini);
-    if (ini.Bool("Movement", "WalkKeys", false) || ini.Bool("Movement", "HeroCamera", false) || ini.Bool("Movement", "CloseFollow", false)) ConnectFrame();
+    const bool walk = ini.Bool("Movement", "WalkKeys", false) || ini.Bool("Movement", "HeroCamera", false);
+    if (walk) WalkHooks();
+    if (walk || ini.Bool("Movement", "CloseFollow", false)) ConnectFrame();
 }
 
 int ApplyLive(const char* key, const char* value) {
     if (!_stricmp(key, "Keys")) return ApplyLiveKeys(value);
     if ((!_stricmp(key, "WalkKeys") || !_stricmp(key, "HeroCamera") || !_stricmp(key, "CloseFollow")) && On(value) && !ConnectFrame()) return -1;
     if (!_stricmp(key, "CloseFollow")) return FollowLive(value);
+    if ((!_stricmp(key, "WalkKeys") || !_stricmp(key, "HeroCamera")) && On(value)) WalkHooks();
     if (const int r = WalkLive(key, value)) return r;
     return tp::ApplyLive(key, value);
 }
@@ -49,7 +54,7 @@ int ApplyLive(const char* key, const char* value) {
 
 // The controller plugin (DS2Controller.asi) walks with this: a stick, x to the right and y forward, -1 to 1, again at least every 300 ms while it is held.
 extern "C" __declspec(dllexport) void DS2MovementStick(float x, float y) {
-    if (x || y) widescreen::movement::ConnectFrame();
+    if (x || y) widescreen::movement::ConnectFrame(), widescreen::movement::WalkHooks();
     widescreen::movement::SetPad(x, y);
 }
 // The right stick turns the camera behind the hero, x to the right and y up; 0 = that camera is off, the plugin turns the game's own then.

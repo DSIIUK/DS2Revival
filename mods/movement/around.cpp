@@ -87,6 +87,24 @@ bool Sees(Go hero, Go other) {
     Mind const mind = MindOf(hero);
     return !clear || !mind || !other || GuardedSight(clear, mind, other);
 }
+// Only walls and the ground count here (AIQuery::IsLosClear, 0x839d7b), as for a player who looks at the screen. The test above is the one before a blow: there somebody who stands
+// between the two hides the enemy behind, and Tab stayed on the nearest enemy of a group.
+namespace {
+using View_t = bool(__fastcall*)(void*, void*, Go, Go);
+bool GuardedView(View_t f, void* query, Go a, Go b) {
+    __try {
+        return f(query, nullptr, a, b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ++ds2::party::g_groundFaults;
+        return false;
+    }
+}
+}  // namespace
+bool InView(Go hero, Go other) {
+    static auto const clear = Export<View_t>("?IsLosClear@AIQuery@@QBE_NPBVGo@@0@Z");
+    void* const query = One("?FUBI_GetClassSingleton@AIQuery@@CAPAV1@XZ");
+    return !clear || !query || !hero || !other || GuardedView(clear, query, hero, other);
+}
 
 Goid NextEnemy(Go hero, Goid chosen, bool back) {
     static std::vector<Goid> round;   // the ones this run of presses had
@@ -104,7 +122,7 @@ Goid NextEnemy(Go hero, Goid chosen, bool back) {
     const bool seen = hero && PosOf(hero, &pos) && CameraYaw(pos.node(), &look);
     std::vector<Goid> view, rest;
     for (const Thing& t : Around(hero, 25))
-        if (t.kind == Thing::Enemy && Sees(hero, FromId(t.id))) {
+        if (t.kind == Thing::Enemy && InView(hero, FromId(t.id))) {
             if (!seen || std::fabs(Wrap(t.yaw - look)) <= 60 * kDeg) view.push_back(t.id);
             else if (rest.empty() || t.metres < 10) rest.push_back(t.id);
         }
@@ -117,7 +135,7 @@ Goid NextEnemy(Go hero, Goid chosen, bool back) {
     return view.empty() ? nullptr : chosen;
 }
 
-std::string Near(Go hero, float radius) {   // one per line: goid kind metres degrees-from-the-facing template
+std::string Near(Go hero, float radius) {   // goid kind metres degrees-to-the-right-of-the-facing template;
     static auto const name = Export<const char*(__fastcall*)(const void*, void*)>("?GetTemplateName@Go@@QBEPBDXZ");
     static const char* const kKind[] = {"enemy", "person", "object", "item"};
     std::string r;
@@ -129,8 +147,8 @@ std::string Near(Go hero, float radius) {   // one per line: goid kind metres de
         char b[160];
         Go const go = FromId(t.id);
         const char* const n = name && go ? name(go, nullptr) : "";
-        sprintf_s(b, "%08lX %s %.1f %.0f %.80s%s;", reinterpret_cast<unsigned long>(t.id), kKind[t.kind], t.metres, Wrap(t.yaw - face) / kDeg, n && Readable(n, 1) ? n : "",
-                  t.kind == Thing::Enemy && !Sees(hero, go) ? " hidden" : "");
+        sprintf_s(b, "%08lX %s %.1f %.0f %.80s%s;", reinterpret_cast<unsigned long>(t.id), kKind[t.kind], t.metres, -Right() * Wrap(t.yaw - face) / kDeg, n && Readable(n, 1) ? n : "",
+                  t.kind != Thing::Enemy ? "" : !InView(hero, go) ? " hidden" : !Sees(hero, go) ? " behind" : "");
         if (r.size() + std::strlen(b) > 900) break;
         r += b;
     }

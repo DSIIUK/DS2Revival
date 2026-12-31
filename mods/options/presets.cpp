@@ -163,6 +163,7 @@ bool InUse(const gen::Preset& p) {
 const char* ActionGrey(int row) {
     if (IsLeave(row)) return LeaveGrey(row);
     if (IsHeroButton(row)) return HeroGrey();
+    if (IsFeedback(row)) return nullptr;
     bool save;
     const int n = Own(row, &save);
     return n && !save && !Exists(File(n)) ? T("Nothing is saved here yet.") : nullptr;
@@ -171,6 +172,7 @@ const char* ActionGrey(int row) {
 std::string ActionText(int row) {
     if (IsLeave(row)) return LeaveText(row);
     if (IsHeroButton(row)) return T("Open");
+    if (IsFeedback(row)) return T("Open page");
     bool save;
     const int n = Own(row, &save);
     if (row == g_back.row) return T("Undo");
@@ -192,7 +194,7 @@ std::string ActionLead(int row) {
 
 std::string ActionNote(int row) {
     if (IsLeave(row)) return LeaveNote(row);
-    if (IsHeroButton(row)) return "";
+    if (IsHeroButton(row) || IsFeedback(row)) return "";
     if (g_full == row) return T("Press again to use it.");
     if (g_undone == row) return T("Undone: your own settings are back.");
     if (g_replace == row) return T("Press again to replace the saved preset.");

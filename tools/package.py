@@ -87,7 +87,7 @@ Hero portraits are rendered at the higher resolution. Without DS2Revival-HD.zip,
 
 Playing together
 ----------------
-Open Multiplayer and choose Internet or LAN. For Internet play, create a Revival account or sign in with an existing one. A relay helps players behind routers. Use the same edition and gameplay mods as your party. See https://dsii.uk/hosting for hosting help.
+Open Multiplayer and choose Internet or LAN. For Internet play, create a Revival account or sign in with an existing one. A relay helps players behind routers. Use the same edition and gameplay mods as your party. See https://dsii.uk/install#firewall for help with hosting.
 
 The MMO (early test)
 --------------------

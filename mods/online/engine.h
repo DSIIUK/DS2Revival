@@ -24,7 +24,7 @@ template <class T> T Rd(const void* p, int off) {
 }
 
 // World states (names: tools/ds2state.py). The slot holds WorldState*; +0x1c the current state, +0x24 the requested one.
-enum : int { kWsMainMenu = 5, kWsLoadMap = 7, kWsLoadingSave = 12, kWsGameEnded = 17, kWsMovie = 18, kWsTeleport = 19, kWsNis = 20, kWsSpMainMenu = 21, kWsSpIngame = 29,
+enum : int { kWsMainMenu = 5, kWsLoadMap = 7, kWsLoadingMap = 8, kWsLoadingSave = 12, kWsGameEnded = 17, kWsMovie = 18, kWsTeleport = 19, kWsNis = 20, kWsSpMainMenu = 21, kWsSpIngame = 29,
               kWsProvider = 33, kWsInternet = 34, kWsLobby = 36, kWsMpIngame = 42 };
 int WorldState();
 int PendingState();

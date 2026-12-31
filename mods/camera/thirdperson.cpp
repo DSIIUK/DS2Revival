@@ -521,7 +521,7 @@ bool g_both = false;   // both buttons held in the world: run forward (tp::BothB
 void* g_uiGame = nullptr;
 DWORD g_targetId = 0;   // the selected target's goid (0 = none); the goid, not a pointer: the Go may die
 bool g_autoAttack = false;
-DWORD g_autoAt = 0, g_autoStart = 0;
+DWORD g_autoAt = 0;
 ds2::party::AttackAgain g_again;   // for a player who joined
 int g_clicks = 0, g_looks = 0;
 
@@ -590,8 +590,10 @@ void* PickGo() {
 }
 
 DWORD g_testHover = 0;   // harness: pretend the pointer is over this goid (DS2MovementTestClick)
+bool g_testNothing = false;   // ... or over nothing
 
 void* HoverGo() {
+    if (g_testNothing) return nullptr;
     if (g_testHover && g_resolveGo) return g_resolveGo(reinterpret_cast<const void*>(static_cast<uintptr_t>(g_testHover)), nullptr);
     if (void* go = PickGo()) return go;
     BYTE* db = static_cast<BYTE*>(g_goDb ? g_goDb() : nullptr);
@@ -649,15 +651,14 @@ bool IssueAttack(DWORD id, const char** how) {
 }
 
 ds2::party::Goid g_autoHero = nullptr;   // who attacks: another member of the party does not go on with it
-void StartAttack(DWORD id) {
-    const char* how = "";
-    bool ok = IssueAttack(id, &how);
-    g_autoAttack = ok;
+bool g_struck = false;                   // the attack was ordered at least once since it was armed
+bool g_fighting = false;                 // a walking key is held towards the enemy within reach: the hero stands and fights
+void ArmAttack() {
+    g_autoAttack = true;
     g_autoHero = ds2::party::IdOf(ds2::party::Hero());
-    g_autoAt = GetTickCount() + 500;
-    g_autoStart = GetTickCount();
-    g_again.Ordered(g_autoStart);
-    ds2::log().Write("thirdperson: attack goid %08lX via %s accepted=%d (auto-attack %s)", id, how, ok ? 1 : 0, ok ? "on" : "off");
+    g_autoAt = GetTickCount();
+    g_struck = false;
+    ds2::log().Write("thirdperson: auto-attack armed on goid %08lX", g_targetId);
 }
 
 // A power of the power bar waits for its place or its target (UICommands::IsActiveSkillMode).
@@ -668,51 +669,64 @@ bool PowerArmed() {
     return ui && armed && armed(ui, nullptr);
 }
 
-// Auto-attack: re-issue while the hero is idle; stop when the target is gone, or the hero does something else (WASD / a click walk).
+// How far the attack reaches from here, in metres: the game's own distance for the weapon or spell in hand and the size of the enemy, and half a metre that the attack order walks itself.
+float Reach(void* hero, void* go) {
+    static auto const ideal = Export<float(__fastcall*)(void*, void*, const void*)>("?GetIdealAttackDistance@GoMind@@QBEMPBVGo@@@Z");
+    void* const mind = ds2::party::MindOf(hero);
+    return mind && ideal && go ? ideal(mind, nullptr, go) + 0.5f : 0.0f;
+}
+// The game's look between the two says no for single moments in the middle of a fight, so it counts only for the start of one (`sight`), and not right in front of the enemy.
+bool InReach(void* hero, void* go, bool sight = true, float more = 0) {
+    ds2::party::Pos a, b;
+    if (!ds2::party::PosOf(hero, &a) || !ds2::party::PosOf(go, &b)) return false;
+    return ds2::party::Distance(a, b) < Reach(hero, go) + more && (!sight || ds2::party::Distance(a, b) < 0.6f * Reach(hero, go) || widescreen::movement::Sees(hero, go));
+}
+
+// The automatic attack, as in World of Warcraft: a right click on an enemy arms it (the outline blinks), the player does the walking, and whenever the enemy is within reach the hero strikes.
+// It ends with the enemy, when another member of the party is chosen, when the target is dropped (a left click on the ground) or left far behind.
+constexpr float kForgetMetres = 40.0f;
+const char* g_autoWaits = "off";   // what it waits for (`mv auto`)
+void EndAuto(const char* why) {
+    g_autoAttack = false;
+    g_autoWaits = "off";
+    ds2::log().Write("thirdperson: auto-attack ends (%s)", why);
+}
+
 void AutoStep() {
     if (!g_autoAttack) return;
-    void* go = TargetGo();
-    void* hero = ds2::party::Hero();
-    if (!Scheme() || !go || !Alive(go) || !hero) {
-        g_autoAttack = false;
-        ds2::log().Write("thirdperson: auto-attack ends (%s)", !go || !Alive(go) ? "the target is gone" : "third person is off");
-        return;
-    }
-    if (ds2::party::IdOf(hero) != g_autoHero) {
-        g_autoAttack = false;
-        ds2::log().Write("thirdperson: auto-attack ends (another member of the party was chosen)");
-        return;
-    }
-    DWORD now = GetTickCount();
+    void* const go = TargetGo();
+    void* const hero = ds2::party::Hero();
+    if (!Scheme() || !go || !Alive(go) || !hero) return EndAuto(!go || !Alive(go) ? "the target is gone" : "third person is off");
+    if (ds2::party::IdOf(hero) != g_autoHero) return EndAuto("another member of the party was chosen");
+    const DWORD now = GetTickCount();
     if (PowerArmed()) {   // the order to attack would use the power on this target
+        g_autoWaits = "a power is armed";
         g_autoAt = now + 300;
         return;
     }
-    if (!ds2::party::ServerLocal()) {   // The auto-attack still ends with the target (dead or gone), a walking key (MovementKey) or a left click on the ground (the target is cleared).
-        if (!g_again.Due(hero, now)) return;
-        const char* how = "";
-        bool ok = IssueAttack(g_targetId, &how);
-        g_again.Ordered(now);
-        if (!ok) g_autoAttack = false;
-        ds2::log().Write("thirdperson: auto-attack re-issued (joined, the hero stands) via %s accepted=%d", how, ok ? 1 : 0);
+    ds2::party::Pos a, b;
+    if (ds2::party::PosOf(hero, &a) && ds2::party::PosOf(go, &b) && ds2::party::Distance(a, b) > kForgetMetres) {
+        EndAuto("the target is far away");
+        g_targetId = 0;
         return;
     }
-    if (static_cast<LONG>(now - g_autoAt) < 0) return;
+    const auto wait = [](const char* what) { g_autoWaits = what; };
+    if (static_cast<LONG>(now - g_autoAt) < 0) return wait("the last order is new");
+    if (!InReach(hero, go)) return wait(InReach(hero, go, false) ? "out of sight" : "out of reach");
+    if (widescreen::movement::Walking() && !g_fighting) return wait("the hero walks");   // the player walks past or away
+    const bool host = ds2::party::ServerLocal();
+    if (host ? !ds2::party::Idles(ds2::party::Job(hero)) && !g_fighting : g_struck && !g_again.Due(hero, now)) return wait("another job");
+    if (host && ds2::party::Occupied(hero)) return wait("a fight goes on");
+    if (!widescreen::movement::SwingOver()) return wait("the swing is not over");   // the game calls a hero idle at times while the swing still plays: a new order would cut it and start the next one early
+    const char* how = "";
+    const std::string was = std::string(ds2::party::Job(hero)) + " " + ds2::party::Chore(hero) + " " + widescreen::movement::SwingState();
+    const bool ok = IssueAttack(g_targetId, &how);
+    g_struck = true;
+    g_autoWaits = "nothing";
     g_autoAt = now + 300;
-    void* mind = g_getMind ? g_getMind(hero, nullptr) : nullptr;
-    int job = mind && g_jobOf ? g_jobOf(mind, nullptr) : -1;
-    const char* n = job >= 0 && g_jobName ? g_jobName(job) : "?";
-    if (std::strstr(n, "move") || std::strstr(n, "slide")) {
-        g_autoAttack = false;
-        ds2::log().Write("thirdperson: auto-attack ends (the hero was ordered elsewhere: %s)", n);
-        return;
-    }
-    if (!std::strcmp(n, "jat_fidget") || !std::strcmp(n, "jat_invalid")) {
-        const char* how = "";
-        bool ok = IssueAttack(g_targetId, &how);
-        if (!ok) g_autoAttack = false;
-        ds2::log().Write("thirdperson: auto-attack re-issued (hero was %s) via %s accepted=%d", n, how, ok ? 1 : 0);
-    }
+    g_again.Ordered(now);
+    if (!ok) return EndAuto("the game refused the order");
+    ds2::log().Detail("thirdperson: auto-attack strikes via %s (%s)", how, was.c_str());
 }
 
 void StartLook(Button& b) {
@@ -742,6 +756,17 @@ void EndLook(Button& b) {
     ds2::log().Write("thirdperson: %s button: look off (pointer was %d,%d at the end, put back to %d,%d)", b.name, bx, by, b.x, b.y);
 }
 
+// The player let go of the enemy: the order to attack goes on by itself in the game, so the hero has to be stopped as well.
+void StopFight() {
+    void* const hero = ds2::party::Hero();
+    widescreen::movement::SwingDrop();
+    if (!hero || !g_struck || ds2::party::IdOf(hero) != g_autoHero) return;
+    g_struck = false;
+    if (ds2::party::ServerLocal() && !ds2::party::Occupied(hero)) return;   // it does something else by now
+    widescreen::movement::SwingCut(hero);
+    ds2::party::OrderStop(hero);
+}
+
 void Click(Button& b) {
     ++g_clicks;
     if (PowerArmed() && g_uiGame && g_left.down && g_right.down) {
@@ -762,9 +787,14 @@ void Click(Button& b) {
                      go && HeroMind() && g_isEnemy && g_isEnemy(HeroMind(), nullptr, go) ? 1 : 0, ServerLocal() ? 1 : 0);
     if (&b == &g_left) {
         if (!go) {
+            const bool fought = g_autoAttack;
             if (g_targetId) SetTarget(nullptr);
+            if (fought) StopFight();
         } else if (hostile || actor) {
+            const bool goes_on = g_autoAttack && hostile;
+            if (g_autoAttack && !hostile) StopFight();
             SetTarget(go);   // select only: no move, no attack, no talk
+            g_autoAttack = goes_on;   // (an automatic attack that runs goes over to the new enemy)
         } else {
             // an item or usable object: the game's own left-click order, context_action$ (pick up, open, use) on that goid
             bool ok = IssueContext(id);
@@ -772,15 +802,15 @@ void Click(Button& b) {
         }
     } else {
         if (go && hostile) {
-            SetTarget(go);
-            StartAttack(id);
+            const bool again = g_autoAttack && id == g_targetId;   // (a second click on the same enemy changes nothing)
+            if (!again) SetTarget(go), ArmAttack();
         } else if (go) {
             bool ok = IssueSelection(id);
             bool viaContext = false;
             if (!ok) ok = viaContext = IssueContext(id);
             ds2::log().Write("thirdperson: action on goid %08lX: %s accepted=%d", id, viaContext ? "context_action$ (selection_action$ refused it)" : "selection_action$", ok ? 1 : 0);
         } else if (g_targetId && TargetGo() && Alive(TargetGo())) {
-            StartAttack(g_targetId);
+            if (!g_autoAttack && Hostile(TargetGo())) ArmAttack();
         }
     }
 }
@@ -789,7 +819,8 @@ void Click(Button& b) {
 // (hover, press / release hooks) is exercised by real harness clicks; this is for the cases a test cannot aim at (a moving clone, an NPC behind a fence).
 void TestClick(DWORD goid, bool right) {
     if (!Scheme()) return;
-    g_testHover = goid ? goid : 0;
+    g_testHover = goid;
+    g_testNothing = !goid;
     Button& b = right ? g_right : g_left;
     if (!g_uiGame) {
         static auto game = Export<Singleton_t>("?FUBI_GetClassSingleton@UIGame@@CAPAV1@XZ");
@@ -797,6 +828,7 @@ void TestClick(DWORD goid, bool right) {
     }
     Click(b);
     g_testHover = 0;
+    g_testNothing = false;
 }
 
 // Both buttons held (either order): the second press fires no click and the first one's click is cancelled; the camera goes into mouse-look (the hero's facing follows it, as for
@@ -929,6 +961,7 @@ void* OutlinedGo(DWORD* id) {
 
 // Broken World, where the hover update is not found: the outline's own bit is set and cleared here. Both games keep it in the same place: Go::IsMouseShadowed (0x4f4c4f in the
 // base game, 0x502edf in Broken World) is the same `mov al,[ecx+0C1h]; shr al,7; ret`, which is checked before the first use.
+void Hide();
 void OutlineByBit() {
     static DWORD marked = 0;
     static int usable = -1;
@@ -949,6 +982,23 @@ void OutlineByBit() {
         marked = 0;
     }
     if (go) static_cast<BYTE*>(go)[0xc1] |= 0x80, marked = id;
+    Hide();
+}
+
+// While the automatic attack is armed the outline blinks: 0.4 s there, 0.25 s not. The bit is only hidden between the engine's own update and the end of the picture (Unhide), because the
+// update takes a listed Go without it for a new one and lists it twice.
+DWORD g_blinked = 0;
+bool BlinkOff() { return g_autoAttack && !g_padFocus && GetTickCount() % 650 >= 400; }
+void Hide() {
+    BYTE* const go = BlinkOff() ? static_cast<BYTE*>(TargetGo()) : nullptr;
+    if (!go || !Readable(go, 0xd0) || !(go[0xc1] & 0x80)) return;
+    go[0xc1] &= 0x7f;
+    g_blinked = g_targetId;
+}
+void Unhide() {
+    BYTE* const go = g_blinked && g_resolveGo ? static_cast<BYTE*>(g_resolveGo(AsGoid(g_blinked), nullptr)) : nullptr;
+    g_blinked = 0;
+    if (go && Readable(go, 0xd0)) go[0xc1] |= 0x80;
 }
 
 void ReapplyOutline(void* db) {
@@ -974,8 +1024,10 @@ void ReapplyOutline(void* db) {
 }
 
 void* __fastcall HookHoverUpdate(void* db, void* edx) {
+    Unhide();
     void* r = g_hoverOrig(db, edx);
     ReapplyOutline(db);
+    Hide();
     return r;
 }
 
@@ -1143,6 +1195,38 @@ Thunk_t HookThunk(DWORD at, Thunk_t hook, const char* what) {
     return reinterpret_cast<Thunk_t>(ds2::Detour(at, expect, 7, reinterpret_cast<void*>(hook), what));
 }
 
+// ---- the edge of the window ------------------------------------------------------------------------------------
+// The game turns (left, right) and tilts (top, bottom) its camera while the pointer is on the window's edge. Behind the hero the walk follows the view, so with W held the hero ran in a
+// circle. World of Warcraft has nothing of the kind. The game's two functions (UIGame, src/ui/ui_game_edge_46ba32.cpp) still run, but are told that the edge is switched off for this
+// moment: that also ends a turn that is under way. The player's own setting ("screen_edge_tracking") is not touched.
+using Edge_t = void(__fastcall*)(BYTE* ui, void*);
+Edge_t g_edgeSides = nullptr, g_edgeTop = nullptr;
+constexpr size_t kEdgeSides = 0x4DE, kEdgeTop = 0x4DF;   // UIGame: the pointer turns the camera at the sides, tilts it at the top and bottom
+
+void Edge(Edge_t original, BYTE* ui, size_t flag) {
+    if (!Scheme() || !ui[flag]) return original(ui, nullptr);
+    ui[flag] = 0;
+    original(ui, nullptr);
+    ui[flag] = 1;
+}
+void __fastcall HookEdgeSides(BYTE* ui, void*) { Edge(g_edgeSides, ui, kEdgeSides); }
+void __fastcall HookEdgeTop(BYTE* ui, void*) { Edge(g_edgeTop, ui, kEdgeTop); }
+
+void InstallEdge() {
+    static const BYTE kHead[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C};
+    const DWORD sides = ds2::FindUnique("55 8B EC 83 EC 0C 53 D9 E8 56 8B F1 D8 A6 C4 04 00 00 51"), top = ds2::FindUnique("55 8B EC 83 EC 0C 53 D9 E8 56 8B F1 D8 A6 C8 04 00 00 51");
+    const auto asks = [](DWORD at, BYTE flag) {   // cmp [esi+flag], bl: the switch this function looks at
+        const BYTE want[6] = {0x38, 0x9E, flag, 0x04, 0x00, 0x00};
+        return at && std::memcmp(reinterpret_cast<const void*>(at + 99), want, sizeof(want)) == 0;
+    };
+    if (!asks(sides, 0xDE) || !asks(top, 0xDF)) {
+        ds2::log().Write("SKIP thirdperson: the camera at the window's edge was not found in this game (%08lX %08lX): the edge still turns the view behind the hero", sides, top);
+        return;
+    }
+    g_edgeSides = reinterpret_cast<Edge_t>(ds2::Detour(sides, kHead, sizeof(kHead), reinterpret_cast<void*>(HookEdgeSides), "thirdperson: the window's sides do not turn the view behind the hero"));
+    g_edgeTop = reinterpret_cast<Edge_t>(ds2::Detour(top, kHead, sizeof(kHead), reinterpret_cast<void*>(HookEdgeTop), "thirdperson: the window's top and bottom do not tilt the view behind the hero"));
+}
+
 void InstallMouse() {
     g_shell = Export<Singleton_t>("?FUBI_GetClassSingleton@UIShell@@CAPAV1@XZ");
     g_goDb = Export<Singleton_t>("?FUBI_GetClassSingleton@GoDb@@CAPAV1@XZ");
@@ -1182,6 +1266,7 @@ void InstallMouse() {
         return;
     }
     InstallOutline();
+    InstallEdge();
     g_left.down = HookThunk(ld, HookLeftDown, "thirdperson: left button press");
     g_left.up = HookThunk(lu, HookLeftUp, "thirdperson: left button release");
     g_right.down = HookThunk(rd, HookRightDown, "thirdperson: right button press");
@@ -1432,10 +1517,58 @@ bool Behind() { return g_wanted && (g_state == In || g_state == On) && !photo::A
 bool Looking() { return Scheme() && g_right.look; }
 bool BothButtons() { return Scheme() && g_both; }
 
-void MovementKey() {
-    if (!g_autoAttack) return;
-    g_autoAttack = false;
-    ds2::log().Detail("thirdperson: auto-attack ends (the player walks)");
+bool PowerReady() { return PowerArmed(); }
+void EndOfPicture() { if (!g_hoverOrig) Unhide(); }
+
+// The player walks in direction `yaw` (an angle in the node of `pos`): towards the enemy of the automatic attack and within reach of it? Then the hero stands and fights.
+bool Fights(void* hero, const ds2::party::Pos& pos, float yaw) {
+    void* const go = g_autoAttack && !PowerArmed() ? TargetGo() : nullptr;
+    ds2::party::Pos at;
+    float x = 0, z = 0;
+    // No swing for a while although the enemy looks near enough: it cannot be reached from here, and the player walks on for a moment.
+    constexpr DWORD kTry = 700, kWayRound = 2500, kWalkOn = 1000;
+    // With something thin between the two the game's attack walks the hero round it, a little out of reach or to the enemy's side. The player still holds the same key then.
+    constexpr float kStep = 1.5f;
+    constexpr DWORD kPause = 300;
+    static DWORD since = 0, swung = 0, walkOn = 0;
+    static ds2::party::Pos stood{}, began{};
+    static float beganYaw = 0;
+    const DWORD now = GetTickCount();
+    const bool fought = g_fighting;
+    g_fighting = false;
+    if (walkOn && now - walkOn < kWalkOn) return false;
+    walkOn = 0;
+    const auto leave = [&](const char* why) {
+        if (fought) ds2::log().Detail("thirdperson: the hero leaves the fight (%s): %.2f m, reach %.2f, in sight %d, %.0f degrees off", why, std::sqrt(x * x + z * z), Reach(hero, go),
+                                      go && widescreen::movement::Sees(hero, go), ds2::party::Wrap(std::atan2(x, z) - yaw) / ds2::party::kDeg);
+        return false;
+    };
+    if (!go || !Alive(go) || !ds2::party::PosOf(go, &at) || !ds2::party::Between(pos, at, &x, &z)) return leave("no enemy");
+    // (Between two swings the hero stands idle for a moment. With people in the way the game had led him to the far side of the enemy, and there he ran on after a single blow.)
+    const bool attacks = fought && (ds2::party::Occupied(hero) || now - swung < kPause);
+    if (!InReach(hero, go, !fought, attacks ? kStep : 0)) return leave("out of reach");
+    const auto off = [yaw](float a) { return std::fabs(ds2::party::Wrap(a - yaw)) >= 60.0f * ds2::party::kDeg; };
+    float same = 0;
+    if (off(std::atan2(x, z)) && !(attacks && ds2::party::YawInNode(beganYaw, began, pos.node(), &same) && !off(same))) return leave("another direction");
+    if (!fought) began = pos, beganYaw = yaw;
+    if (!fought || widescreen::movement::Swinging()) since = swung = now, stood = pos;
+    else if (ds2::party::Distance(stood, pos) > 0.1f) since = now, stood = pos;
+    if (now - since > kTry || now - swung > kWayRound) {
+        walkOn = now ? now : 1;
+        return leave("no swing");
+    }
+    return g_fighting = true;
+}
+void NotFighting() { g_fighting = false; }
+std::string AutoState() {
+    void* const hero = ds2::party::Hero();
+    void* const go = g_autoAttack ? TargetGo() : nullptr;
+    ds2::party::Pos a, b;
+    char line[200];
+    sprintf_s(line, "auto on=%d waits for: %s | %.2f m, reach %.2f, in sight %d, job %s", g_autoAttack, g_autoWaits,
+              go && hero && ds2::party::PosOf(hero, &a) && ds2::party::PosOf(go, &b) ? ds2::party::Distance(a, b) : 0.0f, Reach(hero, go), go && widescreen::movement::Sees(hero, go),
+              hero ? ds2::party::Job(hero) : "");
+    return line;
 }
 
 // camera.cpp, every update of the main camera: widened limits while third person is on (widen only; the interface's own cameras keep the game's).
@@ -1993,10 +2126,14 @@ bool OnKey(int vk, bool down, bool repeat) {
     if (vk == g_key) {
         Toggle();
     } else {
-        if (!Targeting() || (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)) return false;
-        const ds2::party::Goid next = widescreen::movement::NextEnemy(ds2::party::Hero(), g_targetId ? AsGoid(g_targetId) : nullptr, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        if (!Targeting() || widescreen::movement::Modifier(VK_CONTROL) || widescreen::movement::Modifier(VK_MENU)) return false;
+        const ds2::party::Goid next = widescreen::movement::NextEnemy(ds2::party::Hero(), g_targetId ? AsGoid(g_targetId) : nullptr, widescreen::movement::Modifier(VK_SHIFT));
         if (void* const go = next && g_resolveGo ? g_resolveGo(next, nullptr) : nullptr)
-            if (GoidValue(go) != g_targetId) SetTarget(go);
+            if (GoidValue(go) != g_targetId) {
+                const bool goes_on = g_autoAttack;
+                SetTarget(go);
+                g_autoAttack = goes_on;
+            }
     }
     ours = vk;
     return true;

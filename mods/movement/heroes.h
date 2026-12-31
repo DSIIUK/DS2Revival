@@ -307,6 +307,100 @@ inline bool Line(Go go, const Pos& to, Pos* end) {
     return true;
 }
 
+// Can this character stand at a place? The game's own answer (GoBody::IsPositionWalkable, src/go/go_body.cpp): walkable ground within a metre of that height, and nothing that blocks it.
+using Walkable_t = bool(__fastcall*)(void* body, void* edx, const Pos* at);
+inline bool GuardedWalkable(Walkable_t f, void* body, const Pos* at) {
+    __try {
+        return f(body, nullptr, at);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ++g_groundFaults;
+        return false;
+    }
+}
+inline bool Walkable(Go go, const Pos& at) {
+    static auto const f = Export<Walkable_t>("?IsPositionWalkable@GoBody@@QBE_NABUSiegePos@@@Z");
+    static auto const body = Export<Obj>("?GetBody@Go@@QAEPAVGoBody@@XZ");
+    void* const b = go && body ? body(go, nullptr) : nullptr;
+    return !f || !b || GuardedWalkable(f, b, &at);
+}
+
+// The same, with the place set down on its ground. The line test begun at the place itself, with a goal two centimetres on, answers with that goal when the place is walkable. (Both ways:
+// two centimetres can cross into the next ground cell.)
+using Between_t = bool(__fastcall*)(void* finder, void* edx, const Pos* from, const Pos* to, int flags, Pos* end);
+inline bool GuardedBetween(Between_t f, void* finder, const Pos* from, const Pos* to, int flags, Pos* end) {
+    __try {
+        return f(finder, nullptr, from, to, flags, end);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ++g_groundFaults;
+        return false;
+    }
+}
+inline int GroundFlags(Go go) {   // the kinds of ground this character may walk on
+    static auto const body = Export<Obj>("?GetBody@Go@@QAEPAVGoBody@@XZ");
+    static auto const f = Export<int(__fastcall*)(void*, void*)>("?GetTerrainMovementPermissions@GoBody@@QBE?AW4eLogicalNodeFlags@siege@@XZ");
+    void* const b = go && body ? body(go, nullptr) : nullptr;
+    return b && f ? f(b, nullptr) : 0;
+}
+// The game's line test takes the step as three numbers and does not turn them when the place lies on another terrain node: on a node that is turned the other way the two centimetres come
+// back in another direction (measured: 2.8 or 4.0 cm beside the goal). The question is then asked again in that node's own space. Without this every border between two nodes that are turned
+// differently was a wall, and those are nearly everywhere.
+// why (the harness): f no line from there, e its end is elsewhere, w not walkable.
+inline bool Stands(Go go, const Pos& at, int flags, Pos* on, char* why = nullptr) {
+    static auto const f = Export<Between_t>("?FindLinePath@WorldPathFinder@@QAE_NABUSiegePos@@0W4eLogicalNodeFlags@siege@@AAU2@@Z");
+    void* const finder = One("?FUBI_GetClassSingleton@WorldPathFinder@@CAPAV1@XZ");
+    if (!f || !finder) return false;
+    char no = 'f';
+    for (float step : {0.02f, -0.02f}) {
+        Pos from = at, end;
+        bool there = false;
+        for (int asked = 0; asked < 2 && !there; ++asked) {
+            Pos next = from;
+            next.v[0] += step;
+            std::memset(&end, 0, sizeof(end));
+            if (!GuardedBetween(f, finder, &from, &next, flags, &end)) break;
+            there = Distance(end, next) < 0.01f;
+            if (there) break;
+            no = 'e';
+            if (!std::memcmp(from.node(), end.node(), 0x18) || !ToNode(&from, end.node())) break;
+        }
+        if (!there) continue;
+        Pos exact = at;   // back by the two centimetres: a route along points beside the line turns the hero by up to 5 degrees at each of them
+        if (!ToNode(&exact, end.node())) exact = end;
+        exact.v[1] = end.v[1];
+        *on = exact;
+        if (Walkable(go, exact)) return true;
+        no = 'w';
+        break;
+    }
+    if (why) *why = no;
+    return false;
+}
+// How far the straight line from here is really free, looked at every 0.15 m; `each` gets the places on their ground. The line test alone (Line) goes from the middle of one ground cell to the
+// middle of the next, up to 45 degrees to the side: it comes round a rock or a gap and tells the far side as reached. A hero sent straight there walks through it.
+template <class Each>
+inline float FreeAlong(Go go, const Pos& from, float yaw, float metres, int flags, Each each) {
+    constexpr float kFine = 0.15f, kStepUp = 0.45f;   // a single place that fails is a seam between two ground cells
+    Pos here;
+    if (!flags) return metres;
+    const bool lost = !Stands(go, from, flags, &here);   // already on ground nobody can stand on (thrown there, say): then a metre of it does not hold the hero back
+    float height = from.v[1], good = 0;
+    int missed = 0;
+    for (float m = kFine; m < metres; m += kFine) {
+        Pos at = Ahead(from, yaw, m), on;
+        at.v[1] = height;
+        Pos seen;
+        const bool stands = Stands(go, at, flags, &on) && (seen = on, ToNode(&seen, from.node())) && std::fabs(seen.v[1] - height) < kStepUp * (missed + 1);
+        if (!stands) {
+            if (++missed > 1 && !(lost && good == 0 && m < 1.0f)) return good;
+            continue;
+        }
+        missed = 0;
+        good = m, height = seen.v[1];
+        each(m, on);
+    }
+    return missed ? good : metres;
+}
+
 // Is there walkable ground at this place? On a joiner: can `from` walk there in a straight line?
 inline bool Ground(Go from, const Pos& at, Pos* out) {
     if (ServerLocal()) return HostGround(at, out);
@@ -320,10 +414,12 @@ inline bool Ground(Go from, const Pos& at, Pos* out) {
 // Requests to the machine that runs the game: the same for a host and for a player who joined. Given to the mind and not through the click commands
 // (commands.skrit): those also speak the hero's "order_move" line at every call.
 constexpr int kClear = 5, kUser = 1;   // eQPlace QP_CLEAR, eActionOrigin AO_USER: what a click gives
+// The tolerance of the order, in metres, tells the machine that runs the game to try the straight way first (route.cpp). A click gives 0.
+constexpr float kStraight = 0.0011f;
 inline bool OrderMove(Go go, const Pos& to) {
-    static auto const f = Export<bool(__fastcall*)(void*, void*, const void*, int, int)>("?RSMove@GoMind@@QAE_NABUSiegePos@@W4eQPlace@@W4eActionOrigin@@@Z");
+    static auto const f = Export<bool(__fastcall*)(void*, void*, const void*, int, int, float)>("?RSMove@GoMind@@QAE_NABUSiegePos@@W4eQPlace@@W4eActionOrigin@@M@Z");
     Mind const m = MindOf(go);
-    return m && f && f(m, nullptr, &to, kClear, kUser);
+    return m && f && f(m, nullptr, &to, kClear, kUser, kStraight);
 }
 inline void OrderStop(Go go) {
     static auto const f = Export<void(__fastcall*)(void*, void*, int)>("?RSStop@GoMind@@QAEXW4eActionOrigin@@@Z");

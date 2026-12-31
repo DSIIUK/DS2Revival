@@ -12,8 +12,9 @@ void Stop();
 
 int Shown();                 // how many ghosts stand in this world now
 
-// For the world events (shared.cpp), which make things in the world the same way.
+// For the world events (shared.cpp) and the service's own people (people.cpp), who come into the world the same way.
 const void* Monster(const char* model, uint32_t node, float x, float y, float z);      // an ordinary enemy at that place; nullptr: its ground is not loaded, or no such template
+const void* Person(const char* model, uint32_t node, float x, float y, float z, float heading);      // somebody whom nobody can hurt, looking that way
 void Remove(const void* goid);
 void* Hero();
 

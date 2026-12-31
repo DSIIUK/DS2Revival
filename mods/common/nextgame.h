@@ -15,12 +15,13 @@
 
 namespace ds2 {
 
-// Is a key held while the game starts? Tests have no keyboard: DS2REVIVAL_HOLD="shift ctrl" stands in for it.
+// Is a key held while the game starts? Tests have no keyboard: DS2REVIVAL_HOLD="shift ctrl" stands in for it, and in a test game (DS2DEV_DOCS) the real one does not count: on
+// 2026-12-30 somebody typed a capital letter at this PC, and a test became the other game.
 inline bool HeldAtStart(int vk, const char* word) {
     char v[64];
     const DWORD n = GetEnvironmentVariableA("DS2REVIVAL_HOLD", v, sizeof(v));
     if (n && n < sizeof(v)) return std::strstr(v, word) != nullptr;
-    return GetAsyncKeyState(vk) < 0;
+    return !GetEnvironmentVariableA("DS2DEV_DOCS", nullptr, 0) && GetAsyncKeyState(vk) < 0;
 }
 
 namespace next {

@@ -4,13 +4,18 @@
 #include "awake.h"
 #include "character.h"
 #include "chat.h"
+#include "fair.h"
+#include "companions.h"
 #include "engine.h"
 #include "ghost.h"
+#include "people.h"
 #include "realm.h"
 #include "shared.h"
 #include "storage.h"
+#include "story.h"
 #include "world.h"
 #include "../common/d3dhub.h"
+#include "../common/menubox.h"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -48,7 +53,7 @@ constexpr const char* kPage = "multiplayer_provider";
 constexpr const char* kTpl = "ui:interfaces:frontend:multiplayer_provider:multiplayer_provider:";
 constexpr const char* kButton = "button_mmo";
 constexpr const char* kDesc = "desc_gamespy";   // the box text of the GameSpy bar also shows ours (a clone of it draws both texts, one over the other)
-constexpr const char* kAbout = "Meet the players who are in the online world now, with a copy of a character from your GameSpy Vault or with a new one. The original stays as it is.";
+constexpr const char* kAbout = "Beta: new, may go wrong. Tell us how it goes: dsii.uk/beta. Meet the players who are in the online world now, with a copy of a character from your GameSpy Vault or with a new one. The original stays as it is.";
 void* g_page;                // the interface the button was made in
 bool g_offer, g_four;        // the switch of Options > Revival; the page has four bars now
 struct Bar { int bar[4], text[4]; } g_own[3];          // where the page's own three bars and their words are (left, top, right, bottom)
@@ -116,7 +121,7 @@ void MakeButton() {
             to[2] = to[0] + eng::W(from), to[3] = to[1] + eng::H(from);
         }
     }
-    eng::Text(eng::ChildOf(kPage, b), "MMO");
+    eng::Text(eng::ChildOf(kPage, b), "MMO (Beta)");
     Arrange(true);
     LogDigest();
 }
@@ -164,6 +169,28 @@ void Open() {
     character::EmptyLobby();
     storage::Use(true);
     go(eng::Frontend());
+}
+
+// A word at the first way in: what the player may expect, and that we would like to hear from them. It stands in front of the sign-in. Once per PC: the save folder remembers the number of
+// the text, and another number shows it again to everybody.
+constexpr int kWelcomeNo = 1;
+constexpr wchar_t kWelcomeTitle[] = L"The MMO is an experiment";
+constexpr wchar_t kWelcome[] =
+    L"It is brand new, hardly tested, and made for fun. Things will go wrong, and progress may get lost.\n\n"
+    L"You play with a copy, so your own characters stay as they are.\n\n"
+    L"Please tell us how it goes, good or bad: dsii.uk/beta";
+void Welcome() {
+    static bool done;
+    if (done || !eng::InterfaceVisible("gamespy_profile_signin")) return;
+    done = true;
+    const std::string file = character::Folder() + "welcome.txt";
+    int seen = 0;
+    if (FILE* f = std::fopen(file.c_str(), "r")) { if (std::fscanf(f, "%d", &seen) != 1) seen = 0; std::fclose(f); }
+    if (seen >= kWelcomeNo) return;
+    const bool shown = ds2::menubox::Show(kWelcomeTitle, kWelcome);
+    ds2::log().Write(shown ? "mmo: welcome box shown" : "mmo: FAIL no welcome box here");
+    if (!shown) return;
+    if (FILE* f = std::fopen(file.c_str(), "w")) { std::fprintf(f, "%d\n", kWelcomeNo); std::fclose(f); }
 }
 
 bool Character(const char* m);
@@ -542,6 +569,7 @@ void InTheWorld() {
     const int ws = eng::WorldState();
     if (ws == eng::kWsMainMenu || ws == eng::kWsSpMainMenu) {
         shared::Stop();
+        people::Stop();
         ghosts::Stop();
         character::Private(false);
         if (void* fe = eng::Frontend()) eng::At<void(__thiscall*)(void*)>(kContinuePanel)(fe);
@@ -554,6 +582,7 @@ void InTheWorld() {
     }
     if (ws == eng::kWsLoadMap || ws == eng::kWsLoadingSave) {            // the player had the last save loaded again: the same way in as from the menu, at the same place
         shared::Stop();
+        people::Stop();
         ghosts::Stop();
         character::StartAt(g_place);
         Go(Loading);
@@ -561,7 +590,7 @@ void InTheWorld() {
     }
     if (ws != eng::kWsSpIngame) return;
     if (g_greeted && !g_early.empty()) {
-        for (const world::Msg& m : g_early) { world::In in(m.data); if (m.type == world::kEvent) shared::Event(in, g_nowRegion); else shared::Clock(in, g_clock); }
+        for (const world::Msg& m : g_early) { world::In in(m.data); if (m.type == world::kEvent) shared::Event(in, g_nowRegion); else if (m.type == world::kPerson) people::Person(in); else shared::Clock(in, g_clock); }
         g_early.clear();
     }
     if (world::Now() == world::Refused && !g_told) {
@@ -570,8 +599,11 @@ void InTheWorld() {
         eng::Message("You are no longer connected to the online world. " + world::Why() + "\n\n" + (g_from.Zero() ? g_name + " is saved on this PC: create it again at your next visit, and it comes back." : "Your character is saved on this PC and sent at your next visit."));
     }
     if (g_greeted && !g_news.empty()) { eng::Message(g_news); g_news.clear(); }
+    story::Tick();
+    companions::Tick();
     if (eng::SecondsSince(g_lastPlace) > 2) { g_lastPlace = eng::Ticks(); SendPlace(); }
     shared::Tick(g_nowRegion);
+    people::Tick(g_nowRegion);
     if (!g_respawn && InStage() > 1) { g_respawn = true; character::SafeRespawn(); }
     const double since = eng::SecondsSince(g_lastSave), due = g_saveMinutes * 60.0;
     if ((g_saveSoon && since > 5) || (due > 0 && since > due)) {
@@ -632,6 +664,7 @@ bool Exiting(const char* m) {
     SendPlace();
     Save(1);
     shared::Stop();
+    people::Stop();
     ghosts::Stop();
     if (windows) for (const LONGLONG t = eng::Ticks(); SendRest(1) && eng::SecondsSince(t) < 3; Sleep(10)) Messages();   // else it is sent at the next visit
     return false;                                                                                                             // the game goes on with it
@@ -656,6 +689,7 @@ void Messages() {
         case world::kRegionInfo: RegionInfo(in); break;
         case world::kPlayers: Players(in); break;
         case world::kEvent: if (g_stage == World && g_early.empty() && eng::WorldState() == eng::kWsSpIngame) shared::Event(in, g_nowRegion); else Later(m); break;
+        case world::kPerson: if (g_stage == World && g_early.empty() && eng::WorldState() == eng::kWsSpIngame) people::Person(in); else Later(m); break;
         case world::kClock: if (g_stage == World) shared::Clock(in, g_clock); else Later(m); break;
         default: break;
         }
@@ -738,12 +772,12 @@ void Tick() {
         if (g_stage == Choosing || g_stage == Fetching) { Abandon(world::Why()); return; }
     }
     switch (g_stage) {
-    case SigningIn: if (ws == eng::kWsLobby) Go(Choosing); else if (ws != eng::kWsProvider) Go(Off); break;
+    case SigningIn: if (ws == eng::kWsLobby) Go(Choosing); else if (ws != eng::kWsProvider) Go(Off); else Welcome(); break;
     case Choosing: Choose(); break;
     case Fetching: Fetch(); break;
     case ToMenu: Menu(); break;
     case Loading:
-        if (ws == eng::kWsSpIngame) { Go(World); if (g_freshWorld) PartyBar(); g_told = false; character::StartAt(character::Place()); g_lastSave = eng::Ticks(); g_lastPlace = 0; g_signings = world::Signings(); g_lastRegion.clear(); g_greeted = false; g_saveSoon = !g_new.name.empty(); g_respawn = false; ghosts::Start(g_profile, g_name, g_host, g_port); }
+        if (ws == eng::kWsSpIngame) { Go(World); fair::Entered(); if (g_freshWorld) PartyBar(); g_told = false; character::StartAt(character::Place()); g_lastSave = eng::Ticks(); g_lastPlace = 0; g_signings = world::Signings(); g_lastRegion.clear(); g_greeted = false; g_saveSoon = !g_new.name.empty(); g_respawn = false; ghosts::Start(g_profile, g_name, g_host, g_port); }
         else if (InStage() > 5 && (ws == eng::kWsMainMenu || ws == eng::kWsSpMainMenu)) Abandon("The world could not be loaded.");
         break;
     case World: InTheWorld(); break;
@@ -841,6 +875,8 @@ bool Install(HMODULE, const ds2::Ini& ini, const char* settings) {
     g_stateUpdate = eng::Hook(0x7aac06, update, sizeof(update), reinterpret_cast<void*>(StateUpdate), "mmo: the update of the world state");
     if (!g_askExit || !g_stateUpdate) return false;
     if (!chat::Install()) return false;
+    if (!fair::Install()) return false;
+    people::Install();                                              // without them the world is as before
     awake::Install();                                               // without it the game stops in the background, as in single player
     eng::OnNotify(Message);
     ds2::d3dhub::Callbacks cb;

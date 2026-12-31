@@ -1,5 +1,10 @@
 // See chat.h. Steam v2.3 addresses. A line typed in the console goes 0x43e3e2 -> commands and chants -> UIChat (0x4cae36, slot 0xbcb3ac), which only prints it in a
 // single player world. That one call is replaced: in the MMO the line goes to the world service, which sends it to everybody in the region, the writer included.
+//
+// A line that begins with + or - is a command (0x43df20). The game knows them by the CRC of the word, so that nobody finds them in the exe: one makes the chosen members of the
+// party invincible, two drop items with special bonuses, the others are jokes, and all but the harmless ones below ask only for a single player world. The MMO's is one. Here only
+// the harmless ones stay commands, and every other word is chat. A chant is typed in the same place, but it has to be learned first and works only at a shrine that is ready, as in
+// every game, and what others write is only shown: it never comes this way.
 #include "chat.h"
 #include "engine.h"
 #include "../common/patch.h"
@@ -34,9 +39,28 @@ void __fastcall Submit(void* chat, void*, const void* line, int color) {
     world::Send(world::kChat, world::Out().U8(channel).S16(s));
 }
 
+constexpr const char* kHarmless[] = {"version", "movie", "ds2log"};    // shows the version; records the picture; writes the game's own network log
+constexpr BYTE kTypedStart[] = {0x55, 0x8B, 0xEC, 0x51, 0x51, 0x53, 0x56, 0x8B, 0x75, 0x08};
+void(__thiscall* g_typed)(void* console, const void* line);
+void __fastcall Typed(void* console, void*, const void* line) {
+    if (mmo::InWorld()) {
+        const std::string s = eng::Utf8(line);
+        if (s[0] == '+' || s[0] == '-') {
+            const size_t end = s.find_first_of(" \t=", 1);
+            bool harmless = false;
+            for (const char* k : kHarmless) harmless |= !_stricmp(s.substr(1, end == std::string::npos ? end : end - 1).c_str(), k);
+            if (!harmless) { Submit(eng::Slot<void*>(kChat), nullptr, line, kEveryone); return; }
+        }
+    }
+    g_typed(console, line);
+}
+
 }  // namespace
 
-bool Install() { return eng::Redirect(kSubmitCall, kSubmit, reinterpret_cast<void*>(Submit), "mmo: chat line"); }
+bool Install() {
+    g_typed = reinterpret_cast<decltype(g_typed)>(eng::Hook(0x43e3e2, kTypedStart, sizeof(kTypedStart), reinterpret_cast<void*>(Typed), "mmo: + commands"));
+    return g_typed && eng::Redirect(kSubmitCall, kSubmit, reinterpret_cast<void*>(Submit), "mmo: chat line");
+}
 
 void Show(const std::string& text, unsigned argb) {
     void* chat = eng::Slot<void*>(kChat);
